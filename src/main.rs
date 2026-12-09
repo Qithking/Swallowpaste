@@ -31,7 +31,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swallowpaste")
-            .with_inner_size([420.0, 460.0])
+            .with_inner_size([370.0, 460.0])
             // 弹层形态（设计文档 §5）：无边框、置顶、透明配合圆角面板
             .with_decorations(false)
             .with_always_on_top()
