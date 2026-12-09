@@ -2,7 +2,7 @@
 //!
 //! Maccy 的搜索语义：输入即过滤，匹配对象是条目的完整文本。
 
-use crate::history::ClipboardItem;
+use crate::services::history::ClipboardItem;
 
 /// `text` 是否包含查询词（大小写不敏感）。空查询匹配一切。
 pub fn matches(text: &str, query: &str) -> bool {
@@ -27,7 +27,7 @@ pub fn filtered<'a>(items: &'a [ClipboardItem], query: &str) -> Vec<&'a Clipboar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{ClipboardItem, ItemKind};
+    use crate::services::history::{ClipboardItem, ItemKind};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn item(id: i64, text: &str) -> ClipboardItem {

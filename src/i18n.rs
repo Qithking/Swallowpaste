@@ -3,7 +3,7 @@
 //! 设置中的 `Language::Auto` 在运行时解析为具体语言：读系统 `LANG`，
 //! 以 `zh` 开头视为中文，否则回退英文。
 
-use crate::settings::Language;
+use crate::services::settings::Language;
 
 /// 解析后的界面语言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

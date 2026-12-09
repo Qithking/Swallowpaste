@@ -4,7 +4,7 @@
 //! 发送成功后 `ctx.request_repaint()` 唤醒主循环。线程内自持上次内容指纹做去重。
 
 use crate::events::{AppEvent, EventSender};
-use crate::history::{content_hash, ItemKind};
+use crate::services::history::{content_hash, ItemKind};
 use arboard::{Clipboard, ImageData};
 use eframe::egui;
 use std::sync::mpsc::Sender;
