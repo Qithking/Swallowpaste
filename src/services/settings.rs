@@ -17,7 +17,8 @@ pub enum Language {
 }
 
 /// 应用设置。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// f32 字段不实现 Eq，仅保留 PartialEq
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// 历史条数上限（超过时从最旧的未固定项开始裁剪）
@@ -30,6 +31,8 @@ pub struct Settings {
     pub paste_on_select: bool,
     /// 界面语言
     pub language: Language,
+    /// 列表区高度（拖动弹层底缘调整，与 Maccy 一致；默认约 9 行）
+    pub list_height: f32,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             hotkey: default_hotkey(),
             paste_on_select: true,
             language: Language::Auto,
+            list_height: 280.0,
         }
     }
 }
@@ -109,6 +113,8 @@ mod tests {
         assert_eq!(s.check_interval_ms, 500);
         assert!(s.paste_on_select);
         assert_eq!(s.language, Language::Auto);
+        // 列表默认高度（约 9 行）
+        assert!((s.list_height - 280.0).abs() < f32::EPSILON);
         // 平台默认热键非空且含修饰键
         assert!(!s.hotkey.is_empty());
         assert!(s.hotkey.contains('+'));
@@ -125,6 +131,7 @@ mod tests {
         s.hotkey = "ctrl+alt+v".into();
         s.paste_on_select = false;
         s.language = Language::Zh;
+        s.list_height = 350.0;
 
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

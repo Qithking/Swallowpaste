@@ -3,7 +3,7 @@
 //! 设置中的 `Language::Auto` 在运行时解析为具体语言：读系统 `LANG`，
 //! 以 `zh` 开头视为中文，否则回退英文。
 
-use crate::settings::Language;
+use crate::services::settings::Language;
 
 /// 解析后的界面语言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,7 @@ pub fn resolve(lang: Language) -> Lang {
 #[derive(Debug, Clone, Copy)]
 pub enum Key {
     SettingsTitle,
+    SearchHint,
     HistoryLimit,
     CheckInterval,
     Hotkey,
@@ -45,12 +46,28 @@ pub enum Key {
     TraySettings,
     TrayClear,
     TrayQuit,
+    MenuAbout,
+    EmptyHistory,
+    // 预览面板（设计文档 §5）：工具按钮与元信息
+    ToolbarPin,
+    ToolbarUnpin,
+    ToolbarEdit,
+    ToolbarDelete,
+    EditSave,
+    EditCancel,
+    MetaSource,
+    MetaFirstCopied,
+    MetaLastCopied,
+    MetaCopyCount,
+    PreviewNone,
+    PreviewImageUnavailable,
 }
 
 /// 取文案（中英对照，新增条目需同时补两种语言）。
 pub fn t(lang: Lang, key: Key) -> &'static str {
     let (zh, en) = match key {
         Key::SettingsTitle => ("设置", "Settings"),
+        Key::SearchHint => ("输入以搜索…", "type to search..."),
         Key::HistoryLimit => ("历史上限", "History limit"),
         Key::CheckInterval => ("检查间隔（毫秒）", "Check interval (ms)"),
         Key::Hotkey => ("呼出热键", "Hotkey"),
@@ -64,6 +81,20 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         Key::TraySettings => ("设置…", "Settings…"),
         Key::TrayClear => ("清空未固定项", "Clear unpinned"),
         Key::TrayQuit => ("退出", "Quit"),
+        Key::MenuAbout => ("关于", "About"),
+        Key::EmptyHistory => ("暂无剪贴板历史", "No clipboard history"),
+        Key::ToolbarPin => ("固定", "Pin"),
+        Key::ToolbarUnpin => ("取消固定", "Unpin"),
+        Key::ToolbarEdit => ("编辑", "Edit"),
+        Key::ToolbarDelete => ("删除", "Delete"),
+        Key::EditSave => ("保存", "Save"),
+        Key::EditCancel => ("取消", "Cancel"),
+        Key::MetaSource => ("来源应用", "Source"),
+        Key::MetaFirstCopied => ("首次复制", "First copied"),
+        Key::MetaLastCopied => ("上次复制", "Last copied"),
+        Key::MetaCopyCount => ("复制次数", "Copies"),
+        Key::PreviewNone => ("选择左侧列表项以预览", "Select an item to preview"),
+        Key::PreviewImageUnavailable => ("图片无法显示", "Image unavailable"),
     };
     match lang {
         Lang::Zh => zh,
@@ -89,6 +120,7 @@ mod tests {
     fn all_texts_non_empty() {
         let all = [
             Key::SettingsTitle,
+            Key::SearchHint,
             Key::HistoryLimit,
             Key::CheckInterval,
             Key::Hotkey,
@@ -102,6 +134,20 @@ mod tests {
             Key::TraySettings,
             Key::TrayClear,
             Key::TrayQuit,
+            Key::MenuAbout,
+            Key::EmptyHistory,
+            Key::ToolbarPin,
+            Key::ToolbarUnpin,
+            Key::ToolbarEdit,
+            Key::ToolbarDelete,
+            Key::EditSave,
+            Key::EditCancel,
+            Key::MetaSource,
+            Key::MetaFirstCopied,
+            Key::MetaLastCopied,
+            Key::MetaCopyCount,
+            Key::PreviewNone,
+            Key::PreviewImageUnavailable,
         ];
         for key in all {
             assert!(!t(Lang::Zh, key).is_empty());

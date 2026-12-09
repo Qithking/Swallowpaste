@@ -1,15 +1,10 @@
 //! Swallowpaste 入口：单实例检查 → 无 Dock 配置 → 加载设置 → 打开历史库 → 启动弹层窗口。
 //! 热键注册与托盘创建均由 App 内完成（主线程）。
 
-mod app;
-mod clipboard;
 mod events;
-mod history;
 mod i18n;
-mod paste;
-mod search;
-mod settings;
-mod tray;
+mod services;
+mod ui;
 
 use eframe::egui;
 
@@ -25,15 +20,17 @@ fn main() -> eframe::Result<()> {
     // macOS：不进 Dock（Accessory 应用，仅托盘常驻，设计文档 §7）
     hide_from_dock();
 
-    let settings = settings::Settings::load();
+    let settings = services::settings::Settings::load();
     let store = open_store();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Swallowpaste")
-            .with_inner_size([420.0, 460.0])
+            .with_inner_size([370.0, 460.0])
             // 弹层形态（设计文档 §5）：无边框、置顶、透明配合圆角面板
             .with_decorations(false)
             .with_always_on_top()
+            // 纯菜单应用：启动时不显示弹层，仅由托盘/热键呼出
+            .with_visible(false)
             .with_transparent(true),
         ..Default::default()
     };
@@ -42,11 +39,13 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             configure_fonts(&cc.egui_ctx);
+            // 明暗主题跟随系统（与 Maccy 一致）
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             // 剪贴板轮询线程（设计文档 §6）：事件经 mpsc 汇聚到主循环；
             // tx 另一份给弹层（托盘动作与设置回传用），rx 由弹层接收
             let (tx, rx) = std::sync::mpsc::channel();
-            clipboard::spawn(settings.check_interval_ms, tx.clone(), cc.egui_ctx.clone());
-            Ok(Box::new(app::PopupApp::new(store, settings, rx, tx)))
+            services::clipboard::spawn(settings.check_interval_ms, tx.clone(), cc.egui_ctx.clone());
+            Ok(Box::new(ui::app::PopupApp::new(store, settings, rx, tx)))
         }),
     )
 }
@@ -75,7 +74,7 @@ fn hide_from_dock() {}
 
 /// 打开历史库（`dirs::data_dir()/swallowpaste/history.db`，设计文档 §4）；
 /// 打开失败时退化为内存库，应用仍可用、仅不持久化。
-fn open_store() -> history::HistoryStore {
+fn open_store() -> services::history::HistoryStore {
     let path = dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("swallowpaste")
@@ -83,8 +82,8 @@ fn open_store() -> history::HistoryStore {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    history::HistoryStore::open(&path)
-        .unwrap_or_else(|_| history::HistoryStore::open_in_memory().expect("内存库打开失败"))
+    services::history::HistoryStore::open(&path)
+        .unwrap_or_else(|_| services::history::HistoryStore::open_in_memory().expect("内存库打开失败"))
 }
 
 /// 加载系统中文字体作为回退（egui 默认字体无 CJK 字形，列表预览/hint 需要中文渲染）。
@@ -117,7 +116,7 @@ mod tests {
     /// 各平台默认热键串均可被 global-hotkey 解析（托盘与设置窗口依赖此约定）。
     #[test]
     fn default_hotkey_parses() {
-        let parsed = settings::default_hotkey().parse::<global_hotkey::hotkey::HotKey>();
+        let parsed = services::settings::default_hotkey().parse::<global_hotkey::hotkey::HotKey>();
         assert!(parsed.is_ok());
     }
 

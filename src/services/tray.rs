@@ -62,8 +62,17 @@ impl Tray {
         // 左键单击托盘图标 → 呼出弹层（handler 签名为 Option<F>）
         let (tx_click, ctx_click) = (tx.clone(), ctx.clone());
         TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if matches!(event, TrayIconEvent::Click { .. }) {
-                let _ = tx_click.send(AppEvent::ShowPopup);
+            // 只响应左键抬起；直接使用事件携带的图标矩形，避免鼠标点击位置造成弹层漂移
+            if let TrayIconEvent::Click {
+                button: tray_icon::MouseButton::Left,
+                button_state: tray_icon::MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                let x = rect.position.x;
+                let y = rect.position.y + f64::from(rect.size.height);
+                let _ = tx_click.send(AppEvent::ShowPopupAt { x, y });
                 ctx_click.request_repaint();
             }
         }));
