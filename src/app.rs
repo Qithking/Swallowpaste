@@ -19,8 +19,12 @@ use std::sync::mpsc::Receiver;
 const WINDOW_WIDTH: f32 = 420.0;
 /// 左侧预览面板宽度（总宽 = 预览面板 + 列表区 ≈ 720pt，Maccy 新版双栏布局）
 const PREVIEW_WIDTH: f32 = 300.0;
-/// 列表区最大高度（不含搜索区与底部菜单）
-const LIST_MAX_HEIGHT: f32 = 412.0;
+/// 列表区高度上限（拖动底缘可调的最大值）
+const LIST_MAX_HEIGHT: f32 = 760.0;
+/// 列表区高度下限（至少 3 行）
+const LIST_MIN_HEIGHT: f32 = 78.0;
+/// 弹层底缘拖拽热区高度（拖动调整列表高度，与 Maccy 一致）
+const DRAG_HANDLE_HEIGHT: f32 = 6.0;
 const ROW_HEIGHT: f32 = 26.0;
 const SEARCH_HEIGHT: f32 = 32.0;
 const MARGIN: f32 = 8.0;
@@ -330,6 +334,8 @@ pub struct PopupApp {
     textures: HashMap<i64, egui::TextureHandle>,
     /// 上一帧弹层是否聚焦（失焦沿检测用，设计文档 §5 失焦自动隐藏）
     was_focused: bool,
+    /// 列表高度拖动后待持久化标记（拖动过程不写盘，松手一次保存）
+    list_height_dirty: bool,
     /// 预览面板编辑模式（工具按钮「编辑」，仅文本条目）
     editing: bool,
     /// 编辑缓冲区（进入编辑时载入选中文本，保存时写库）
@@ -368,6 +374,7 @@ impl PopupApp {
             settings_state: None,
             textures: HashMap::new(),
             was_focused: false,
+            list_height_dirty: false,
             editing: false,
             edit_buffer: String::new(),
             preview_open: false,
@@ -530,12 +537,14 @@ impl PopupApp {
         Some(tex)
     }
 
-    /// 当前弹层逻辑高度 = 边距 + 搜索区 + 列表区 + 底部菜单区。
+    /// 当前弹层逻辑高度 = 边距 + 搜索区 + 列表区 + 底部菜单区 + 拖拽条。
+    /// 列表区 = 行数与用户拖动设定高度（settings.list_height）取小；
     /// 空列表保留一行占位高度（不再收缩到只有搜索框）。
     fn window_height(&self) -> f32 {
         let rows = self.view.len().max(1) as f32;
-        let list = (rows * ROW_HEIGHT).min(LIST_MAX_HEIGHT);
-        MARGIN * 2.0 + SEARCH_HEIGHT + list + FOOTER_HEIGHT
+        let cap = self.settings.list_height.clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
+        let list = (rows * ROW_HEIGHT).min(cap);
+        MARGIN * 2.0 + SEARCH_HEIGHT + list + FOOTER_HEIGHT + DRAG_HANDLE_HEIGHT
     }
 
     /// Enter / ⌥Enter（与 Maccy 一致）：复制选中项并隐藏弹层；
@@ -835,7 +844,8 @@ impl PopupApp {
         let size = egui::vec2(self.window_width(), self.window_height());
         let current = ctx
             .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).size());
-        if (current - size).abs().max_elem() > 1.0 {
+        // 阈值 0.5：拖动底缘时列表高度按 1px 步进变化，1.0 会吞掉整像素差
+        if (current - size).abs().max_elem() > 0.5 {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
@@ -1472,6 +1482,11 @@ fn digit_of(key: egui::Key) -> Option<usize> {
 /// 失焦沿检测：上一帧聚焦且本帧失焦时应隐藏。
 /// focused 为 None（窗口尚未报告状态，如启动早期）视为未聚焦，
 /// 配合初始 was_focused=false 保证「启动即隐藏」不会发生。
+/// 拖动底缘调整列表高度：向下拖（delta>0）增高，clamp 在 [3 行, 上限]。
+fn drag_list_height(current: f32, delta_y: f32) -> f32 {
+    (current + delta_y).clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT)
+}
+
 fn focus_edge_should_hide(was_focused: bool, focused: Option<bool>) -> (bool, bool) {
     let focused = focused.unwrap_or(false);
     (was_focused && !focused, focused)
@@ -1681,6 +1696,9 @@ impl eframe::App for PopupApp {
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(6, 4))
                     .show(ui, |ui| {
+                        // 一行布局：放大镜 + 输入框 + 切换按钮（egui Frame 默认
+                        // TopDown 垂直堆叠，必须显式 horizontal）
+                        ui.horizontal(|ui| {
                         // 放大镜图标：自绘（圆 + 手柄），避免 emoji 字体依赖
                         let (rect, _) = ui.allocate_exact_size(
                             egui::vec2(12.0, 14.0),
@@ -1694,11 +1712,12 @@ impl eframe::App for PopupApp {
                             [c + egui::vec2(2.7, 2.7), c + egui::vec2(5.6, 5.6)],
                             stroke,
                         );
-                        // 搜索框：呼出即聚焦，输入即过滤（宽度留出右侧切换按钮）
+                        // 搜索框：呼出即聚焦，输入即过滤（宽度留出放大镜与右侧切换按钮
+                        // 及两处 item_spacing）
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
                                 .hint_text(hint)
-                                .desired_width(ui.available_width() - 18.0)
+                                .desired_width(ui.available_width() - 44.0)
                                 .frame(egui::Frame::NONE),
                         );
                         if ui.memory(|m| m.focused().is_none()) {
@@ -1728,21 +1747,26 @@ impl eframe::App for PopupApp {
                         if bresp.clicked() {
                             self.toggle_preview();
                         }
+                        });
                     });
                 ui.separator();
 
                 // 中部左右分栏（Maccy 新版）：展开时左预览面板 | 竖分隔线 | 右历史列表；
-                // 收起时仅列表（Maccy 默认形态，点搜索框右侧图标展开）
+                // 收起时仅列表（Maccy 默认形态，点搜索框右侧图标展开）。
+                // 注意：egui horizontal 内 ui.available_height() 实测被 cross 轴收缩
+                // 为上一兄弟元素内容高（≈64），必须在外层取好再传入
+                let body_h = ui.available_height();
                 ui.horizontal(|ui| {
                     if self.preview_open {
                         // 左：预览面板（工具按钮 + 内容预览 + 元信息）
-                        ui.allocate_ui(egui::vec2(PREVIEW_WIDTH, ui.available_height()), |ui| {
+                        ui.allocate_ui(egui::vec2(PREVIEW_WIDTH, body_h), |ui| {
                             self.draw_preview_panel(ui);
                         });
                         // 左右栏间竖分隔线（egui Separator 仅横线，自绘竖线）
-                        let sep_h = ui.available_height();
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(6.0, sep_h), egui::Sense::hover());
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(6.0, body_h),
+                            egui::Sense::hover(),
+                        );
                         ui.painter().line_segment(
                             [
                                 egui::pos2(rect.center().x, rect.top()),
@@ -1754,38 +1778,78 @@ impl eframe::App for PopupApp {
                             ),
                         );
                     }
-                    // 右：历史列表 + 底部菜单
-                    ui.vertical(|ui| {
-                        if self.view.is_empty() {
-                            let lang = crate::i18n::resolve(self.settings.language);
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(crate::i18n::t(
-                                    lang,
-                                    crate::i18n::Key::EmptyHistory,
-                                ))
-                                .weak(),
-                            );
-                        }
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let positions: Vec<(usize, usize)> =
-                                    self.view.iter().copied().enumerate().collect();
-                                let mut prev_pinned = false;
-                                for (pos, vi) in positions {
-                                    if prev_pinned && !self.items[vi].pinned {
-                                        ui.separator();
+                    // 右：历史列表 + 底部菜单（显式分配全部剩余高度，footer 沉底）
+                    ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
+                        ui.vertical(|ui| {
+                            if self.view.is_empty() {
+                                let lang = crate::i18n::resolve(self.settings.language);
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t(
+                                        lang,
+                                        crate::i18n::Key::EmptyHistory,
+                                    ))
+                                    .weak(),
+                                );
+                            }
+                            // 视口 = min(内容, 可用, 上限)：行少时紧贴 footer（窗口随
+                            // 行数收缩），行多时给 footer 留位（sep+间距 ≈ 8）
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, true])
+                                .max_height(body_h - FOOTER_HEIGHT - 8.0)
+                                .show(ui, |ui| {
+                                    let positions: Vec<(usize, usize)> =
+                                        self.view.iter().copied().enumerate().collect();
+                                    let mut prev_pinned = false;
+                                    for (pos, vi) in positions {
+                                        if prev_pinned && !self.items[vi].pinned {
+                                            ui.separator();
+                                        }
+                                        prev_pinned = self.items[vi].pinned;
+                                        self.draw_row(ui, pos, vi);
                                     }
-                                    prev_pinned = self.items[vi].pinned;
-                                    self.draw_row(ui, pos, vi);
+                                });
+                            // 底部菜单区（与 Maccy 一致）：清除 / 偏好设置 / 关于 / 退出
+                            ui.separator();
+                            if self.draw_footer(ui) {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            // 底缘拖拽条：拖动调整列表区高度（Maccy 行为），
+                            // 拖动实时生效（窗口尺寸经 sync_window_size 跟随），松手持久化
+                            let (drect, dresp) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), DRAG_HANDLE_HEIGHT),
+                                egui::Sense::drag(),
+                            );
+                            // on_hover_cursor 消费 self，须接回返回值才能继续判断 dragged
+                            let dresp =
+                                dresp.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+                            if dresp.dragged() {
+                                let next = drag_list_height(
+                                    self.settings.list_height,
+                                    dresp.drag_delta().y,
+                                );
+                                if (next - self.settings.list_height).abs() > f32::EPSILON {
+                                    self.settings.list_height = next;
+                                    self.list_height_dirty = true;
                                 }
-                            });
-                        // 底部菜单区（与 Maccy 一致）：清除 / 偏好设置 / 关于 / 退出
-                        ui.separator();
-                        if self.draw_footer(ui) {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                                ui.ctx().request_repaint();
+                            }
+                            if dresp.drag_stopped() && self.list_height_dirty {
+                                self.list_height_dirty = false;
+                                if let Err(e) = self.settings.save() {
+                                    eprintln!("设置保存失败: {e}");
+                                }
+                            }
+                            // 悬停/拖动时显示把手提示条
+                            if dresp.hovered() || dresp.dragged() {
+                                let r = egui::Rect::from_center_size(
+                                    drect.center(),
+                                    egui::vec2(36.0, 3.0),
+                                );
+                                ui.painter()
+                                    .rect_filled(r, 1.5, ui.visuals().weak_text_color());
+                            }
+                        });
                     });
                 });
             });
@@ -2099,11 +2163,12 @@ mod tests {
     }
 
     /// 弹层高度：空列表保留搜索区、一行占位与底部菜单；新增行时同步增高。
+    /// 期望值含底缘拖拽条高度（16+32+占位行26+108+拖拽条6=188）。
     #[test]
     fn popup_height_keeps_chrome_and_expands_with_rows() {
-        assert_eq!(app_with(&[]).window_height(), 182.0);
-        assert_eq!(app_with(&["a"]).window_height(), 182.0);
-        assert_eq!(app_with(&["a", "b"]).window_height(), 208.0);
+        assert_eq!(app_with(&[]).window_height(), 188.0);
+        assert_eq!(app_with(&["a"]).window_height(), 188.0);
+        assert_eq!(app_with(&["a", "b"]).window_height(), 214.0);
     }
 
     /// 预览面板默认收起：宽度仅列表区 420；点切换按钮展开为双栏 720，再点恢复收起。
@@ -2209,6 +2274,20 @@ mod tests {
         let small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 150.0));
         let origin = popup_origin(egui::pos2(50.0, 50.0), win, small, false);
         assert_eq!(origin, egui::pos2(0.0, 0.0));
+    }
+
+    /// 拖动底缘调整列表高度：向下拖增高、向上拖减矮，clamp 到 [3 行, 上限]。
+    #[test]
+    fn drag_list_height_clamps() {
+        let eps = f32::EPSILON;
+        // 向下拖 40px 增高
+        assert!((drag_list_height(280.0, 40.0) - 320.0).abs() < eps);
+        // 向上拖 40px 减矮
+        assert!((drag_list_height(280.0, -40.0) - 240.0).abs() < eps);
+        // 下限：至少 3 行
+        assert!((drag_list_height(100.0, -500.0) - LIST_MIN_HEIGHT).abs() < eps);
+        // 上限
+        assert!((drag_list_height(700.0, 500.0) - LIST_MAX_HEIGHT).abs() < eps);
     }
 
     /// 多屏：clamp 在锚点所在屏（含负坐标偏移的副屏），不落到主屏坐标系。
