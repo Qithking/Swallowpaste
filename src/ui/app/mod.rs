@@ -44,6 +44,8 @@ const LIST_MIN_HEIGHT: f32 = 78.0;
 const THUMB_MAX_DIM: f32 = 96.0;
 /// 预览面板大图纹理最大边长（预览宽 300 + 高度余量；纹理与显示尺寸一致，视觉无差异）
 const PREVIEW_MAX_DIM: f32 = 400.0;
+/// 图片纹理缓存条数上限（每条 ≤ 400²×4 ≈ 0.6MB，封顶 ≈ 40MB 防累积；满则整体清空）
+const TEXTURE_CACHE_CAP: usize = 64;
 /// 弹层底缘拖拽热区高度（拖动调整列表高度，与 Maccy 一致）
 const DRAG_HANDLE_HEIGHT: f32 = 6.0;
 /// 列表区搜索块垂直预算：搜索框 + 间距 + 分隔线 + 间距（与绘制侧严格一致）

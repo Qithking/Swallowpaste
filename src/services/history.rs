@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// 剪贴板条目内容类型。
 ///
 /// 图片的 `rgba` 为 `None` 表示「仅元数据」（列表态，内存优化：不加载 BLOB，
-/// 见执行文档 2026-12-09 内存优化）；完整数据经 `load_image(id)` 按需读取。
+/// 见执行文档 2026-12-09 内存优化）；完整数据经 `by_id` 按需读取，
 /// 只有 `record` 入库链路（轮询线程事件）携带完整数据。
 ///
 /// `File` 变体用于通过 file:// URL 识别的文件复制条目，携带文件路径和文件大小。
@@ -95,6 +95,90 @@ fn text_preview(text: &str) -> String {
 
 const IMG_PREVIEW: &str = "[图片]";
 const FILE_PREVIEW_MAX_CHARS: usize = 80;
+
+/// RGBA 图片盒式降采样（流式版）：等比缩小到最长边不超过 `max_dim`（只缩小不放大），
+/// 从 `src`（Read+Seek，恰好为 宽×高×4 的未预乘 RGBA 数据）逐源行读取，
+/// 全程只物化「单行像素 + 输出纹理」两块小内存——供显示路径使用，
+/// 避免一次性读出全尺寸位图（4K 图 ≈ 96MB）。
+/// 源行归属目标行的划分、盒式均值口径与逐像素版语义一致；
+/// 调用方须保证 `src` 长度恰好 `w * h * 4`。返回 `(rgba, width, height)`。
+fn downsample_streaming<R: std::io::Read + std::io::Seek>(
+    src: &mut R,
+    w: usize,
+    h: usize,
+    max_dim: f32,
+) -> (Vec<u8>, usize, usize) {
+    use std::io::{Read, SeekFrom};
+    if w == 0 || h == 0 || (w.max(h) as f32) <= max_dim {
+        // 小图：原样流式读出（与逐像素版「不放大」口径一致）
+        let data = src
+            .bytes()
+            .collect::<std::io::Result<Vec<u8>>>()
+            .unwrap_or_default();
+        return (data, w, h);
+    }
+    let scale = max_dim / w.max(h) as f32;
+    let tw = ((w as f32 * scale).round() as usize).clamp(1, w);
+    let th = ((h as f32 * scale).round() as usize).clamp(1, h);
+    let mut out = vec![0u8; tw * th * 4];
+    let mut sums = vec![0u64; tw * 4]; // 当前目标行的通道累计
+    let mut buf = vec![0u8; w * 4]; // 单行像素缓冲（峰值内存关键：只有一行）
+    let mut cur: Option<usize> = None; // 正在累计的目标行
+    let mut cur_rows = 0usize; // 该目标行已累计的源行数
+    for sy in 0..h {
+        let ty = sy * th / h;
+        if cur != Some(ty) {
+            if let Some(t) = cur {
+                flush_box_mean(&mut out, &sums, t, tw, w, cur_rows);
+            }
+            sums.fill(0);
+            cur = Some(ty);
+            cur_rows = 0;
+        }
+        // 精确定位第 sy 行后整行读入（流式核心：随机访问单行）
+        src.seek(SeekFrom::Start((sy * w * 4) as u64))
+            .and_then(|_| src.read_exact(&mut buf))
+            .ok();
+        cur_rows += 1;
+        for tx in 0..tw {
+            let sx0 = tx * w / tw;
+            let sx1 = ((tx + 1) * w / tw).max(sx0 + 1);
+            for sx in sx0..sx1 {
+                let o = sx * 4;
+                for (c, s) in sums[tx * 4..tx * 4 + 4].iter_mut().enumerate() {
+                    *s += u64::from(buf[o + c]);
+                }
+            }
+        }
+    }
+    if let Some(t) = cur {
+        flush_box_mean(&mut out, &sums, t, tw, w, cur_rows);
+    }
+    (out, tw, th)
+}
+
+/// 把一个目标行的通道累计除以像素数后写入输出（n = 源行数 × 每列覆盖源像素数）。
+fn flush_box_mean(
+    out: &mut [u8],
+    sums: &[u64],
+    ty: usize,
+    tw: usize,
+    w: usize,
+    src_rows: usize,
+) {
+    for tx in 0..tw {
+        let sx0 = tx * w / tw;
+        let sx1 = ((tx + 1) * w / tw).max(sx0 + 1);
+        let n = u64::from(src_rows as u32) * u64::from((sx1 - sx0) as u32);
+        if n == 0 {
+            continue;
+        }
+        let base = (ty * tw + tx) * 4;
+        for c in 0..4 {
+            out[base + c] = (sums[tx * 4 + c] / n) as u8;
+        }
+    }
+}
 
 /// 文件预览：路径过长时省略中间部分（需求 2），尽可能保留文件名。
 fn file_preview(path: &str) -> String {
@@ -238,7 +322,7 @@ impl HistoryStore {
         let now = now_ms().max(last + 1);
         // 统一两分支的列值类型，便于复用同一条 upsert 语句
         let (db_kind, text, image, w, h, preview, hash, file_path, file_size): (
-            &str, &str, Option<Vec<u8>>, Option<i64>, Option<i64>, String, String, Option<&str>, Option<i64>,
+            &str, &str, Option<&[u8]>, Option<i64>, Option<i64>, String, String, Option<&str>, Option<i64>,
         ) = match kind {
             ItemKind::Text { text } => (
                 "text",
@@ -254,7 +338,8 @@ impl HistoryStore {
             ItemKind::Image { rgba, width, height } => (
                 "image",
                 "",
-                rgba.clone(),
+                // 借用写库不复制（内存优化：避免 96MB 级 rgba 再 clone 一份的写库峰值）
+                rgba.as_deref(),
                 Some(*width as i64),
                 Some(*height as i64),
                 IMG_PREVIEW.into(),
@@ -292,7 +377,7 @@ impl HistoryStore {
     }
 
     /// SELECT 列清单（list 用）：图片 BLOB 以 NULL 占位——列表态不加载图片数据
-    /// （内存优化），map_row 得到 rgba=None；完整数据走 `load_image`/`by_id`。
+    /// （内存优化），map_row 得到 rgba=None；完整数据走 `by_id`。
     const SELECT_COLS: &str = "SELECT id, kind, text, NULL AS image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name, file_path, file_size";
     /// SELECT 列清单（by_id 用）：含完整图片 BLOB。
     const SELECT_COLS_FULL: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name, file_path, file_size";
@@ -321,21 +406,42 @@ impl HistoryStore {
 
     /// 按需读取图片条目完整数据（列表态不加载 BLOB，渲染缩略图/预览/复制前调用）。
     /// 返回 `(rgba, width, height)`；条目不存在或非图片时为 None。
-    pub fn load_image(&self, id: i64) -> rusqlite::Result<Option<(Vec<u8>, usize, usize)>> {
+    /// 按需读取图片并降采样到最长边不超过 `max_dim`（显示用，内存优化）：
+    /// 经 SQLite BLOB 流式逐行读取，全程不物化原始全尺寸位图
+    /// （峰值 ≈ 单行像素 + 输出纹理，替代原先一次性读出全图 ≈ 宽×高×4 的峰值）。
+    /// 返回 `(rgba, width, height)`（降采样后）；条目不存在 / 非图片 / 无效尺寸为 None。
+    pub fn load_image_downsampled(
+        &self,
+        id: i64,
+        max_dim: f32,
+    ) -> rusqlite::Result<Option<(Vec<u8>, usize, usize)>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT image, img_w, img_h FROM items WHERE id = ?1 AND kind = 'image'",
         )?;
         let mut rows = stmt.query_map(params![id], |r| {
             Ok((
-                r.get::<_, Option<Vec<u8>>>("image")?.unwrap_or_default(),
                 r.get::<_, Option<i64>>("img_w")?.unwrap_or(0) as usize,
                 r.get::<_, Option<i64>>("img_h")?.unwrap_or(0) as usize,
             ))
         })?;
-        match rows.next() {
-            Some(row) => row.map(Some),
-            None => Ok(None),
+        let Some((width, height)) = rows.next().transpose()? else {
+            return Ok(None); // 条目不存在或非图片
+        };
+        if width == 0 || height == 0 {
+            return Ok(None);
         }
+        if (width.max(height) as f32) <= max_dim {
+            // 不超限：数据本身很小（≤ max_dim² × 4），普通查询整段读出即可
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT image FROM items WHERE id = ?1 AND kind = 'image'",
+            )?;
+            let data: Option<Vec<u8>> = stmt.query_row(params![id], |r| r.get("image"))?;
+            return Ok(Some((data.unwrap_or_default(), width, height)));
+        }
+        let mut blob = self
+            .conn
+            .blob_open("main", "items", "image", id, false)?;
+        Ok(Some(downsample_streaming(&mut blob, width, height, max_dim)))
     }
 
     fn map_row(row: &Row<'_>) -> rusqlite::Result<ClipboardItem> {
@@ -681,7 +787,7 @@ mod tests {
     }
 
     /// 图片：入库按需读取往返一致，重复复制去重。
-    /// 列表态（list）不含图片数据（rgba=None），完整数据仅经 by_id/load_image 读取。
+    /// 列表态（list）不含图片数据（rgba=None），完整数据仅经 by_id 读取。
     #[test]
     fn image_roundtrip_and_dedup() {
         let s = store();
@@ -698,7 +804,7 @@ mod tests {
             }
             other => panic!("应为图片类型，实际: {other:?}"),
         }
-        // 完整读取：by_id 与 load_image 数据一致
+        // 完整读取：by_id 含完整 BLOB
         let item = s.by_id(id).unwrap().unwrap();
         match item.kind {
             ItemKind::Image { rgba, width, height } => {
@@ -708,18 +814,99 @@ mod tests {
             }
             other => panic!("应为图片类型，实际: {other:?}"),
         }
-        let loaded = s.load_image(id).unwrap().unwrap();
-        assert_eq!(loaded, (vec![1, 2, 1, 2], 2, 2));
         assert_eq!(item.preview, IMG_PREVIEW);
     }
 
-    /// load_image：不存在 / 文本条目返回 None。
+    /// load_image_downsampled：条目不存在 / 文本条目 / 无效尺寸返回 None。
     #[test]
-    fn load_image_returns_none_for_missing_or_text() {
+    fn load_image_downsampled_returns_none_for_missing_or_text() {
         let s = store();
         let id = s.record(&text("plain")).unwrap();
-        assert!(s.load_image(id).unwrap().is_none());
-        assert!(s.load_image(999).unwrap().is_none());
+        assert!(s.load_image_downsampled(id, 8.0).unwrap().is_none());
+        assert!(s.load_image_downsampled(999, 8.0).unwrap().is_none());
+    }
+
+    /// load_image_downsampled：超限图片降采样为 1×1 均值色（BLOB 流式路径）。
+    #[test]
+    fn load_image_downsampled_scales_blob() {
+        let s = store();
+        // 2×2：左半红右半蓝 → max_dim 1 → 1×1 紫色均值
+        let mut rgba = vec![0u8; 2 * 2 * 4];
+        for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+            let color = if i % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
+            px.copy_from_slice(&color);
+        }
+        let id = s
+            .record(&ItemKind::Image { rgba: Some(rgba), width: 2, height: 2 })
+            .unwrap();
+        let (out, tw, th) = s.load_image_downsampled(id, 1.0).unwrap().unwrap();
+        assert_eq!((tw, th), (1, 1));
+        assert_eq!(&out[..4], &[127, 0, 127, 255]); // 整数除法 510/4 = 127，与逐像素版口径一致
+    }
+
+    /// load_image_downsampled：不超限的小图原样返回（不放大）。
+    #[test]
+    fn load_image_downsampled_keeps_small_image() {
+        let s = store();
+        let id = s.record(&img(1, 2)).unwrap();
+        assert_eq!(
+            s.load_image_downsampled(id, 8.0).unwrap().unwrap(),
+            (vec![1, 2, 1, 2], 2, 2)
+        );
+    }
+
+    /// 流式降采样：等比缩到最长边 max_dim 内（4:3 → 一半）。
+    #[test]
+    fn streaming_downsample_scales_proportionally() {
+        let rgba = vec![128u8; 8 * 6 * 4];
+        let (out, tw, th) =
+            downsample_streaming(&mut std::io::Cursor::new(rgba), 8, 6, 4.0);
+        assert_eq!((tw, th), (4, 3));
+        assert_eq!(out.len(), 4 * 3 * 4);
+    }
+
+    /// 流式降采样：不超过 max_dim 的小图原样返回（不放大）。
+    #[test]
+    fn streaming_downsample_keeps_small_images_unchanged() {
+        let rgba = vec![9u8; 4 * 3 * 4];
+        let (out, tw, th) =
+            downsample_streaming(&mut std::io::Cursor::new(rgba.clone()), 4, 3, 16.0);
+        assert_eq!((tw, th), (4, 3));
+        assert_eq!(out, rgba);
+    }
+
+    /// 流式降采样：纯色区域均值保持纯色。
+    #[test]
+    fn streaming_downsample_preserves_solid_color() {
+        let mut rgba = vec![0u8; 2 * 2 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let (out, tw, th) = downsample_streaming(&mut std::io::Cursor::new(rgba), 2, 2, 1.0);
+        assert_eq!((tw, th), (1, 1));
+        assert_eq!(&out[..4], &[255, 0, 0, 255]);
+    }
+
+    /// 流式降采样：源→目标行划分不整除时仍取均值（5×4 → 3×2，行/列覆盖不均匀）。
+    #[test]
+    fn streaming_downsample_handles_uneven_partition() {
+        // 整图为固定灰阶 100 → 任意划分均值都应保持 100
+        let rgba = vec![100u8; 5 * 4 * 4];
+        let (out, tw, th) = downsample_streaming(&mut std::io::Cursor::new(rgba), 5, 4, 3.0);
+        assert_eq!(th, 2); // round(4 × 3/5) = round(2.4) = 2，与既有逐像素版口径一致
+        assert_eq!(tw, 3); // round(5 × 3/5) = 3
+        assert!(out.chunks_exact(4).all(|px| px == [100, 100, 100, 100]));
+    }
+
+    /// 流式降采样：混色像素取区域均值（红/蓝各半 → 紫）。
+    #[test]
+    fn streaming_downsample_averages_mixed_pixels() {
+        let mut rgba = vec![0u8; 1 * 2 * 4];
+        rgba[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        rgba[4..8].copy_from_slice(&[0, 0, 255, 255]);
+        let (out, tw, th) = downsample_streaming(&mut std::io::Cursor::new(rgba), 1, 2, 1.0);
+        assert_eq!((tw, th), (1, 1));
+        assert_eq!(&out[..4], &[127, 0, 127, 255]);
     }
 
     /// by_id 取回完整文本。
