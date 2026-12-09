@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 
 // 布局常量（复刻 Maccy 弹层比例，设计文档 §5）
-const WINDOW_WIDTH: f32 = 370.0;
+const WINDOW_WIDTH: f32 = 350.0;
 /// 右侧预览面板宽度（展开总宽 = 列表区 + 分隔线 + 预览面板）
 const PREVIEW_WIDTH: f32 = 300.0;
 /// 展开态左右栏间竖分隔线宽度（计入展开窗口总宽，保证列表区宽度展开前后恒定）
@@ -43,6 +43,8 @@ const SEARCH_HEIGHT: f32 = 32.0;
 const MARGIN: f32 = 8.0;
 /// egui 默认垂直 item_spacing.y（style 默认 vec2(8.0, 4.0)），高度预算与绘制共用同一值
 const GAP_Y: f32 = 4.0;
+/// egui 默认水平 item_spacing.x（style 默认 vec2(8.0, 4.0)），展开宽度预算与绘制共用同一值
+const GAP_X: f32 = 8.0;
 /// egui 默认分隔线占用高度（SeparatorStyle::spacing 默认 6.0）
 const SEPARATOR_H: f32 = 6.0;
 /// 底部菜单区高度（4 行×24 + 3×4 行距 = 108，与绘制侧 allocate_exact_size 逐行一致）
@@ -538,12 +540,25 @@ impl PopupApp {
     }
 
     /// 弹层总宽 = 列表区（收起）或 列表区 + 分隔线 + 预览面板（展开）；
-    /// 分隔线计入总宽，保证列表区宽度展开前后恒定（原面板大小不变）。
+    /// 分隔线与左右栏间两处 item_spacing.x 计入总宽（horizontal 自动插入间距），
+    /// 保证列表区宽度展开前后恒定、右缘不被窗口裁切（原面板大小不变）。
     fn window_width(&self) -> f32 {
         if self.preview_open {
-            WINDOW_WIDTH + PREVIEW_SEPARATOR_WIDTH + PREVIEW_WIDTH
+            WINDOW_WIDTH + PREVIEW_SEPARATOR_WIDTH + PREVIEW_WIDTH + 2.0 * GAP_X
         } else {
             WINDOW_WIDTH
+        }
+    }
+
+    /// 列表区宽度（可测，绘制侧与测试共用同一公式）：expanded 按实际窗口宽度判定
+    /// （切换当帧窗口物理宽度未变，按实际宽度画避免挤压变形）。
+    /// 展开时让出 分隔线 + 预览面板 + horizontal 自动插入的两处 item_spacing.x，
+    /// 列表区宽度展开前后恒定、右缘不被窗口裁切。available 为内容区宽（窗口宽−边距）。
+    fn list_width(&self, available: f32, expanded: bool) -> f32 {
+        if expanded {
+            available - PREVIEW_SEPARATOR_WIDTH - PREVIEW_WIDTH - 2.0 * GAP_X
+        } else {
+            available
         }
     }
 
@@ -1231,11 +1246,19 @@ impl PopupApp {
                         });
                 });
             } else if let Some(tex) = tex {
-                // 大图预览：等比缩放到内容区（宽与高均不超出，不放大、不滚动）
+                // 大图预览：等比缩放画在内容区顶部（宽与高均不超出，不放大、不滚动）。
+                // allocate_exact_size 一次性占满 content_h——父级光标推进恒等于
+                // content_h，元信息沉底不受图片实际高度影响。不能用 allocate_ui 包
+                // 小图：它是"至少"语义，父级光标按内容实际高度推进，块会收缩，
+                // 元信息就会跟着图片走（ScrollArea 因 auto_shrink(false) 恒占满，
+                // 所以文本分支沉底正常、图片分支此前不行）
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), content_h),
+                    egui::Sense::hover(),
+                );
                 let (w, h) = (tex.resolution()[0] as f32, tex.resolution()[1] as f32);
-                let scale = (ui.available_width() / w).min(content_h / h).min(1.0);
+                let scale = (rect.width() / w).min(content_h / h).min(1.0);
                 let size = egui::vec2(w * scale, h * scale);
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
                 ui.painter().image(
                     tex.id(),
@@ -1244,12 +1267,17 @@ impl PopupApp {
                     egui::Color32::WHITE,
                 );
             } else {
-                ui.label(
-                    egui::RichText::new(crate::i18n::t(
-                        lang,
-                        crate::i18n::Key::PreviewImageUnavailable,
-                    ))
-                    .weak(),
+                // 预览图不可用：整块占满内容区（元信息沉底位置恒定），提示文本画在块顶
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), content_h),
+                    egui::Sense::hover(),
+                );
+                ui.painter().text(
+                    rect.left_top(),
+                    egui::Align2::LEFT_TOP,
+                    crate::i18n::t(lang, crate::i18n::Key::PreviewImageUnavailable),
+                    egui::FontId::proportional(PREVIEW_FONT_SIZE),
+                    ui.visuals().weak_text_color(),
                 );
             }
         }
@@ -1867,14 +1895,10 @@ impl eframe::App for PopupApp {
                     .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).width())
                     > WINDOW_WIDTH + PREVIEW_SEPARATOR_WIDTH;
                 ui.horizontal(|ui| {
-                    // 展开时右侧列表区让出 分隔线+预览宽度，自身宽度与位置不变
-                    //（窗口同步加宽、右缘锚定）
-                    let list_w = ui.available_width()
-                        - if expanded {
-                            PREVIEW_SEPARATOR_WIDTH + PREVIEW_WIDTH
-                        } else {
-                            0.0
-                        };
+                    // 展开时右侧列表区让出 分隔线+预览面板+两处 item_spacing.x，
+                    // 自身宽度与位置不变（窗口同步加宽、右缘锚定）；公式在 list_width
+                    // 与测试共用，保证列表区宽度展开前后恒定、右缘不被窗口裁切
+                    let list_w = self.list_width(ui.available_width(), expanded);
                     if expanded {
                         // 左：预览面板（工具按钮 + 标题 + 元信息 + 内容预览）。
                         // vertical 必须显式：horizontal 的子 ui 默认 left_to_right(Center)，
@@ -2390,7 +2414,8 @@ mod tests {
     }
 
     /// 预览面板默认收起：宽度仅列表区；展开为 列表区+分隔线+预览面板，再点恢复收起。
-    /// 展开宽度含分隔线，保证列表区宽度展开前后恒定（原面板大小不变）。
+    /// 展开宽度含分隔线与左右栏间两处 item_spacing.x（horizontal 自动插入），
+    /// 保证列表区宽度展开前后恒定、右缘不被裁切（原面板大小不变）。
     #[test]
     fn preview_collapsed_by_default_and_toggle_expands() {
         let mut app = app_with(&["a"]);
@@ -2400,7 +2425,7 @@ mod tests {
         assert!(app.preview_open);
         assert_eq!(
             app.window_width(),
-            WINDOW_WIDTH + PREVIEW_SEPARATOR_WIDTH + PREVIEW_WIDTH
+            WINDOW_WIDTH + PREVIEW_SEPARATOR_WIDTH + PREVIEW_WIDTH + 2.0 * GAP_X
         );
         app.toggle_preview(&egui::Context::default());
         assert!(!app.preview_open);
@@ -2436,6 +2461,21 @@ mod tests {
         assert_eq!(app.preview_target(), Some(1), "悬停应优先于选中");
         app.begin_edit();
         assert_eq!(app.preview_target(), app.selected, "编辑态应锁定选中项");
+    }
+
+    /// 列表区宽度展开前后恒定（展开右缘不被裁切）：
+    /// 展开态内容区 = 窗口宽(列表+分隔线+预览+2×间距)−边距，列表区再让出
+    /// 分隔线+预览面板+两处间距后应恰与收起态等宽。
+    #[test]
+    fn list_width_stays_constant_when_preview_expands() {
+        let mut app = app_with(&["a"]);
+        let collapsed = app.list_width(WINDOW_WIDTH - 2.0 * MARGIN, false);
+        app.toggle_preview(&egui::Context::default());
+        let expanded = app.list_width(app.window_width() - 2.0 * MARGIN, true);
+        assert_eq!(
+            expanded, collapsed,
+            "展开后列表区宽度必须与收起态一致，右缘不能被窗口裁切"
+        );
     }
 
     /// 编辑流程：进入编辑载入全文，保存后就地更新并保持选中。
