@@ -19,9 +19,11 @@ use std::sync::mpsc::Receiver;
 const WINDOW_WIDTH: f32 = 420.0;
 const WINDOW_MAX_HEIGHT: f32 = 460.0;
 const WINDOW_MIN_HEIGHT: f32 = 72.0;
-const ROW_HEIGHT: f32 = 28.0;
+const ROW_HEIGHT: f32 = 26.0;
 const SEARCH_HEIGHT: f32 = 32.0;
 const MARGIN: f32 = 8.0;
+/// 选中行高亮色：macOS 系统强调蓝（与 Maccy 菜单选中一致）
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x0A, 0x60, 0xFF);
 
 /// 设置窗口的 viewport id（hash 稳定，跨帧一致）。
 fn settings_viewport_id() -> egui::ViewportId {
@@ -720,14 +722,43 @@ impl PopupApp {
         }
 
         let cy = rect.center().y;
-        // 序号（⌘n 直选提示，仅前 9 项）
+        // 选中行文字/标记反白（蓝底白字，与 Maccy 选中态一致）
+        let hint_color = if is_selected {
+            egui::Color32::WHITE
+        } else {
+            visuals.weak_text_color()
+        };
+        // 行首槽位：固定项显示圆点；文本/链接显示类型图标（与 Maccy 一致）
+        let icon_center = egui::pos2(rect.left() + 14.0, cy);
+        if pinned {
+            ui.painter().circle_filled(icon_center, 3.0, hint_color);
+        } else if !is_image {
+            if is_link_preview(&preview) {
+                // 链接类型：双环相扣（仿 SF Symbols link 图标）
+                let stroke = egui::Stroke::new(1.1, hint_color);
+                ui.painter()
+                    .circle_stroke(icon_center + egui::vec2(-2.2, 0.0), 2.8, stroke);
+                ui.painter()
+                    .circle_stroke(icon_center + egui::vec2(2.2, 0.0), 2.8, stroke);
+            } else {
+                // 文本类型：T 字母标记
+                ui.painter().text(
+                    icon_center,
+                    egui::Align2::CENTER_CENTER,
+                    "T",
+                    egui::FontId::proportional(11.0),
+                    hint_color,
+                );
+            }
+        }
+        // 直选快捷键提示：右侧 ⌘n / Ctrl+n（仅前 9 项，与 Maccy 一致）
         if pos < 9 {
             ui.painter().text(
-                egui::pos2(rect.left() + 14.0, cy),
-                egui::Align2::CENTER_CENTER,
-                (pos + 1).to_string(),
-                egui::FontId::monospace(12.0),
-                visuals.weak_text_color(),
+                egui::pos2(rect.right() - 12.0, cy),
+                egui::Align2::RIGHT_CENTER,
+                shortcut_hint(pos + 1),
+                egui::FontId::proportional(12.0),
+                hint_color,
             );
         }
         // 预览内容：图片显示真实缩略图（20px 等比缩放居中），文本显示预览文本
@@ -748,18 +779,13 @@ impl PopupApp {
                 egui::pos2(rect.left() + 30.0, cy),
                 egui::Align2::LEFT_CENTER,
                 &preview,
-                egui::FontId::proportional(14.0),
+                egui::FontId::proportional(13.0),
                 if is_selected {
-                    visuals.strong_text_color()
+                    egui::Color32::WHITE
                 } else {
                     visuals.text_color()
                 },
             );
-        }
-        // 固定标记：右侧小圆点
-        if pinned {
-            ui.painter()
-                .circle_filled(egui::pos2(rect.right() - 10.0, cy), 3.0, visuals.weak_text_color());
         }
 
         // 点击选中（复制行为在票 7 接入，对应 Maccy 的「点击即复制」）
@@ -790,6 +816,24 @@ impl PopupApp {
         let tex = ctx.load_texture(format!("item-{id}"), image, egui::TextureOptions::LINEAR);
         self.textures.insert(id, tex.clone());
         Some(tex)
+    }
+}
+
+/// 预览文本是否为链接（http/https 开头），用于行首链接图标。
+fn is_link_preview(preview: &str) -> bool {
+    let p = preview.trim_start();
+    p.starts_with("http://") || p.starts_with("https://")
+}
+
+/// 第 n 项直选快捷键提示（macOS ⌘n；其他平台 Ctrl+n），与 Maccy 右侧提示一致。
+fn shortcut_hint(n: usize) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("⌘{n}")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!("Ctrl+{n}")
     }
 }
 
@@ -891,6 +935,10 @@ impl eframe::App for PopupApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 选中行高亮使用系统强调蓝（与 Maccy 菜单选中一致）
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
         // 0) 注册热键（首帧一次）、创建托盘（首帧一次）并处理后台事件
         self.ensure_hotkey();
         self.ensure_tray(ui.ctx());
@@ -907,28 +955,54 @@ impl eframe::App for PopupApp {
         // 2) 窗口高度随列表行数自适应
         self.sync_window_size(ui.ctx());
 
-        // 3) 圆角面板（无边框窗口）
+        // 3) 圆角面板（无边框窗口）；半透明底色模拟 Maccy 毛玻璃质感
+        // （窗口已开启 transparent，alpha 220/255 透出桌面）
+        let bg = ui.visuals().extreme_bg_color;
+        let bg = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 220);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::default()
-                    .fill(ui.visuals().extreme_bg_color)
+                    .fill(bg)
                     .corner_radius(10)
                     .inner_margin(MARGIN),
             )
             .show(ui, |ui| {
-                // 搜索框：呼出即聚焦，输入即过滤
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .desired_width(ui.available_width())
-                        .frame(egui::Frame::NONE),
-                );
-                if ui.memory(|m| m.focused().is_none()) {
-                    resp.request_focus();
-                }
-                if resp.changed() {
-                    let q = self.query.clone();
-                    self.set_query(&q);
-                }
+                // 搜索区（复刻 Maccy 现行版）：灰底圆角搜索框占满整行（放大镜 + placeholder）
+                let lang = crate::i18n::resolve(self.settings.language);
+                let hint = crate::i18n::t(lang, crate::i18n::Key::SearchHint);
+                egui::Frame::default()
+                    .fill(ui.visuals().faint_bg_color)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(6, 4))
+                    .show(ui, |ui| {
+                        // 放大镜图标：自绘（圆 + 手柄），避免 emoji 字体依赖
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(12.0, 14.0),
+                            egui::Sense::hover(),
+                        );
+                        let icon_color = ui.visuals().weak_text_color();
+                        let c = rect.left_top() + egui::vec2(5.0, 5.5);
+                        let stroke = egui::Stroke::new(1.2, icon_color);
+                        ui.painter().circle_stroke(c, 3.5, stroke);
+                        ui.painter().line_segment(
+                            [c + egui::vec2(2.7, 2.7), c + egui::vec2(5.6, 5.6)],
+                            stroke,
+                        );
+                        // 搜索框：呼出即聚焦，输入即过滤
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .hint_text(hint)
+                                .desired_width(ui.available_width())
+                                .frame(egui::Frame::NONE),
+                        );
+                        if ui.memory(|m| m.focused().is_none()) {
+                            resp.request_focus();
+                        }
+                        if resp.changed() {
+                            let q = self.query.clone();
+                            self.set_query(&q);
+                        }
+                    });
                 ui.separator();
 
                 // 历史列表：固定区置顶，与常规区之间画分隔线
@@ -1222,6 +1296,25 @@ mod tests {
             hotkey_string(ctrl_alt, egui::Key::Num7),
             Some("ctrl+alt+7".into())
         );
+    }
+
+    /// 链接预览判定：http/https 开头（含前导空白）。
+    #[test]
+    fn link_preview_detection() {
+        assert!(is_link_preview("https://github.com/p0deje/Maccy"));
+        assert!(is_link_preview("http://example.com"));
+        assert!(is_link_preview("  https://a.b"));
+        assert!(!is_link_preview("git@github.com:x/y"));
+        assert!(!is_link_preview("普通文本"));
+    }
+
+    /// 直选快捷键提示：macOS 显示 ⌘n（其他平台 Ctrl+n）。
+    #[test]
+    fn shortcut_hint_format() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(shortcut_hint(1), "⌘1");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(shortcut_hint(9), "Ctrl+9");
     }
 
     /// 失焦沿检测：仅「聚焦 → 失焦」触发隐藏；None 视为未聚焦（启动时安全）。

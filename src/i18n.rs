@@ -32,6 +32,7 @@ pub fn resolve(lang: Language) -> Lang {
 #[derive(Debug, Clone, Copy)]
 pub enum Key {
     SettingsTitle,
+    SearchHint,
     HistoryLimit,
     CheckInterval,
     Hotkey,
@@ -51,6 +52,7 @@ pub enum Key {
 pub fn t(lang: Lang, key: Key) -> &'static str {
     let (zh, en) = match key {
         Key::SettingsTitle => ("设置", "Settings"),
+        Key::SearchHint => ("输入以搜索…", "type to search..."),
         Key::HistoryLimit => ("历史上限", "History limit"),
         Key::CheckInterval => ("检查间隔（毫秒）", "Check interval (ms)"),
         Key::Hotkey => ("呼出热键", "Hotkey"),
@@ -89,6 +91,7 @@ mod tests {
     fn all_texts_non_empty() {
         let all = [
             Key::SettingsTitle,
+            Key::SearchHint,
             Key::HistoryLimit,
             Key::CheckInterval,
             Key::Hotkey,

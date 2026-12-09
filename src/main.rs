@@ -42,6 +42,8 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             configure_fonts(&cc.egui_ctx);
+            // 明暗主题跟随系统（与 Maccy 一致）
+            cc.egui_ctx.set_theme(egui::ThemePreference::System);
             // 剪贴板轮询线程（设计文档 §6）：事件经 mpsc 汇聚到主循环；
             // tx 另一份给弹层（托盘动作与设置回传用），rx 由弹层接收
             let (tx, rx) = std::sync::mpsc::channel();
