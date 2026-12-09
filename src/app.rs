@@ -416,15 +416,22 @@ impl PopupApp {
         self.show_popup_with_origin(ctx, origin);
     }
 
-    /// 托盘图标呼出：事件坐标为物理像素，转换为 egui 使用的逻辑点。
+    /// 托盘图标呼出：事件坐标是物理像素（按图标所在屏缩放比编码），
+    /// 先定位图标所在屏，再以该屏 scale 换算逻辑点、以该屏 bounds clamp——
+    /// 跨屏或两屏缩放比不同都不会错位。
     fn show_tray_popup(&mut self, ctx: &egui::Context, x: f64, y: f64) {
-        let scale = ctx.pixels_per_point();
-        let anchor = egui::pos2(x as f32 / scale, y as f32 / scale);
-        let origin = screen_size().map(|screen| {
+        let pt = egui::pos2(x as f32, y as f32);
+        let screens = screen_infos();
+        let info = screens
+            .as_deref()
+            .and_then(|s| screen_for_physical_point(s, pt).or_else(|| s.first()))
+            .copied();
+        let origin = info.map(|info| {
+            let anchor = egui::pos2(pt.x / info.scale, pt.y / info.scale);
             popup_origin(
                 anchor,
                 egui::vec2(WINDOW_WIDTH, self.window_height()),
-                screen,
+                info.rect,
                 true,
             )
         });
@@ -446,11 +453,12 @@ impl PopupApp {
         activate_app();
     }
 
-    /// 计算弹层呼出位置：按呼出来源锚定、不出屏幕；无光标信息（平台未实现）返回 None。
+    /// 计算弹层呼出位置：按呼出来源锚定、clamp 在光标所在屏；无屏幕信息返回 None。
     fn popup_anchor(&self, from_tray: bool) -> Option<egui::Pos2> {
         let cursor = cursor_screen_point()?;
         let window = egui::vec2(WINDOW_WIDTH, self.window_height());
-        let screen = screen_size()?;
+        let screens = screen_infos()?;
+        let screen = screen_containing(&screens, cursor)?.rect;
         Some(popup_origin(cursor, window, screen, from_tray))
     }
 
@@ -958,21 +966,59 @@ fn focus_edge_should_hide(was_focused: bool, focused: Option<bool>) -> (bool, bo
     (was_focused && !focused, focused)
 }
 
+/// 屏幕信息：CG 全局逻辑坐标（主屏左上原点、y 向下）的矩形 + 该屏缩放比。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ScreenInfo {
+    rect: egui::Rect,
+    scale: f32,
+}
+
+/// AppKit 屏幕 frame 列表（origin.x, origin.y, width, height, scale；主屏在前，
+/// y 向上、主屏左下原点）→ CG 逻辑屏幕信息（主屏左上原点、y 向下）。
+fn build_screen_infos(frames: &[(f32, f32, f32, f32, f32)]) -> Vec<ScreenInfo> {
+    let main_height = frames.first().map(|f| f.3).unwrap_or(0.0);
+    frames
+        .iter()
+        .map(|&(x, y, w, h, scale)| ScreenInfo {
+            rect: egui::Rect::from_min_size(egui::pos2(x, main_height - y - h), egui::vec2(w, h)),
+            scale,
+        })
+        .collect()
+}
+
+/// 物理点（CG 全局）归属屏幕：按候选屏自身 scale 试算逻辑点并判断包含关系。
+/// 物理坐标按所在屏缩放比编码，只有正确屏幕的试算结果才会落在其 bounds 内。
+fn screen_for_physical_point<'a>(
+    screens: &'a [ScreenInfo],
+    pt: egui::Pos2,
+) -> Option<&'a ScreenInfo> {
+    screens
+        .iter()
+        .find(|s| s.rect.contains(egui::pos2(pt.x / s.scale, pt.y / s.scale)))
+}
+
+/// 逻辑点（CG 全局）归属屏幕；都不包含时回退主屏（首屏）。
+fn screen_containing<'a>(screens: &'a [ScreenInfo], pt: egui::Pos2) -> Option<&'a ScreenInfo> {
+    screens
+        .iter()
+        .find(|s| s.rect.contains(pt))
+        .or_else(|| screens.first())
+}
+
 /// 弹层窗口位置（设计文档 §5 + Maccy 托盘对齐样式）：
 /// - 热键呼出（from_tray=false）：光标右下偏移 12px；
 /// - 托盘呼出（from_tray=true）：锚点为图标左下角，左缘与图标对齐、顶部贴菜单栏下缘。
-/// 均 clamp 在屏幕内（窗口完整可见）；屏幕小于窗口时贴原点。
+/// 均 clamp 在锚点所在屏内（窗口完整可见）；屏幕小于窗口时贴屏幕原点。
 fn popup_origin(
-    cursor: egui::Pos2,
+    anchor: egui::Pos2,
     window: egui::Vec2,
-    screen: egui::Vec2,
+    screen: egui::Rect,
     from_tray: bool,
 ) -> egui::Pos2 {
     let (dx, dy) = if from_tray { (0.0, 0.0) } else { (12.0, 12.0) };
-    let max = |a: f32, b: f32| (a - b).max(0.0);
     egui::pos2(
-        (cursor.x + dx).clamp(0.0, max(screen.x, window.x)),
-        (cursor.y + dy).clamp(0.0, max(screen.y, window.y)),
+        (anchor.x + dx).clamp(screen.min.x, (screen.max.x - window.x).max(screen.min.x)),
+        (anchor.y + dy).clamp(screen.min.y, (screen.max.y - window.y).max(screen.min.y)),
     )
 }
 
@@ -1000,16 +1046,34 @@ fn main_screen() -> objc2::rc::Retained<objc2_app_kit::NSScreen> {
     objc2_app_kit::NSScreen::screens(mtm).objectAtIndexedSubscript(0)
 }
 
-/// 主屏幕逻辑尺寸（宽高）。
+/// 全部屏幕（CG 逻辑坐标：主屏左上原点、y 向下），首屏为主屏。
 #[cfg(target_os = "macos")]
-fn screen_size() -> Option<egui::Vec2> {
-    let frame = main_screen().frame();
-    Some(egui::vec2(frame.size.width as f32, frame.size.height as f32))
+fn screen_infos() -> Option<Vec<ScreenInfo>> {
+    let mtm = objc2::MainThreadMarker::new().expect("屏幕查询须在主线程");
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    if screens.is_empty() {
+        return None; // 系统保证至少一块屏幕，防御性处理
+    }
+    let frames: Vec<_> = (0..screens.len())
+        .map(|i| {
+            let screen = screens.objectAtIndexedSubscript(i);
+            let frame = screen.frame();
+            let scale = screen.backingScaleFactor();
+            (
+                frame.origin.x as f32,
+                frame.origin.y as f32,
+                frame.size.width as f32,
+                frame.size.height as f32,
+                scale as f32,
+            )
+        })
+        .collect();
+    Some(build_screen_infos(&frames))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn screen_size() -> Option<egui::Vec2> {
-    None
+fn screen_infos() -> Option<Vec<ScreenInfo>> {
+    None // Windows/Linux 呼出定位留待对应平台实现（MVP 仅 macOS）
 }
 
 /// 激活应用（macOS Accessory 应用不被系统自动激活，呼出弹层需主动激活才能聚焦）。
@@ -1456,10 +1520,10 @@ mod tests {
         assert_eq!(app_with(&["a", "b"]).window_height(), 208.0);
     }
 
-    /// 弹层定位：热键锚定光标右下；托盘左缘对齐图标、顶贴菜单栏；越界 clamp。
+    /// 弹层定位：热键锚定光标右下；托盘左缘对齐图标、顶贴菜单栏；clamp 在锚点屏幕内。
     #[test]
     fn popup_origin_follows_cursor_and_clamps() {
-        let screen = egui::vec2(1440.0, 900.0);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
         let win = egui::vec2(420.0, 200.0);
         // 热键：光标在屏幕中部 → 右下偏移
         let origin = popup_origin(egui::pos2(500.0, 300.0), win, screen, false);
@@ -1470,8 +1534,59 @@ mod tests {
         // 光标贴近右下角：clamp 保证窗口完整可见
         let origin = popup_origin(egui::pos2(1430.0, 890.0), win, screen, false);
         assert_eq!(origin, egui::pos2(1020.0, 700.0));
-        // 屏幕小于窗口：clamp 到贴原点
-        let origin = popup_origin(egui::pos2(50.0, 50.0), win, egui::vec2(300.0, 150.0), false);
+        // 屏幕小于窗口：clamp 到贴屏幕原点
+        let small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 150.0));
+        let origin = popup_origin(egui::pos2(50.0, 50.0), win, small, false);
         assert_eq!(origin, egui::pos2(0.0, 0.0));
+    }
+
+    /// 多屏：clamp 在锚点所在屏（含负坐标偏移的副屏），不落到主屏坐标系。
+    #[test]
+    fn popup_origin_clamps_within_anchor_screen() {
+        let win = egui::vec2(420.0, 200.0);
+        // 副屏在主屏左侧（CG x 为负），锚点在其左缘之外 → 贴副屏左缘
+        let second =
+            egui::Rect::from_min_size(egui::pos2(-1440.0, 0.0), egui::vec2(1440.0, 900.0));
+        let origin = popup_origin(egui::pos2(-1500.0, 24.0), win, second, true);
+        assert_eq!(origin, egui::pos2(-1440.0, 24.0));
+        // 光标贴近副屏右下角：clamp 保证窗口完整可见（右缘 0 → 左缘 -420）
+        let origin = popup_origin(egui::pos2(-10.0, 890.0), win, second, false);
+        assert_eq!(origin, egui::pos2(-420.0, 700.0));
+    }
+
+    /// AppKit 屏幕 frame（主屏左下原点、y 向上）→ CG 逻辑屏幕矩形（主屏左上原点、y 向下）。
+    #[test]
+    fn build_screen_infos_converts_appkit_frames() {
+        // 主屏 Retina 2x；副屏 1x 在左侧、顶边对齐（AppKit 底边 y = 180）
+        let infos = build_screen_infos(&[
+            (0.0, 0.0, 1920.0, 1080.0, 2.0),
+            (-1440.0, 180.0, 1440.0, 900.0, 1.0),
+        ]);
+        assert_eq!(infos[0], ScreenInfo {
+            rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)),
+            scale: 2.0,
+        });
+        // CG 顶边 y = 1080 - 180 - 900 = 0
+        assert_eq!(infos[1], ScreenInfo {
+            rect: egui::Rect::from_min_size(egui::pos2(-1440.0, 0.0), egui::vec2(1440.0, 900.0)),
+            scale: 1.0,
+        });
+    }
+
+    /// 图标物理点归属：按候选屏自身 scale 试算，不同缩放比的屏幕互不串扰。
+    #[test]
+    fn screen_for_physical_point_uses_anchor_screen_scale() {
+        let screens = &build_screen_infos(&[
+            (0.0, 0.0, 1920.0, 1080.0, 2.0),
+            (-1440.0, 180.0, 1440.0, 900.0, 1.0),
+        ])[..];
+        // 主屏 Retina：物理 (3800, 40) → 逻辑 (1900, 20)，落在主屏
+        let hit = screen_for_physical_point(screens, egui::pos2(3800.0, 40.0)).unwrap();
+        assert_eq!(hit.scale, 2.0);
+        // 副屏（顶边对齐，CG y ∈ [0,900]）：物理 (-800, 40) → 逻辑 (-800, 40)，落在副屏
+        let hit = screen_for_physical_point(screens, egui::pos2(-800.0, 40.0)).unwrap();
+        assert_eq!(hit.scale, 1.0);
+        // 两屏都不包含（试算后均在屏外）→ None，由调用方回退主屏
+        assert!(screen_for_physical_point(screens, egui::pos2(5000.0, 5000.0)).is_none());
     }
 }
