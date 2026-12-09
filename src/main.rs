@@ -35,6 +35,8 @@ fn main() -> eframe::Result<()> {
             // 弹层形态（设计文档 §5）：无边框、置顶、透明配合圆角面板
             .with_decorations(false)
             .with_always_on_top()
+            // 纯菜单应用：启动时不显示弹层，仅由托盘/热键呼出
+            .with_visible(false)
             .with_transparent(true),
         ..Default::default()
     };

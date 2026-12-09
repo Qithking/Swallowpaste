@@ -340,6 +340,8 @@ pub struct PopupApp {
     app_icons: HashMap<String, egui::TextureHandle>,
     /// 毛玻璃材质是否已安装（首帧一次；非 macOS 或安装失败时为 false，用普通半透明底色）
     vibrancy_installed: bool,
+    /// 弹层当前是否显示（App 层自维护，用于隐藏期间的低频事件自驱）
+    popup_visible: bool,
 }
 
 impl PopupApp {
@@ -371,6 +373,7 @@ impl PopupApp {
             preview_open: false,
             app_icons: HashMap::new(),
             vibrancy_installed: false,
+            popup_visible: false,
         };
         app.reload();
         app
@@ -463,6 +466,7 @@ impl PopupApp {
 
     fn show_popup_with_origin(&mut self, ctx: &egui::Context, origin: Option<egui::Pos2>) {
         self.set_query("");
+        self.popup_visible = true;
         // 呼出即设定正确尺寸，不依赖后续帧的尺寸同步（避免残留空列表时的小高度）
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
             self.window_width(),
@@ -474,6 +478,12 @@ impl PopupApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         activate_app();
+    }
+
+    /// 隐藏弹层（回纯后台状态）：统一出口，同步 App 层可见性标记
+    fn hide_popup(&mut self, ctx: &egui::Context) {
+        self.popup_visible = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     /// 计算弹层呼出位置：按呼出来源锚定、clamp 在光标所在屏；无屏幕信息返回 None。
@@ -545,13 +555,13 @@ impl PopupApp {
         if paste && self.settings.paste_on_select {
             // 先隐藏弹层让焦点回到原应用，稍候再模拟按键
             // （sleep 为一次性操作的简单实现；精确时序在票 9 呼出定位时复核）
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hide_popup(ctx);
             std::thread::sleep(std::time::Duration::from_millis(80));
             if let Err(e) = crate::paste::simulate_paste() {
                 eprintln!("粘贴降级为仅复制: {e}");
             }
         } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hide_popup(ctx);
         }
     }
 
@@ -561,7 +571,7 @@ impl PopupApp {
         let focused = ctx.input(|i| i.viewport().focused);
         let (hide, now_focused) = focus_edge_should_hide(self.was_focused, focused);
         if hide {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hide_popup(ctx);
         }
         self.was_focused = now_focused;
     }
@@ -815,7 +825,7 @@ impl PopupApp {
         });
         if hide {
             // 隐藏弹层（设计文档 §5）；失焦自动隐藏在票 9
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hide_popup(ui.ctx());
         }
         fired
     }
@@ -1348,8 +1358,15 @@ fn paint_trash_icon(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
     }
 }
 
-/// 安装毛玻璃背景（macOS）：NSVisualEffectView（behindWindow blending，menu 材质）插入
-/// 窗口最底层，窗口放开不透明度并清空背景色，egui 面板仅留极淡底色（见 ui() 中 bg_alpha）。
+/// 安装毛玻璃背景（macOS）：NSVisualEffectView（behindWindow blending，menu 材质）
+/// 挂入渲染视图的父容器（themeFrame），作为兄弟视图排在渲染视图之下——
+/// 材质位于 GL 内容之下，egui 面板仅留极淡底色（见 ui() 中 bg_alpha）。
+/// 注意（两条失败路径都实测过）：
+/// 1. 不能把毛玻璃作为渲染视图的子视图：子视图永远盖在父视图自身内容之上，
+///    材质会盖住全部 egui 内容（空白面板）；
+/// 2. 不能用 setContentView 把渲染视图摘下再挂回：NSOpenGLContext 的 drawable
+///    会在视图离开窗口时被自动清除（clearDrawable），之后无人重新绑定，
+///    GL 输出永久丢失（同样空白面板）。
 /// 返回是否安装成功；非 macOS 或句柄不可用时返回 false（回退普通半透明底色）。
 #[cfg(target_os = "macos")]
 fn install_vibrancy(frame: &eframe::Frame) -> bool {
@@ -1364,15 +1381,21 @@ fn install_vibrancy(frame: &eframe::Frame) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    // eframe Frame → 原生 contentView（AppKit 句柄即 NSView）→ NSWindow
+    // eframe Frame → 原生 contentView（AppKit 句柄即 NSView，渲染视图）→ NSWindow
     let Ok(handle) = frame.window_handle() else {
         return false;
     };
     let RawWindowHandle::AppKit(ak) = handle.as_raw() else {
         return false;
     };
-    let content_view: &NSView = unsafe { &*(ak.ns_view.cast::<NSView>().as_ptr()) };
-    let Some(window) = content_view.window() else {
+    let render_view: &NSView = unsafe { &*(ak.ns_view.cast::<NSView>().as_ptr()) };
+    let Some(window) = render_view.window() else {
+        return false;
+    };
+    // 容器 = 渲染视图的父视图（AppKit 窗口的 themeFrame）：
+    // 毛玻璃与其成为兄弟并排在之下，渲染视图全程不动（GL 上下文不失效）
+    // （superview 与上文指针转换同源，主线程内调用安全）
+    let Some(container) = (unsafe { render_view.superview() }) else {
         return false;
     };
 
@@ -1381,19 +1404,31 @@ fn install_vibrancy(frame: &eframe::Frame) -> bool {
     effect.setMaterial(NSVisualEffectMaterial::Menu);
     effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     effect.setState(NSVisualEffectState::Active);
-    effect.setFrame(content_view.bounds());
-    // 窗口尺寸变化时自动跟随
+    effect.setFrame(container.bounds());
+    // 跟随窗口尺寸（弹层高度随列表行数自适应时由窗口布局驱动）
     effect.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable
             | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
-    // 圆角与 egui 面板一致（10pt），避免方角毛玻璃露出圆角面板外
+    // 圆角与 egui 面板一致（10pt）；masksToBounds 让材质真正按圆角裁剪
     effect.setWantsLayer(true);
     if let Some(layer) = effect.layer() {
         layer.setCornerRadius(10.0);
+        layer.setMasksToBounds(true);
     }
-    // 插入到 egui 渲染层之下（窗口视图层级最底）
-    content_view.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
+
+    // 排在渲染视图之下（兄弟层级）：材质在内容之下且 GL 上下文不受影响
+    container.addSubview_positioned_relativeTo(
+        &effect,
+        NSWindowOrderingMode::Below,
+        Some(&render_view),
+    );
+    // GL 渲染视图自身按圆角裁剪：GL 输出的黑色 clear 像素若不裁，
+    // 会从毛玻璃圆角外露出四个黑色直角
+    if let Some(layer) = render_view.layer() {
+        layer.setCornerRadius(10.0);
+        layer.setMasksToBounds(true);
+    }
     // 放开不透明度并清空窗口背景色，让 behindWindow 材质透出
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -1592,6 +1627,11 @@ impl eframe::App for PopupApp {
         // 持续请求绘制让 ui() 保持被调用，deferred 设置窗口才不会停止渲染
         if self.settings_open {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+        // 纯后台状态（弹层隐藏）下事件循环会完全空闲：热键/托盘/单实例事件
+        // 都只在本方法轮询，必须低频自驱保持轮询，否则隐藏后无法再次呼出
+        if !self.popup_visible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
     }
 
