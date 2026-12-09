@@ -25,6 +25,10 @@ const PREVIEW_SEPARATOR_WIDTH: f32 = 6.0;
 const LIST_MAX_HEIGHT: f32 = 760.0;
 /// 列表区高度下限（至少 3 行）
 const LIST_MIN_HEIGHT: f32 = 78.0;
+/// 行内缩略图纹理最大边长（行高 26px，2x Retina 足够清晰；内存优化：按显示尺寸上传）
+const THUMB_MAX_DIM: f32 = 96.0;
+/// 预览面板大图纹理最大边长（预览宽 300 + 高度余量；纹理与显示尺寸一致，视觉无差异）
+const PREVIEW_MAX_DIM: f32 = 400.0;
 /// 弹层底缘拖拽热区高度（拖动调整列表高度，与 Maccy 一致）
 const DRAG_HANDLE_HEIGHT: f32 = 6.0;
 /// 列表区搜索块垂直预算：搜索框 + 间距 + 分隔线 + 间距（与绘制侧严格一致）
@@ -84,6 +88,9 @@ impl SettingsUi {
 
 /// 设置窗口 UI（deferred viewport 回调）。
 fn settings_viewport_ui(ui: &mut egui::Ui, state: &std::sync::Arc<std::sync::Mutex<SettingsUi>>) {
+    // 清屏为透明（clear_color 全局生效）：设置窗口自画不透明底色防黑底
+    ui.painter()
+        .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
     let mut st = state.lock().unwrap();
     // 文案取词闭包需拷贝语言（避免与 Grid 的可变借用冲突）
     let lang = st.lang;
@@ -349,8 +356,10 @@ pub struct PopupApp {
     settings_open: bool,
     /// 设置窗口跨帧共享状态（打开期间持有；关闭时清除）
     settings_state: Option<std::sync::Arc<std::sync::Mutex<SettingsUi>>>,
-    /// 图片条目的纹理缓存（key = 条目 id，条目内容经 hash 去重不可变，可安全缓存）
-    textures: HashMap<i64, egui::TextureHandle>,
+    /// 图片条目缩略图纹理缓存（key = 条目 id；内容经 hash 去重不可变，可安全缓存）
+    thumb_textures: HashMap<i64, egui::TextureHandle>,
+    /// 图片条目预览大图纹理缓存（key = 条目 id；与缩略图分开按显示尺寸降采样）
+    preview_textures: HashMap<i64, egui::TextureHandle>,
     /// 上一帧弹层是否聚焦（失焦沿检测用，设计文档 §5 失焦自动隐藏）
     was_focused: bool,
     /// 列表高度拖动后待持久化标记（拖动过程不写盘，松手一次保存）
@@ -371,8 +380,11 @@ pub struct PopupApp {
     startup_hide_echoed: bool,
     /// 已发出但 egui 尚未感知的窗口目标尺寸（resize 命令滞后保护，防来回切换闪动）
     pending_viewport_size: Option<egui::Vec2>,
-    /// 本帧悬停的列表行（view 下标）：预览面板自动跟随显示悬停内容（Maccy 行为）
+    /// 最近悬停的列表行（items 下标，预览面板跟随显示；移出列表保持不变）：
+    /// 预览面板先于列表绘制，读到的是上一帧值；列表重建时由 apply_filter 统一失效
     hover_preview: Option<usize>,
+    /// 展开按钮上一帧是否被按住（press 边沿检测：按下即触发，不等 release）
+    sidebar_btn_down: bool,
 }
 
 impl PopupApp {
@@ -397,7 +409,8 @@ impl PopupApp {
             hotkey_attempted: false,
             settings_open: false,
             settings_state: None,
-            textures: HashMap::new(),
+            thumb_textures: HashMap::new(),
+            preview_textures: HashMap::new(),
             was_focused: false,
             list_height_dirty: false,
             editing: false,
@@ -409,6 +422,7 @@ impl PopupApp {
             startup_hide_echoed: false,
             pending_viewport_size: None,
             hover_preview: None,
+            sidebar_btn_down: false,
         };
         app.reload();
         app
@@ -625,9 +639,8 @@ impl PopupApp {
         let Some(item) = self.selected_item().cloned() else { return };
         let copied = match &item.kind {
             ItemKind::Text { text } => crate::paste::copy_text(text),
-            ItemKind::Image { rgba, width, height } => {
-                crate::paste::copy_image(rgba, *width, *height)
-            }
+            // 图片列表态不含 BLOB：按需读库，复制保持原分辨率
+            ItemKind::Image { .. } => self.copy_image_by_id(item.id),
         };
         if let Err(e) = copied {
             eprintln!("{e}");
@@ -642,6 +655,23 @@ impl PopupApp {
             }
         } else {
             self.hide_popup(ctx);
+        }
+    }
+
+    /// 复制图片条目：按需从库读取原图数据（列表态不含 BLOB），复制结果保持原分辨率。
+    fn copy_image_by_id(&self, id: i64) -> Result<(), String> {
+        match self.store.by_id(id).map_err(|e| e.to_string())? {
+            Some(item) => match item.kind {
+                ItemKind::Image { rgba, width, height } => {
+                    // by_id 走全列查询恒有数据；None 防御兜底空数据（len 校验会拒绝）
+                    match rgba {
+                        Some(data) => crate::paste::copy_image(&data, width, height),
+                        None => Err("图片数据缺失".into()),
+                    }
+                }
+                ItemKind::Text { text } => crate::paste::copy_text(&text),
+            },
+            None => Err(format!("图片条目 {id} 已不存在")),
         }
     }
 
@@ -725,7 +755,11 @@ impl PopupApp {
             settings_viewport_id(),
             egui::ViewportBuilder::default()
                 .with_title(title)
-                .with_inner_size([380.0, 220.0]),
+                .with_inner_size([380.0, 220.0])
+                // clear_color 全局透明（见 PopupApp::clear_color）：设置窗口也需透明
+                // GL surface，否则不透明窗口取 RGB(0,0,0) 渲染黑底（底色自画于
+                // settings_viewport_ui）
+                .with_transparent(true),
             move |ui, _class| settings_viewport_ui(ui, &state),
         );
     }
@@ -748,6 +782,8 @@ impl PopupApp {
             .collect();
         self.selected = selected_id
             .and_then(|id| self.view.iter().position(|&vi| self.items[vi].id == id));
+        // view 重建后旧悬停下标与列表的对应关系失效，统一失效（防错行/越界）
+        self.hover_preview = None;
     }
 
     pub fn set_query(&mut self, query: &str) {
@@ -939,7 +975,7 @@ impl PopupApp {
         let preview = self.items[vi].preview.clone(); // 克隆以避免与后续可变借用冲突
         let is_image = matches!(self.items[vi].kind, ItemKind::Image { .. });
         let texture = if is_image {
-            self.texture_for(vi, ui.ctx())
+            self.thumb_texture_for(vi, ui.ctx())
         } else {
             None
         };
@@ -1117,13 +1153,18 @@ impl PopupApp {
         });
     }
 
-    /// 预览面板显示目标：编辑态锁定选中项（悬停不干扰编辑框）；
-    /// 否则悬停行优先（Maccy 的 hover 预览），无悬停回落到选中项。
+    /// 预览面板显示目标（统一返回 items 下标，与消费者 self.items[i] 一致）：
+    /// 编辑态锁定选中项（悬停不干扰编辑框）；否则悬停行优先（Maccy 的 hover 预览），
+    /// 无悬停回落到选中项。selected 是 view 下标，必须经 view 转换为 items 下标
+    /// （否则搜索过滤后回落显示错行）；悬停下标越界（列表变化后残留）视为失效。
     fn preview_target(&self) -> Option<usize> {
+        let selected = self.selected.and_then(|s| self.view.get(s).copied());
         if self.editing {
-            self.selected
+            selected
         } else {
-            self.hover_preview.or(self.selected)
+            self.hover_preview
+                .filter(|&vi| vi < self.items.len())
+                .or(selected)
         }
     }
 
@@ -1217,7 +1258,7 @@ impl PopupApp {
             });
             let tex: Option<egui::TextureHandle> = match vi {
                 Some(i) if matches!(self.items[i].kind, ItemKind::Image { .. }) => {
-                    self.texture_for(i, ui.ctx())
+                    self.preview_texture_for(i, ui.ctx())
                 }
                 _ => None,
             };
@@ -1386,22 +1427,51 @@ impl PopupApp {
         quit
     }
 
-    /// 取图片条目纹理：懒加载并缓存（条目内容经 hash 去重后不可变）。
-    fn texture_for(&mut self, vi: usize, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        let ItemKind::Image { rgba, width, height } = &self.items[vi].kind else {
-            return None;
-        };
+    /// 取图片条目纹理：按需读库 + 降采样后上传（内存优化：不缓存原图数据，
+    /// 纹理按显示尺寸缩到 max_dim 内，缩略图与预览各自独立缓存）。
+    fn image_texture_for(
+        &mut self,
+        vi: usize,
+        ctx: &egui::Context,
+        max_dim: f32,
+        cache: &mut HashMap<i64, egui::TextureHandle>,
+    ) -> Option<egui::TextureHandle> {
         let id = self.items[vi].id;
-        if let Some(tex) = self.textures.get(&id) {
+        if let Some(tex) = cache.get(&id) {
             return Some(tex.clone());
         }
-        if *width == 0 || *height == 0 || rgba.len() != width * height * 4 {
+        let ItemKind::Image { .. } = self.items[vi].kind else {
+            return None;
+        };
+        // 列表态不含 BLOB：按需读取，读出即降采样、原图数据立刻释放不回填
+        let (rgba, width, height) = match self.store.load_image(id) {
+            Ok(Some(data)) => data,
+            _ => return None,
+        };
+        if width == 0 || height == 0 || rgba.len() != width * height * 4 {
             return None;
         }
-        let image = egui::ColorImage::from_rgba_unmultiplied([*width, *height], rgba);
-        let tex = ctx.load_texture(format!("item-{id}"), image, egui::TextureOptions::LINEAR);
-        self.textures.insert(id, tex.clone());
+        let (small, tw, th) = downsample_rgba(&rgba, width, height, max_dim);
+        let image = egui::ColorImage::from_rgba_unmultiplied([tw, th], &small);
+        let tex = ctx.load_texture(format!("item-{id}-{tw}x{th}"), image, egui::TextureOptions::LINEAR);
+        cache.insert(id, tex.clone());
         Some(tex)
+    }
+
+    /// 行内缩略图纹理（行高 26px，2x Retina 足够清晰）。
+    fn thumb_texture_for(&mut self, vi: usize, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let mut cache = std::mem::take(&mut self.thumb_textures);
+        let tex = self.image_texture_for(vi, ctx, THUMB_MAX_DIM, &mut cache);
+        self.thumb_textures = cache;
+        tex
+    }
+
+    /// 预览面板大图纹理（预览宽 300，max_dim 覆盖高度余量）。
+    fn preview_texture_for(&mut self, vi: usize, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        let mut cache = std::mem::take(&mut self.preview_textures);
+        let tex = self.image_texture_for(vi, ctx, PREVIEW_MAX_DIM, &mut cache);
+        self.preview_textures = cache;
+        tex
     }
 }
 
@@ -1411,9 +1481,48 @@ const FOOTER_SHORTCUTS: [&str; 4] = ["⌥⌘⌫", "⌘,", "", "⌘Q"];
 #[cfg(not(target_os = "macos"))]
 const FOOTER_SHORTCUTS: [&str; 4] = ["Ctrl+Alt+Del", "Ctrl+,", "", "Ctrl+Q"];
 
+/// RGBA 图片盒式降采样：等比缩小到最长边不超过 `max_dim`（只缩小不放大，小图原样返回）。
+/// 内存优化（执行文档 2026-12-09）：纹理按显示尺寸上传，原图数据用完即释放、不常驻内存。
+/// 调用方须保证 `rgba.len() == w * h * 4`（与 `texture_for` 的校验共用）。
+/// 返回 `(rgba, width, height)`，目标尺寸不小于 1px。
+fn downsample_rgba(rgba: &[u8], w: usize, h: usize, max_dim: f32) -> (Vec<u8>, usize, usize) {
+    if w == 0 || h == 0 || (w.max(h) as f32) <= max_dim {
+        return (rgba.to_vec(), w, h);
+    }
+    let scale = max_dim / w.max(h) as f32;
+    let tw = ((w as f32 * scale).round() as usize).clamp(1, w);
+    let th = ((h as f32 * scale).round() as usize).clamp(1, h);
+    let mut out = vec![0u8; tw * th * 4];
+    for ty in 0..th {
+        // 目标行对应的源行范围（盒式均值，至少覆盖 1 行源像素）
+        let sy0 = ty * h / th;
+        let sy1 = ((ty + 1) * h / th).max(sy0 + 1);
+        for tx in 0..tw {
+            let sx0 = tx * w / tw;
+            let sx1 = ((tx + 1) * w / tw).max(sx0 + 1);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in sy0..sy1 {
+                for sx in sx0..sx1 {
+                    let o = (sy * w + sx) * 4;
+                    r += u64::from(rgba[o]);
+                    g += u64::from(rgba[o + 1]);
+                    b += u64::from(rgba[o + 2]);
+                    a += u64::from(rgba[o + 3]);
+                    n += 1;
+                }
+            }
+            let o = (ty * tw + tx) * 4;
+            out[o] = (r / n) as u8;
+            out[o + 1] = (g / n) as u8;
+            out[o + 2] = (b / n) as u8;
+            out[o + 3] = (a / n) as u8;
+        }
+    }
+    (out, tw, th)
+}
+
 /// 「关于」：用系统默认浏览器打开项目仓库主页。
-fn open_about() {
-    const URL: &str = "https://github.com/Qithking/Swallowpaste";
+fn open_about() {    const URL: &str = "https://github.com/Qithking/Swallowpaste";
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(URL).spawn();
     #[cfg(target_os = "windows")]
@@ -1814,6 +1923,20 @@ fn frontmost_app() -> Option<crate::history::SourceApp> {
 }
 
 impl eframe::App for PopupApp {
+    /// GL 清屏色（需求 3：毛玻璃透明度）：安装系统材质后必须全透明——
+    /// eframe 默认返回约 70% 不透明的深色，每帧清屏层叠在 NSVisualEffectView
+    /// 上方会把系统毛玻璃明显淡化（与 macOS 原生毛玻璃差异大的根因）；
+    /// 未安装时保留默认值兜底（非 macOS / 安装失败路径，底色由面板 Frame fill 提供）。
+    /// 注意：该值对弹层与设置窗口全局生效，设置窗口需自画不透明底色。
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.vibrancy_installed {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            // eframe 0.38 默认值（epi.rs App::clear_color 默认实现）
+            egui::Color32::from_rgba_unmultiplied(8, 8, 8, 180).to_normalized_gamma_f32()
+        }
+    }
+
     /// 窗口隐藏时仍被调用（eframe 0.38 logic/ui 双方法模型）：创建托盘并处理后台事件
     /// （热键呼出在窗口隐藏时靠此入口生效）。
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -1925,9 +2048,10 @@ impl eframe::App for PopupApp {
                     // 右：搜索框 + 历史列表 + 底部菜单（footer 沉底）
                     ui.allocate_ui(egui::vec2(list_w, body_h), |ui| {
                         ui.vertical(|ui| {
-                            // 每帧重置悬停行（预览面板已先绘制，读到的是上一帧悬停）：
-                            // 由下方列表行按当前鼠标位置重新标记
-                            self.hover_preview = None;
+                            // 悬停行不每帧重置（需求 2：鼠标经过行间空隙或移出列表时，
+                            // 预览面板保持最后一个悬停项，不回落选中项也不置空，消除闪动）。
+                            // 悬停行由下方列表行按当前鼠标位置覆盖；预览面板先绘制，
+                            // 读到的是上一帧值
                             // 列表块顶部 y（用于实测搜索区占用，见下方 head_used）
                             let list_top = ui.min_rect().top();
                             // 搜索区（复刻 Maccy）：灰底圆角搜索框 + 框外右侧展开图标
@@ -2016,9 +2140,13 @@ impl eframe::App for PopupApp {
                                     );
                                 }
                                 paint_sidebar_icon(&ui.painter_at(brect), brect, icon_color);
-                                if bresp.clicked() {
+                                // 按下即触发（press 边沿检测）：clicked 要等 pointer
+                                // release，白等人工按住时长导致体感迟钝（需求 1）
+                                let down = bresp.is_pointer_button_down_on();
+                                if down && !self.sidebar_btn_down {
                                     self.toggle_preview(ui.ctx());
                                 }
+                                self.sidebar_btn_down = down;
                             });
                             ui.separator();
                             if self.view.is_empty() {
@@ -2127,6 +2255,53 @@ mod tests {
             ItemKind::Text { text } => text.clone(),
             ItemKind::Image { .. } => String::new(),
         })
+    }
+
+    /// 降采样：4:3 尺寸按最长边缩到 max_dim 内，等比缩到一半。
+    #[test]
+    fn downsample_scales_proportionally() {
+        let rgba = vec![128u8; 8 * 6 * 4];
+        let (out, tw, th) = downsample_rgba(&rgba, 8, 6, 4.0);
+        assert_eq!((tw, th), (4, 3));
+        assert_eq!(out.len(), 4 * 3 * 4);
+    }
+
+    /// 降采样：不超过 max_dim 的小图原样返回（不放大）。
+    #[test]
+    fn downsample_keeps_small_images_unchanged() {
+        let rgba = vec![9u8; 4 * 3 * 4];
+        let (out, tw, th) = downsample_rgba(&rgba, 4, 3, 16.0);
+        assert_eq!((tw, th), (4, 3));
+        assert_eq!(out, rgba);
+    }
+
+    /// 降采样：纯色区域均值保持纯色（盒式均值正确性）。
+    #[test]
+    fn downsample_preserves_solid_color() {
+        let mut rgba = vec![0u8; 2 * 2 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        let (out, tw, th) = downsample_rgba(&rgba, 2, 2, 1.0);
+        assert_eq!((tw, th), (1, 1));
+        assert_eq!(&out[..4], &[255, 0, 0, 255]);
+    }
+
+    /// 降采样：混色像素取区域均值（红/蓝各半 → 紫）。
+    #[test]
+    fn downsample_averages_mixed_pixels() {
+        let mut rgba = vec![0u8; 1 * 2 * 4];
+        rgba[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        rgba[4..8].copy_from_slice(&[0, 0, 255, 255]);
+        let (out, tw, th) = downsample_rgba(&rgba, 1, 2, 1.0);
+        assert_eq!((tw, th), (1, 1));
+        assert_eq!(&out[..4], &[127, 0, 127, 255]);
+    }
+
+    /// 降采样：零尺寸输入原样返回（防御，纹理层已过滤无效尺寸）。
+    #[test]
+    fn downsample_handles_zero_dimensions() {
+        assert_eq!(downsample_rgba(&[], 0, 0, 96.0), (Vec::<u8>::new(), 0, 0));
     }
 
     #[test]
@@ -2463,6 +2638,54 @@ mod tests {
         assert_eq!(app.preview_target(), app.selected, "编辑态应锁定选中项");
     }
 
+    /// 预览目标下标语义：preview_target 统一返回 items 下标（消费者 self.items[i]）。
+    /// selected 是 view 下标，搜索过滤（view ≠ 0..len）后必须经 view 转换，
+    /// 否则回落选中项时显示错行。
+    #[test]
+    fn preview_target_converts_selected_through_view() {
+        // 后创建的条目在前：items = [banana, apple2, apple1]
+        let mut app = app_with(&["apple1", "apple2", "banana"]);
+        app.set_query("apple");
+        assert_eq!(app.view, vec![1, 2], "过滤后 view 应为两个 apple 的 items 下标");
+        app.select_nth(2); // 第二条可见行 = apple1（items[2]）
+        assert_eq!(app.selected, Some(1), "selected 是 view 下标");
+        assert_eq!(
+            app.preview_target(),
+            Some(2),
+            "无悬停回落选中项时必须经 view 转换为 items 下标，否则显示错行"
+        );
+    }
+
+    /// 悬停下标越界防御：列表变化后残留的旧 items 下标必须失效，
+    /// 否则 preview_target 的消费者 self.items[i] 会 panic。
+    #[test]
+    fn preview_target_drops_out_of_range_hover() {
+        let mut app = app_with(&["a"]);
+        app.hover_preview = Some(5);
+        assert_eq!(app.preview_target(), None, "越界悬停下标应失效");
+    }
+
+    /// 毛玻璃清屏（需求 3）：安装系统材质后每帧 GL 清屏必须全透明——
+    /// eframe 默认 [12,12,12,180] 会叠一层 70% 不透明底色把毛玻璃淡化；
+    /// 未安装时保留默认半透明底色兜底（非 macOS / 安装失败路径）。
+    #[test]
+    fn clear_color_transparent_only_with_vibrancy() {
+        let mut app = app_with(&["a"]);
+        let visuals = egui::Visuals::default();
+        app.vibrancy_installed = true;
+        assert_eq!(
+            eframe::App::clear_color(&app, &visuals),
+            [0.0, 0.0, 0.0, 0.0],
+            "毛玻璃已安装时清屏必须全透明"
+        );
+        app.vibrancy_installed = false;
+        assert_ne!(
+            eframe::App::clear_color(&app, &visuals)[3],
+            0.0,
+            "未安装材质时保留半透明底色兜底"
+        );
+    }
+
     /// 列表区宽度展开前后恒定（展开右缘不被裁切）：
     /// 展开态内容区 = 窗口宽(列表+分隔线+预览+2×间距)−边距，列表区再让出
     /// 分隔线+预览面板+两处间距后应恰与收起态等宽。
@@ -2522,7 +2745,7 @@ mod tests {
     fn begin_edit_ignores_image_items() {
         let store = HistoryStore::open_in_memory().unwrap();
         store
-            .record(&ItemKind::Image { rgba: vec![1, 2, 3, 4], width: 1, height: 1 })
+            .record(&ItemKind::Image { rgba: Some(vec![1, 2, 3, 4]), width: 1, height: 1 })
             .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = PopupApp::new(store, Settings::default(), rx, tx);

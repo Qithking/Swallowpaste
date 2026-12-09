@@ -21,7 +21,8 @@ pub fn to_item_kind(
         return Some(ItemKind::Text { text: t });
     }
     image.map(|img| ItemKind::Image {
-        rgba: img.bytes.into_owned(),
+        // 入库链路携带完整数据（列表态经 list() 查询时才为 None）
+        rgba: Some(img.bytes.into_owned()),
         width: img.width,
         height: img.height,
     })
@@ -31,7 +32,8 @@ pub fn to_item_kind(
 pub fn kind_hash(kind: &ItemKind) -> String {
     match kind {
         ItemKind::Text { text } => content_hash(text.as_bytes()),
-        ItemKind::Image { rgba, .. } => content_hash(rgba),
+        // None 仅出现在列表态，轮询线程恒为 Some；None 兜底空指纹不会入库
+        ItemKind::Image { rgba, .. } => content_hash(rgba.as_deref().unwrap_or_default()),
     }
 }
 
@@ -102,7 +104,7 @@ mod tests {
         let kind = to_item_kind(None, Some(img)).unwrap();
         match kind {
             ItemKind::Image { rgba, width, height } => {
-                assert_eq!((width, height, rgba.len()), (2, 2, 16));
+                assert_eq!((width, height, rgba.as_ref().unwrap().len()), (2, 2, 16));
             }
             other => panic!("应为图片条目，实际 {other:?}"),
         }
@@ -126,7 +128,7 @@ mod tests {
         };
         assert_eq!(kind_hash(&kind), content_hash(b"abc"));
         let img_kind = ItemKind::Image {
-            rgba: vec![9, 9, 9, 9],
+            rgba: Some(vec![9, 9, 9, 9]),
             width: 1,
             height: 1,
         };

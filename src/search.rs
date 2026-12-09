@@ -83,7 +83,7 @@ mod tests {
         let mut items = vec![item(1, "text")];
         items.push(ClipboardItem {
             id: 2,
-            kind: ItemKind::Image { rgba: vec![0], width: 1, height: 1 },
+            kind: ItemKind::Image { rgba: Some(vec![0]), width: 1, height: 1 },
             preview: "[图片]".into(),
             hash: "h2".into(),
             pinned: false,

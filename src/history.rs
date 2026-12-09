@@ -10,10 +10,14 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 剪贴板条目内容类型。
+///
+/// 图片的 `rgba` 为 `None` 表示「仅元数据」（列表态，内存优化：不加载 BLOB，
+/// 见执行文档 2026-12-09 内存优化）；完整数据经 `load_image(id)` 按需读取。
+/// 只有 `record` 入库链路（轮询线程事件）携带完整数据。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Text { text: String },
-    Image { rgba: Vec<u8>, width: usize, height: usize },
+    Image { rgba: Option<Vec<u8>>, width: usize, height: usize },
 }
 
 /// 来源应用信息（复制发生时的前台应用；非 macOS 平台为 None，不入库）。
@@ -187,11 +191,11 @@ impl HistoryStore {
             ItemKind::Image { rgba, width, height } => (
                 "image",
                 "",
-                Some(rgba.clone()),
+                rgba.clone(),
                 Some(*width as i64),
                 Some(*height as i64),
                 IMG_PREVIEW.into(),
-                content_hash(rgba),
+                content_hash(rgba.as_deref().unwrap_or_default()),
             ),
         };
         // 来源为 None 时写 NULL；去重更新时来源一并替换为最近复制者
@@ -211,8 +215,11 @@ impl HistoryStore {
         Ok(self.conn.query_row("SELECT id FROM items WHERE hash = ?1", params![hash], |r| r.get(0))?)
     }
 
-    /// SELECT 列清单（list 与 by_id 共用，避免两处漂移）。
-    const SELECT_COLS: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
+    /// SELECT 列清单（list 用）：图片 BLOB 以 NULL 占位——列表态不加载图片数据
+    /// （内存优化），map_row 得到 rgba=None；完整数据走 `load_image`/`by_id`。
+    const SELECT_COLS: &str = "SELECT id, kind, text, NULL AS image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
+    /// SELECT 列清单（by_id 用）：含完整图片 BLOB。
+    const SELECT_COLS_FULL: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
 
     /// 按展示顺序读取：固定区置顶，其余按最近使用在前。
     pub fn list(&self, limit: usize) -> rusqlite::Result<Vec<ClipboardItem>> {
@@ -224,12 +231,11 @@ impl HistoryStore {
         rows.collect()
     }
 
-    /// 按 id 取单条（回粘贴时取完整内容）。
-    // 票 7 复制/粘贴接入后启用
-    #[allow(dead_code)]
+    /// 按 id 取单条（回粘贴时取完整内容，含图片 BLOB）。
     pub fn by_id(&self, id: i64) -> rusqlite::Result<Option<ClipboardItem>> {
-        let mut stmt =
-            self.conn.prepare_cached(&format!("{} FROM items WHERE id = ?1", Self::SELECT_COLS))?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("{} FROM items WHERE id = ?1", Self::SELECT_COLS_FULL))?;
         let mut rows = stmt.query_map(params![id], Self::map_row)?;
         match rows.next() {
             Some(row) => Ok(Some(row?)),
@@ -237,11 +243,31 @@ impl HistoryStore {
         }
     }
 
+    /// 按需读取图片条目完整数据（列表态不加载 BLOB，渲染缩略图/预览/复制前调用）。
+    /// 返回 `(rgba, width, height)`；条目不存在或非图片时为 None。
+    pub fn load_image(&self, id: i64) -> rusqlite::Result<Option<(Vec<u8>, usize, usize)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT image, img_w, img_h FROM items WHERE id = ?1 AND kind = 'image'",
+        )?;
+        let mut rows = stmt.query_map(params![id], |r| {
+            Ok((
+                r.get::<_, Option<Vec<u8>>>("image")?.unwrap_or_default(),
+                r.get::<_, Option<i64>>("img_w")?.unwrap_or(0) as usize,
+                r.get::<_, Option<i64>>("img_h")?.unwrap_or(0) as usize,
+            ))
+        })?;
+        match rows.next() {
+            Some(row) => row.map(Some),
+            None => Ok(None),
+        }
+    }
+
     fn map_row(row: &Row<'_>) -> rusqlite::Result<ClipboardItem> {
         let db_kind: String = row.get("kind")?;
         let kind = match db_kind.as_str() {
+            // 列表查询（SELECT_COLS）image 为 NULL → None（仅元数据态）
             "image" => ItemKind::Image {
-                rgba: row.get::<_, Option<Vec<u8>>>("image")?.unwrap_or_default(),
+                rgba: row.get("image")?,
                 width: row.get::<_, Option<i64>>("img_w")?.unwrap_or(0) as usize,
                 height: row.get::<_, Option<i64>>("img_h")?.unwrap_or(0) as usize,
             },
@@ -349,7 +375,7 @@ mod tests {
     }
 
     fn img(w: u8, h: u8) -> ItemKind {
-        ItemKind::Image { rgba: vec![w, h, 1, 2], width: 2, height: 2 }
+        ItemKind::Image { rgba: Some(vec![w, h, 1, 2]), width: 2, height: 2 }
     }
 
     /// 同文本重复复制不新增行。
@@ -569,7 +595,8 @@ mod tests {
         assert!(s.by_id(id).unwrap().is_none());
     }
 
-    /// 图片：内容存取往返一致，重复复制去重。
+    /// 图片：入库按需读取往返一致，重复复制去重。
+    /// 列表态（list）不含图片数据（rgba=None），完整数据仅经 by_id/load_image 读取。
     #[test]
     fn image_roundtrip_and_dedup() {
         let s = store();
@@ -577,16 +604,37 @@ mod tests {
         let id = s.record(&kind).unwrap();
         s.record(&kind).unwrap();
         assert_eq!(s.list(10).unwrap().len(), 1);
+        // 列表态：宽高正确但不含 BLOB
+        let listed = &s.list(10).unwrap()[0];
+        match &listed.kind {
+            ItemKind::Image { rgba, width, height } => {
+                assert_eq!((*width, *height), (2, 2));
+                assert!(rgba.is_none(), "列表态不应加载图片 BLOB");
+            }
+            other => panic!("应为图片类型，实际: {other:?}"),
+        }
+        // 完整读取：by_id 与 load_image 数据一致
         let item = s.by_id(id).unwrap().unwrap();
         match item.kind {
             ItemKind::Image { rgba, width, height } => {
-                assert_eq!(rgba, vec![1, 2, 1, 2]);
+                assert_eq!(rgba, Some(vec![1, 2, 1, 2]));
                 assert_eq!(width, 2);
                 assert_eq!(height, 2);
             }
             other => panic!("应为图片类型，实际: {other:?}"),
         }
+        let loaded = s.load_image(id).unwrap().unwrap();
+        assert_eq!(loaded, (vec![1, 2, 1, 2], 2, 2));
         assert_eq!(item.preview, IMG_PREVIEW);
+    }
+
+    /// load_image：不存在 / 文本条目返回 None。
+    #[test]
+    fn load_image_returns_none_for_missing_or_text() {
+        let s = store();
+        let id = s.record(&text("plain")).unwrap();
+        assert!(s.load_image(id).unwrap().is_none());
+        assert!(s.load_image(999).unwrap().is_none());
     }
 
     /// by_id 取回完整文本。
