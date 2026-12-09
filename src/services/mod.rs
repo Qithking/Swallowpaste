@@ -3,6 +3,8 @@
 pub mod app_icons;
 pub mod clipboard;
 pub mod history;
+#[cfg(target_os = "macos")]
+pub mod macos_files;
 pub mod paste;
 pub mod search;
 pub mod settings;

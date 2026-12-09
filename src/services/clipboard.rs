@@ -12,6 +12,9 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use crate::services::macos_files;
+
 /// 转换 arboard 读取结果为历史条目内容。
 ///
 /// 优先级：文本 > 文件 > 图片。
@@ -73,10 +76,18 @@ fn poll_loop(interval: Duration, tx: Sender<AppEvent>, ctx: egui::Context) {
     let mut last_hash = String::new();
     loop {
         let text = clipboard.get().text().ok();
+        // macOS: Finder 复制文件写入 alias record，arboard 的 file_list() 读不到
+        // 用原生 NSPasteboard + Carbon FSResolveAlias 读取
+        #[cfg(target_os = "macos")]
         let files = if text.is_some() {
             None
         } else {
-            // macOS 复制文件时 text() 返回 Err，file_list() 才能读到
+            macos_files::read_clipboard_files()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let files = if text.is_some() {
+            None
+        } else {
             clipboard.get().file_list().ok()
         };
         let image = if text.is_some() || files.is_some() {
