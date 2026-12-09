@@ -17,11 +17,14 @@ use std::sync::mpsc::Receiver;
 
 // 布局常量（复刻 Maccy 弹层比例，设计文档 §5）
 const WINDOW_WIDTH: f32 = 420.0;
-const WINDOW_MAX_HEIGHT: f32 = 460.0;
-const WINDOW_MIN_HEIGHT: f32 = 72.0;
+/// 列表区最大高度（不含搜索区与底部菜单）
+const LIST_MAX_HEIGHT: f32 = 412.0;
 const ROW_HEIGHT: f32 = 26.0;
 const SEARCH_HEIGHT: f32 = 32.0;
 const MARGIN: f32 = 8.0;
+/// 底部菜单区高度（4 行×24 + 分隔间距，与 Maccy 底部菜单一致）
+const FOOTER_HEIGHT: f32 = 108.0;
+const FOOTER_ROW_HEIGHT: f32 = 24.0;
 /// 选中行高亮色：macOS 系统强调蓝（与 Maccy 菜单选中一致）
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x0A, 0x60, 0xFF);
 
@@ -365,9 +368,8 @@ impl PopupApp {
                         changed = true;
                     }
                 }
-                AppEvent::ShowPopup | AppEvent::TrayAction(TrayAction::ShowPopup) => {
-                    self.show_popup(ctx);
-                }
+                AppEvent::ShowPopupAt { x, y } => self.show_tray_popup(ctx, x, y),
+                AppEvent::TrayAction(TrayAction::ShowPopup) => self.show_popup(ctx, true),
                 AppEvent::TrayAction(TrayAction::OpenSettings) => self.settings_open = true,
                 AppEvent::TrayAction(TrayAction::ClearUnpinned) => self.clear_unpinned(),
                 AppEvent::TrayAction(TrayAction::Quit) => quit = true,
@@ -395,7 +397,7 @@ impl PopupApp {
         // 全局热键轮询（设计文档 §6）：按下时呼出弹层
         while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
             if event.state == HotKeyState::Pressed {
-                self.show_popup(ctx);
+                self.show_popup(ctx, false);
             }
         }
         if changed {
@@ -406,10 +408,37 @@ impl PopupApp {
         }
     }
 
-    /// 呼出弹层：锚定光标附近 → 显示 → 激活应用并聚焦（与 Maccy 一致）。
-    pub fn show_popup(&mut self, ctx: &egui::Context) {
+    /// 呼出弹层：显式设定尺寸 → 锚定位置 → 显示 → 激活应用并聚焦。
+    /// from_tray=true（托盘菜单呼出）时锚定当前光标；false（全局热键）时锚定光标右下。
+    /// 托盘图标点击走 `show_tray_popup`，直接使用图标矩形而非光标。
+    pub fn show_popup(&mut self, ctx: &egui::Context, from_tray: bool) {
+        let origin = self.popup_anchor(from_tray);
+        self.show_popup_with_origin(ctx, origin);
+    }
+
+    /// 托盘图标呼出：事件坐标为物理像素，转换为 egui 使用的逻辑点。
+    fn show_tray_popup(&mut self, ctx: &egui::Context, x: f64, y: f64) {
+        let scale = ctx.pixels_per_point();
+        let anchor = egui::pos2(x as f32 / scale, y as f32 / scale);
+        let origin = screen_size().map(|screen| {
+            popup_origin(
+                anchor,
+                egui::vec2(WINDOW_WIDTH, self.window_height()),
+                screen,
+                true,
+            )
+        });
+        self.show_popup_with_origin(ctx, origin);
+    }
+
+    fn show_popup_with_origin(&mut self, ctx: &egui::Context, origin: Option<egui::Pos2>) {
         self.set_query("");
-        if let Some(origin) = self.popup_anchor() {
+        // 呼出即设定正确尺寸，不依赖后续帧的尺寸同步（避免残留空列表时的小高度）
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            WINDOW_WIDTH,
+            self.window_height(),
+        )));
+        if let Some(origin) = origin {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(origin));
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -417,18 +446,20 @@ impl PopupApp {
         activate_app();
     }
 
-    /// 计算弹层呼出位置：光标附近、不出屏幕；无光标信息（平台未实现）返回 None。
-    fn popup_anchor(&self) -> Option<egui::Pos2> {
+    /// 计算弹层呼出位置：按呼出来源锚定、不出屏幕；无光标信息（平台未实现）返回 None。
+    fn popup_anchor(&self, from_tray: bool) -> Option<egui::Pos2> {
         let cursor = cursor_screen_point()?;
         let window = egui::vec2(WINDOW_WIDTH, self.window_height());
         let screen = screen_size()?;
-        Some(popup_origin(cursor, window, screen))
+        Some(popup_origin(cursor, window, screen, from_tray))
     }
 
-    /// 当前弹层逻辑高度（与 sync_window_size 同一公式）。
+    /// 当前弹层逻辑高度 = 边距 + 搜索区 + 列表区 + 底部菜单区。
+    /// 空列表保留一行占位高度（不再收缩到只有搜索框）。
     fn window_height(&self) -> f32 {
-        (MARGIN * 2.0 + SEARCH_HEIGHT + self.view.len() as f32 * ROW_HEIGHT)
-            .clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT)
+        let rows = self.view.len().max(1) as f32;
+        let list = (rows * ROW_HEIGHT).min(LIST_MAX_HEIGHT);
+        MARGIN * 2.0 + SEARCH_HEIGHT + list + FOOTER_HEIGHT
     }
 
     /// Enter / ⌥Enter（与 Maccy 一致）：复制选中项并隐藏弹层；
@@ -681,11 +712,9 @@ impl PopupApp {
         fired
     }
 
-    /// 窗口高度随列表行数自适应，上限约 460px（设计文档 §5）。
+    /// 窗口高度随列表行数自适应（与 window_height 同一公式）。
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let rows = self.view.len() as f32;
-        let height = (MARGIN * 2.0 + SEARCH_HEIGHT + rows * ROW_HEIGHT)
-            .clamp(WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+        let height = self.window_height();
         let current = ctx
             .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).height());
         if (current - height).abs() > 1.0 {
@@ -800,6 +829,57 @@ impl PopupApp {
         }
     }
 
+    /// 底部菜单（Maccy 样式）：清除 / 偏好设置 / 关于 / 退出，右侧快捷键提示。
+    /// 返回 true 表示用户点了「退出」。
+    fn draw_footer(&mut self, ui: &mut egui::Ui) -> bool {
+        let lang = crate::i18n::resolve(self.settings.language);
+        let entries = [
+            crate::i18n::Key::TrayClear,
+            crate::i18n::Key::TraySettings,
+            crate::i18n::Key::MenuAbout,
+            crate::i18n::Key::TrayQuit,
+        ];
+        let mut quit = false;
+        for (idx, key) in entries.into_iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), FOOTER_ROW_HEIGHT),
+                egui::Sense::click(),
+            );
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+            }
+            let cy = rect.center().y;
+            ui.painter().text(
+                egui::pos2(rect.left() + 8.0, cy),
+                egui::Align2::LEFT_CENTER,
+                crate::i18n::t(lang, key),
+                egui::FontId::proportional(13.0),
+                ui.visuals().text_color(),
+            );
+            // 右侧快捷键提示（关于无快捷键）
+            let sc = FOOTER_SHORTCUTS[idx];
+            if !sc.is_empty() {
+                ui.painter().text(
+                    egui::pos2(rect.right() - 12.0, cy),
+                    egui::Align2::RIGHT_CENTER,
+                    sc,
+                    egui::FontId::proportional(12.0),
+                    ui.visuals().weak_text_color(),
+                );
+            }
+            if resp.clicked() {
+                match idx {
+                    0 => self.clear_unpinned(),
+                    1 => self.settings_open = true,
+                    2 => open_about(),
+                    _ => quit = true,
+                }
+            }
+        }
+        quit
+    }
+
     /// 取图片条目纹理：懒加载并缓存（条目内容经 hash 去重后不可变）。
     fn texture_for(&mut self, vi: usize, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         let ItemKind::Image { rgba, width, height } = &self.items[vi].kind else {
@@ -817,6 +897,23 @@ impl PopupApp {
         self.textures.insert(id, tex.clone());
         Some(tex)
     }
+}
+
+/// 底部菜单右侧快捷键提示（顺序：清除 / 偏好设置 / 关于 / 退出）。
+#[cfg(target_os = "macos")]
+const FOOTER_SHORTCUTS: [&str; 4] = ["⌥⌘⌫", "⌘,", "", "⌘Q"];
+#[cfg(not(target_os = "macos"))]
+const FOOTER_SHORTCUTS: [&str; 4] = ["Ctrl+Alt+Del", "Ctrl+,", "", "Ctrl+Q"];
+
+/// 「关于」：用系统默认浏览器打开项目仓库主页。
+fn open_about() {
+    const URL: &str = "https://github.com/Qithking/Swallowpaste";
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(URL).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd").args(["/c", "start", "", URL]).spawn();
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = std::process::Command::new("xdg-open").arg(URL).spawn();
 }
 
 /// 预览文本是否为链接（http/https 开头），用于行首链接图标。
@@ -861,14 +958,21 @@ fn focus_edge_should_hide(was_focused: bool, focused: Option<bool>) -> (bool, bo
     (was_focused && !focused, focused)
 }
 
-/// 弹层锚定光标的窗口位置（设计文档 §5）：光标右下偏移 12px，
-/// 并 clamp 在屏幕内（窗口完整可见）；屏幕小于窗口时贴原点。
-fn popup_origin(cursor: egui::Pos2, window: egui::Vec2, screen: egui::Vec2) -> egui::Pos2 {
-    const OFFSET: f32 = 12.0;
+/// 弹层窗口位置（设计文档 §5 + Maccy 托盘对齐样式）：
+/// - 热键呼出（from_tray=false）：光标右下偏移 12px；
+/// - 托盘呼出（from_tray=true）：锚点为图标左下角，左缘与图标对齐、顶部贴菜单栏下缘。
+/// 均 clamp 在屏幕内（窗口完整可见）；屏幕小于窗口时贴原点。
+fn popup_origin(
+    cursor: egui::Pos2,
+    window: egui::Vec2,
+    screen: egui::Vec2,
+    from_tray: bool,
+) -> egui::Pos2 {
+    let (dx, dy) = if from_tray { (0.0, 0.0) } else { (12.0, 12.0) };
     let max = |a: f32, b: f32| (a - b).max(0.0);
     egui::pos2(
-        (cursor.x + OFFSET).clamp(0.0, max(screen.x, window.x)),
-        (cursor.y + OFFSET).clamp(0.0, max(screen.y, window.y)),
+        (cursor.x + dx).clamp(0.0, max(screen.x, window.x)),
+        (cursor.y + dy).clamp(0.0, max(screen.y, window.y)),
     )
 }
 
@@ -1005,7 +1109,15 @@ impl eframe::App for PopupApp {
                     });
                 ui.separator();
 
-                // 历史列表：固定区置顶，与常规区之间画分隔线
+                // 历史列表：固定区置顶，与常规区之间画分隔线；空列表显示占位文案
+                if self.view.is_empty() {
+                    let lang = crate::i18n::resolve(self.settings.language);
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(crate::i18n::t(lang, crate::i18n::Key::EmptyHistory))
+                            .weak(),
+                    );
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1020,6 +1132,12 @@ impl eframe::App for PopupApp {
                             self.draw_row(ui, pos, vi);
                         }
                     });
+
+                // 底部菜单区（与 Maccy 一致）：清除 / 偏好设置 / 关于 / 退出
+                ui.separator();
+                if self.draw_footer(ui) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
             });
 
         // 4) 快捷键可能让文本框吞入字符（如 ⌥P → "π"）：还原搜索词快照
@@ -1330,18 +1448,30 @@ mod tests {
         assert_eq!(focus_edge_should_hide(false, Some(false)), (false, false));
     }
 
-    /// 弹层锚定光标：右下偏移 12px，越界时 clamp 在屏幕内，窗口不小于屏幕时贴原点。
+    /// 弹层高度：空列表保留搜索区、一行占位与底部菜单；新增行时同步增高。
+    #[test]
+    fn popup_height_keeps_chrome_and_expands_with_rows() {
+        assert_eq!(app_with(&[]).window_height(), 182.0);
+        assert_eq!(app_with(&["a"]).window_height(), 182.0);
+        assert_eq!(app_with(&["a", "b"]).window_height(), 208.0);
+    }
+
+    /// 弹层定位：热键锚定光标右下；托盘左缘对齐图标、顶贴菜单栏；越界 clamp。
     #[test]
     fn popup_origin_follows_cursor_and_clamps() {
         let screen = egui::vec2(1440.0, 900.0);
-        // 光标在屏幕中部：右下偏移
-        let origin = popup_origin(egui::pos2(500.0, 300.0), egui::vec2(420.0, 200.0), screen);
+        let win = egui::vec2(420.0, 200.0);
+        // 热键：光标在屏幕中部 → 右下偏移
+        let origin = popup_origin(egui::pos2(500.0, 300.0), win, screen, false);
         assert_eq!(origin, egui::pos2(512.0, 312.0));
+        // 托盘：锚点是图标左下角（不是点击位置），左缘与图标对齐、顶部贴菜单栏下缘
+        let origin = popup_origin(egui::pos2(800.0, 24.0), win, screen, true);
+        assert_eq!(origin, egui::pos2(800.0, 24.0));
         // 光标贴近右下角：clamp 保证窗口完整可见
-        let origin = popup_origin(egui::pos2(1430.0, 890.0), egui::vec2(420.0, 200.0), screen);
+        let origin = popup_origin(egui::pos2(1430.0, 890.0), win, screen, false);
         assert_eq!(origin, egui::pos2(1020.0, 700.0));
         // 屏幕小于窗口：clamp 到贴原点
-        let origin = popup_origin(egui::pos2(50.0, 50.0), egui::vec2(420.0, 200.0), egui::vec2(300.0, 150.0));
+        let origin = popup_origin(egui::pos2(50.0, 50.0), win, egui::vec2(300.0, 150.0), false);
         assert_eq!(origin, egui::pos2(0.0, 0.0));
     }
 }

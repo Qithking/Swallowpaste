@@ -9,8 +9,8 @@ use crate::history::ItemKind;
 pub enum AppEvent {
     /// 剪贴板内容变化（轮询线程发出，内容尚未入库）
     ClipboardChanged(ItemKind),
-    /// 托盘左键单击：呼出弹层
-    ShowPopup,
+    /// 托盘左键单击：按图标左下角呼出弹层（物理屏幕坐标，主循环按缩放比换算）
+    ShowPopupAt { x: f64, y: f64 },
     /// 托盘菜单动作（显示/设置/清空/退出）
     TrayAction(crate::tray::TrayAction),
     /// 设置窗口保存了新设置（弹层据此重注册热键/重建托盘/刷新列表）

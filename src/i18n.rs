@@ -46,6 +46,8 @@ pub enum Key {
     TraySettings,
     TrayClear,
     TrayQuit,
+    MenuAbout,
+    EmptyHistory,
 }
 
 /// 取文案（中英对照，新增条目需同时补两种语言）。
@@ -66,6 +68,8 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         Key::TraySettings => ("设置…", "Settings…"),
         Key::TrayClear => ("清空未固定项", "Clear unpinned"),
         Key::TrayQuit => ("退出", "Quit"),
+        Key::MenuAbout => ("关于", "About"),
+        Key::EmptyHistory => ("暂无剪贴板历史", "No clipboard history"),
     };
     match lang {
         Lang::Zh => zh,
@@ -105,6 +109,8 @@ mod tests {
             Key::TraySettings,
             Key::TrayClear,
             Key::TrayQuit,
+            Key::MenuAbout,
+            Key::EmptyHistory,
         ];
         for key in all {
             assert!(!t(Lang::Zh, key).is_empty());
