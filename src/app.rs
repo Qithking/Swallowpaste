@@ -29,6 +29,10 @@ const FOOTER_HEIGHT: f32 = 108.0;
 const FOOTER_ROW_HEIGHT: f32 = 24.0;
 /// 选中行高亮色：macOS 系统强调蓝（与 Maccy 菜单选中一致）
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x0A, 0x60, 0xFF);
+/// 预览面板正文字号（与列表行一致；用户确认保持 13pt）
+const PREVIEW_FONT_SIZE: f32 = 13.0;
+/// 预览正文行距目标倍率（用户确认 1.5 倍；egui 默认约 1.15 倍，中文观感偏挤）
+const PREVIEW_LINE_FACTOR: f32 = 1.5;
 
 /// 设置窗口的 viewport id（hash 稳定，跨帧一致）。
 fn settings_viewport_id() -> egui::ViewportId {
@@ -1042,7 +1046,16 @@ impl PopupApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.label(text);
+                        // egui 多行 Label 行距固定为主字体 metrics（13pt 实测约 1.15 倍，
+                        // 无行距 API），故逐行渲染并用 item_spacing 补足目标倍率行距
+                        let row_height = ui.ctx().fonts_mut(|f| {
+                            f.row_height(&egui::FontId::proportional(PREVIEW_FONT_SIZE))
+                        });
+                        ui.spacing_mut().item_spacing.y =
+                            preview_line_spacing(row_height, PREVIEW_FONT_SIZE);
+                        for line in text.lines() {
+                            ui.label(egui::RichText::new(line).size(PREVIEW_FONT_SIZE));
+                        }
                     });
             } else if let Some(tex) = tex {
                 // 大图预览：等比缩放到面板宽度（不放大）
@@ -1215,6 +1228,12 @@ fn fmt_time(ms: i64) -> String {
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "—".into())
+}
+
+/// 预览正文逐行渲染所需的额外间距 = 目标行距（倍率×字号）− 字体固有行高；
+/// 固有行高已超目标时补 0（不收紧）。
+fn preview_line_spacing(row_height: f32, font_size: f32) -> f32 {
+    (PREVIEW_LINE_FACTOR * font_size - row_height).max(0.0)
 }
 
 /// 预览文本是否为链接（http/https 开头），用于行首链接图标。
@@ -2119,6 +2138,17 @@ mod tests {
     fn fmt_time_formats_or_falls_back() {
         assert!(fmt_time(1_700_000_000_000).contains('-'));
         assert_eq!(fmt_time(i64::MAX), "—");
+    }
+
+    /// 预览行距：固有行高不足目标时补差值；已超目标时保持 0（不收紧）。
+    #[test]
+    fn preview_line_spacing_reaches_target_and_never_shrinks() {
+        // 13pt 目标行距 = 1.5 × 13 = 19.5；固有行高（实测）≈ 14.97 → 补 ≈ 4.53
+        let spacing = preview_line_spacing(14.96875, PREVIEW_FONT_SIZE);
+        assert!((spacing - (PREVIEW_LINE_FACTOR * PREVIEW_FONT_SIZE - 14.96875)).abs() < 1e-4);
+        assert!(spacing > 0.0);
+        // 固有行高已达标 → 不收紧
+        assert_eq!(preview_line_spacing(20.0, PREVIEW_FONT_SIZE), 0.0);
     }
 
     /// 弹层定位：热键锚定光标右下；托盘左缘对齐图标、顶贴菜单栏；clamp 在锚点屏幕内。
