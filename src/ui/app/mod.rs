@@ -390,6 +390,8 @@ impl PopupApp {
             ItemKind::Text { text } => crate::services::paste::copy_text(text),
             // 图片列表态不含 BLOB：按需读库，复制保持原分辨率
             ItemKind::Image { .. } => self.copy_image_by_id(item.id),
+            // 文件类条目：复制文件路径文本到剪贴板（便于在其他应用粘贴路径）
+            ItemKind::File { path, .. } => crate::services::paste::copy_text(path),
         };
         if let Err(e) = copied {
             eprintln!("{e}");
@@ -419,6 +421,7 @@ impl PopupApp {
                     }
                 }
                 ItemKind::Text { text } => crate::services::paste::copy_text(&text),
+                ItemKind::File { path, .. } => crate::services::paste::copy_text(&path),
             },
             None => Err(format!("图片条目 {id} 已不存在")),
         }
@@ -1053,6 +1056,7 @@ mod tests {
         app.selected_item().map(|i| match &i.kind {
             ItemKind::Text { text } => text.clone(),
             ItemKind::Image { .. } => String::new(),
+            ItemKind::File { path, .. } => path.clone(),
         })
     }
 

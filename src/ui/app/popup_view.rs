@@ -32,6 +32,7 @@ impl PopupApp {
         let pinned = self.items[vi].pinned;
         let preview = self.items[vi].preview.clone(); // 克隆以避免与后续可变借用冲突
         let is_image = matches!(self.items[vi].kind, ItemKind::Image { .. });
+        let is_file = matches!(self.items[vi].kind, ItemKind::File { .. });
         let texture = if is_image {
             self.thumb_texture_for(vi, ui.ctx())
         } else {
@@ -87,6 +88,15 @@ impl PopupApp {
                     .circle_stroke(icon_center + egui::vec2(-2.2, 0.0), 2.8, stroke);
                 ui.painter()
                     .circle_stroke(icon_center + egui::vec2(2.2, 0.0), 2.8, stroke);
+            } else if is_file {
+                // 文件类型：F 字母标记（区别于文本类的 T）
+                ui.painter().text(
+                    icon_center,
+                    egui::Align2::CENTER_CENTER,
+                    "F",
+                    egui::FontId::proportional(11.0),
+                    hint_color,
+                );
             } else {
                 // 文本类型：T 字母标记
                 ui.painter().text(

@@ -7,19 +7,36 @@ use crate::events::{AppEvent, EventSender};
 use crate::services::history::{content_hash, ItemKind};
 use arboard::{Clipboard, ImageData};
 use eframe::egui;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-/// 转换 arboard 读取结果为历史条目内容；空文本忽略，文本优先于图片。
+/// 转换 arboard 读取结果为历史条目内容。
+///
+/// 优先级：文本 > 文件 > 图片。
+/// - 非空文本直接作为 `Text` 变体；
+/// - 无文本时检查文件列表（macOS 复制文件走 `public.file-url` pasteboard type，
+///   `arboard::get().text()` 读不到，必须用 `file_list()` 读取）；
+/// - 无文本也无文件时检查图片。
+///
 /// （纯函数，便于单元测试）
 pub fn to_item_kind(
     text: Option<String>,
+    files: Option<Vec<PathBuf>>,
     image: Option<ImageData<'static>>,
 ) -> Option<ItemKind> {
+    // 文本优先
     if let Some(t) = text.filter(|t| !t.is_empty()) {
         return Some(ItemKind::Text { text: t });
     }
+    // 其次文件：取第一个文件（多文件复制暂只记第一个）
+    if let Some(paths) = files.filter(|v| !v.is_empty()) {
+        let path = paths[0].to_string_lossy().to_string();
+        let size = std::fs::metadata(&paths[0]).map(|m| m.len()).unwrap_or(0);
+        return Some(ItemKind::File { path, size });
+    }
+    // 最后图片
     image.map(|img| ItemKind::Image {
         // 入库链路携带完整数据（列表态经 list() 查询时才为 None）
         rgba: Some(img.bytes.into_owned()),
@@ -34,6 +51,8 @@ pub fn kind_hash(kind: &ItemKind) -> String {
         ItemKind::Text { text } => content_hash(text.as_bytes()),
         // None 仅出现在列表态，轮询线程恒为 Some；None 兜底空指纹不会入库
         ItemKind::Image { rgba, .. } => content_hash(rgba.as_deref().unwrap_or_default()),
+        // 文件用路径字节做指纹（同路径去重）
+        ItemKind::File { path, .. } => content_hash(path.as_bytes()),
     }
 }
 
@@ -45,7 +64,7 @@ pub fn spawn(interval_ms: u64, tx: EventSender, ctx: egui::Context) {
         .expect("剪贴板轮询线程启动失败");
 }
 
-/// 轮询主循环：文本优先、其次图片；内容指纹变化才发事件。
+/// 轮询主循环：文本优先、其次文件、最后图片；内容指纹变化才发事件。
 fn poll_loop(interval: Duration, tx: Sender<AppEvent>, ctx: egui::Context) {
     // 剪贴板不可用（如 Wayland 受限）时线程退出；平台降级提示在票 9 处理
     let Ok(mut clipboard) = Clipboard::new() else {
@@ -54,12 +73,18 @@ fn poll_loop(interval: Duration, tx: Sender<AppEvent>, ctx: egui::Context) {
     let mut last_hash = String::new();
     loop {
         let text = clipboard.get().text().ok();
-        let image = if text.is_some() {
+        let files = if text.is_some() {
+            None
+        } else {
+            // macOS 复制文件时 text() 返回 Err，file_list() 才能读到
+            clipboard.get().file_list().ok()
+        };
+        let image = if text.is_some() || files.is_some() {
             None
         } else {
             clipboard.get().image().ok()
         };
-        if let Some(kind) = to_item_kind(text, image) {
+        if let Some(kind) = to_item_kind(text, files, image) {
             let hash = kind_hash(&kind);
             if hash != last_hash {
                 last_hash = hash;
@@ -79,7 +104,7 @@ mod tests {
 
     #[test]
     fn text_content_converts_to_item() {
-        let kind = to_item_kind(Some("hello".into()), None).unwrap();
+        let kind = to_item_kind(Some("hello".into()), None, None).unwrap();
         assert_eq!(
             kind,
             ItemKind::Text {
@@ -90,8 +115,8 @@ mod tests {
 
     #[test]
     fn empty_text_is_ignored() {
-        assert!(to_item_kind(Some(String::new()), None).is_none());
-        assert!(to_item_kind(None, None).is_none());
+        assert!(to_item_kind(Some(String::new()), None, None).is_none());
+        assert!(to_item_kind(None, None, None).is_none());
     }
 
     #[test]
@@ -101,7 +126,7 @@ mod tests {
             height: 2,
             bytes: Cow::Owned(vec![0; 16]),
         };
-        let kind = to_item_kind(None, Some(img)).unwrap();
+        let kind = to_item_kind(None, None, Some(img)).unwrap();
         match kind {
             ItemKind::Image { rgba, width, height } => {
                 assert_eq!((width, height, rgba.as_ref().unwrap().len()), (2, 2, 16));
@@ -117,7 +142,7 @@ mod tests {
             height: 1,
             bytes: Cow::Owned(vec![1, 2, 3, 4]),
         };
-        let kind = to_item_kind(Some("t".into()), Some(img)).unwrap();
+        let kind = to_item_kind(Some("t".into()), None, Some(img)).unwrap();
         assert!(matches!(kind, ItemKind::Text { .. }));
     }
 
@@ -138,5 +163,76 @@ mod tests {
             text: "abc".into(),
         };
         assert_eq!(kind_hash(&kind), kind_hash(&same));
+    }
+
+    /// 文件列表转换为 File 变体：第一个文件路径 + 文件大小。
+    /// 使用测试临时文件确保 `std::fs::metadata` 能读取到真实大小。
+    #[test]
+    fn file_list_converts_to_file_item() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file_path = dir.path().join("test.zip");
+        std::fs::write(&file_path, b"hello world").unwrap();
+        let paths = vec![file_path.clone()];
+        let kind = to_item_kind(None, Some(paths), None).unwrap();
+        match kind {
+            ItemKind::File { path, size } => {
+                assert_eq!(path, file_path.to_string_lossy().to_string());
+                assert_eq!(size, 11); // "hello world" = 11 bytes
+            }
+            other => panic!("应为文件条目，实际 {other:?}"),
+        }
+    }
+
+    /// 文件列表优先于图片（无文本时）。
+    #[test]
+    fn file_list_takes_priority_over_image() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file_path = dir.path().join("doc.pdf");
+        std::fs::write(&file_path, b"pdf").unwrap();
+        let img = ImageData {
+            width: 1,
+            height: 1,
+            bytes: Cow::Owned(vec![1, 2, 3, 4]),
+        };
+        let kind = to_item_kind(None, Some(vec![file_path]), Some(img)).unwrap();
+        assert!(matches!(kind, ItemKind::File { .. }));
+    }
+
+    /// 空文件列表视为无内容（返回 None）。
+    #[test]
+    fn empty_file_list_is_ignored() {
+        assert!(to_item_kind(None, Some(vec![]), None).is_none());
+    }
+
+    /// 多文件只记第一个。
+    #[test]
+    fn multiple_files_records_first() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let f1 = dir.path().join("a.txt");
+        let f2 = dir.path().join("b.txt");
+        std::fs::write(&f1, b"a").unwrap();
+        std::fs::write(&f2, b"bb").unwrap();
+        let kind = to_item_kind(None, Some(vec![f1.clone(), f2]), None).unwrap();
+        match kind {
+            ItemKind::File { path, size } => {
+                assert_eq!(path, f1.to_string_lossy().to_string());
+                assert_eq!(size, 1);
+            }
+            other => panic!("应为文件条目，实际 {other:?}"),
+        }
+    }
+
+    /// 文件不存在时 size 为 0（不 panic）。
+    #[test]
+    fn missing_file_size_is_zero() {
+        let paths = vec![PathBuf::from("/nonexistent/path/to/file.zip")];
+        let kind = to_item_kind(None, Some(paths), None).unwrap();
+        match kind {
+            ItemKind::File { path, size } => {
+                assert_eq!(path, "/nonexistent/path/to/file.zip");
+                assert_eq!(size, 0);
+            }
+            other => panic!("应为文件条目，实际 {other:?}"),
+        }
     }
 }

@@ -59,6 +59,7 @@ pub enum Key {
     MetaFirstCopied,
     MetaLastCopied,
     MetaCopyCount,
+    MetaFileSize,
     PreviewNone,
     PreviewImageUnavailable,
 }
@@ -93,6 +94,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         Key::MetaFirstCopied => ("首次复制", "First copied"),
         Key::MetaLastCopied => ("上次复制", "Last copied"),
         Key::MetaCopyCount => ("复制次数", "Copies"),
+        Key::MetaFileSize => ("文件大小", "File size"),
         Key::PreviewNone => ("选择左侧列表项以预览", "Select an item to preview"),
         Key::PreviewImageUnavailable => ("图片无法显示", "Image unavailable"),
     };
@@ -146,6 +148,7 @@ mod tests {
             Key::MetaFirstCopied,
             Key::MetaLastCopied,
             Key::MetaCopyCount,
+            Key::MetaFileSize,
             Key::PreviewNone,
             Key::PreviewImageUnavailable,
         ];

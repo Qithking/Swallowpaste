@@ -14,10 +14,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// 图片的 `rgba` 为 `None` 表示「仅元数据」（列表态，内存优化：不加载 BLOB，
 /// 见执行文档 2026-12-09 内存优化）；完整数据经 `load_image(id)` 按需读取。
 /// 只有 `record` 入库链路（轮询线程事件）携带完整数据。
+///
+/// `File` 变体用于通过 file:// URL 识别的文件复制条目，携带文件路径和文件大小。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Text { text: String },
     Image { rgba: Option<Vec<u8>>, width: usize, height: usize },
+    /// 文件类条目（通过 file:// URL 识别）。
+    /// `path` 为文件本地路径（如 `/Users/thking/Downloads/archive.zip`），
+    /// `size` 为文件字节大小（复制时从文件系统读取）。
+    File { path: String, size: u64 },
 }
 
 /// 来源应用信息（复制发生时的前台应用；非 macOS 平台为 None，不入库）。
@@ -48,11 +54,12 @@ pub struct ClipboardItem {
 }
 
 impl ClipboardItem {
-    /// 搜索用的完整文本（图片无文本，返回空串）。
+    /// 搜索用的完整文本（图片与文件无文本，返回空串）。
     pub fn searchable_text(&self) -> &str {
         match &self.kind {
             ItemKind::Text { text } => text,
             ItemKind::Image { .. } => "",
+            ItemKind::File { .. } => "",
         }
     }
 }
@@ -87,6 +94,56 @@ fn text_preview(text: &str) -> String {
 }
 
 const IMG_PREVIEW: &str = "[图片]";
+const FILE_PREVIEW_MAX_CHARS: usize = 80;
+
+/// 文件预览：路径过长时省略中间部分（需求 2），尽可能保留文件名。
+fn file_preview(path: &str) -> String {
+    abbreviate_path(path, FILE_PREVIEW_MAX_CHARS)
+}
+
+/// 文件路径省略显示：路径过长时省略中间部分，尽可能保留文件名。
+/// 规则：
+/// - 路径字符数 ≤ max_chars 时原样返回；
+/// - 超长时保留路径前缀（前 `prefix_keep` 字符）+ "/…/" + 文件名部分，
+///   使总长度尽量不超过 max_chars。
+/// 例：`abbreviate_path("/Users/thking/Downloads/archive.zip", 30)` → `/Users/…/archive.zip`
+pub fn abbreviate_path(path: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= max_chars {
+        return path.to_string();
+    }
+    // 取最后一段（文件名）：从最后一个 '/' 之后开始；无 '/' 时整个字符串为文件名
+    let last_slash = chars.iter().rposition(|&c| c == '/');
+    let (prefix_chars, filename): (Vec<char>, Vec<char>) = match last_slash {
+        Some(idx) => (chars[..idx].to_vec(), chars[idx + 1..].to_vec()),
+        None => (Vec::new(), chars.clone()),
+    };
+    let fname_len = filename.len();
+    // 文件名本身超长时只能截断文件名（极少见，但防御）
+    if fname_len >= max_chars {
+        return filename[..max_chars.saturating_sub(1)]
+            .iter()
+            .collect::<String>()
+            + "…";
+    }
+    // 结构 "/…/" 占 3 字符（'/' '…' '/'），前缀保留量 = 总额度 − 3 − 文件名长度
+    // 无前缀时（无 '/' 的纯文件名）不需要 "/…/" 前缀，直接截断文件名
+    if prefix_chars.is_empty() {
+        return filename[..max_chars.saturating_sub(1)]
+            .iter()
+            .collect::<String>()
+            + "…";
+    }
+    let prefix_keep = max_chars.saturating_sub(3 + fname_len);
+    if prefix_keep == 0 {
+        // 额度不足以保留任何前缀：仅显示 …/文件名
+        return format!("…/{}", filename.iter().collect::<String>());
+    }
+    let prefix: String = prefix_chars[..prefix_keep.min(prefix_chars.len())]
+        .iter()
+        .collect();
+    format!("{prefix}/…/{}", filename.iter().collect::<String>())
+}
 
 /// SQLite 历史存储。
 pub struct HistoryStore {
@@ -121,7 +178,9 @@ impl HistoryStore {
                 updated_at INTEGER NOT NULL,
                 copy_count INTEGER NOT NULL DEFAULT 1,
                 source_bundle_id TEXT,
-                source_name      TEXT
+                source_name      TEXT,
+                file_path  TEXT,
+                file_size  INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC);",
         )?;
@@ -141,6 +200,8 @@ impl HistoryStore {
             ("copy_count", "INTEGER NOT NULL DEFAULT 1"),
             ("source_bundle_id", "TEXT"),
             ("source_name", "TEXT"),
+            ("file_path", "TEXT"),
+            ("file_size", "INTEGER"),
         ];
         for (name, decl) in missing {
             if !cols.iter().any(|c| c == name) {
@@ -176,8 +237,8 @@ impl HistoryStore {
         )?;
         let now = now_ms().max(last + 1);
         // 统一两分支的列值类型，便于复用同一条 upsert 语句
-        let (db_kind, text, image, w, h, preview, hash): (
-            &str, &str, Option<Vec<u8>>, Option<i64>, Option<i64>, String, String,
+        let (db_kind, text, image, w, h, preview, hash, file_path, file_size): (
+            &str, &str, Option<Vec<u8>>, Option<i64>, Option<i64>, String, String, Option<&str>, Option<i64>,
         ) = match kind {
             ItemKind::Text { text } => (
                 "text",
@@ -187,6 +248,8 @@ impl HistoryStore {
                 None,
                 text_preview(text),
                 content_hash(text.as_bytes()),
+                None,
+                None,
             ),
             ItemKind::Image { rgba, width, height } => (
                 "image",
@@ -196,6 +259,19 @@ impl HistoryStore {
                 Some(*height as i64),
                 IMG_PREVIEW.into(),
                 content_hash(rgba.as_deref().unwrap_or_default()),
+                None,
+                None,
+            ),
+            ItemKind::File { path, size } => (
+                "file",
+                "",
+                None,
+                None,
+                None,
+                file_preview(path),
+                content_hash(path.as_bytes()),
+                Some(path.as_str()),
+                Some(*size as i64),
             ),
         };
         // 来源为 None 时写 NULL；去重更新时来源一并替换为最近复制者
@@ -203,23 +279,23 @@ impl HistoryStore {
             .map(|s| (Some(s.bundle_id.as_str()), Some(s.name.as_str())))
             .unwrap_or((None, None));
         self.conn.execute(
-            "INSERT INTO items (kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, source_bundle_id, source_name)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8, ?9, ?10)
+            "INSERT INTO items (kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, source_bundle_id, source_name, file_path, file_size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(hash) DO UPDATE SET
                 updated_at = excluded.updated_at,
                 copy_count = copy_count + 1,
                 source_bundle_id = excluded.source_bundle_id,
                 source_name = excluded.source_name",
-            params![db_kind, text, image, w, h, preview, hash, now, bundle, name],
+            params![db_kind, text, image, w, h, preview, hash, now, bundle, name, file_path, file_size],
         )?;
         Ok(self.conn.query_row("SELECT id FROM items WHERE hash = ?1", params![hash], |r| r.get(0))?)
     }
 
     /// SELECT 列清单（list 用）：图片 BLOB 以 NULL 占位——列表态不加载图片数据
     /// （内存优化），map_row 得到 rgba=None；完整数据走 `load_image`/`by_id`。
-    const SELECT_COLS: &str = "SELECT id, kind, text, NULL AS image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
+    const SELECT_COLS: &str = "SELECT id, kind, text, NULL AS image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name, file_path, file_size";
     /// SELECT 列清单（by_id 用）：含完整图片 BLOB。
-    const SELECT_COLS_FULL: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
+    const SELECT_COLS_FULL: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name, file_path, file_size";
 
     /// 按展示顺序读取：固定区置顶，其余按最近使用在前。
     pub fn list(&self, limit: usize) -> rusqlite::Result<Vec<ClipboardItem>> {
@@ -271,6 +347,15 @@ impl HistoryStore {
                 width: row.get::<_, Option<i64>>("img_w")?.unwrap_or(0) as usize,
                 height: row.get::<_, Option<i64>>("img_h")?.unwrap_or(0) as usize,
             },
+            "file" => {
+                let path: String = row
+                    .get::<_, Option<String>>("file_path")?
+                    .unwrap_or_default();
+                let size: u64 = row
+                    .get::<_, Option<i64>>("file_size")?
+                    .unwrap_or(0) as u64;
+                ItemKind::File { path, size }
+            }
             _ => ItemKind::Text {
                 text: row.get::<_, Option<String>>("text")?.unwrap_or_default(),
             },
@@ -657,5 +742,63 @@ mod tests {
         }
         let s = HistoryStore::open(&path).unwrap();
         assert_eq!(s.list(10).unwrap()[0].preview, "persisted");
+    }
+
+    /// 文件类条目入库与读取往返：路径、文件大小正确持久化。
+    #[test]
+    fn file_item_roundtrip() {
+        let s = store();
+        let kind = ItemKind::File {
+            path: "/Users/thking/Downloads/archive.zip".into(),
+            size: 1_048_576,
+        };
+        let id = s.record(&kind).unwrap();
+        // list 读取
+        let listed = &s.list(10).unwrap()[0];
+        match &listed.kind {
+            ItemKind::File { path, size } => {
+                assert_eq!(path, "/Users/thking/Downloads/archive.zip");
+                assert_eq!(*size, 1_048_576);
+            }
+            other => panic!("应为文件类型，实际: {other:?}"),
+        }
+        // by_id 读取
+        let item = s.by_id(id).unwrap().unwrap();
+        match item.kind {
+            ItemKind::File { path, size } => {
+                assert_eq!(path, "/Users/thking/Downloads/archive.zip");
+                assert_eq!(size, 1_048_576);
+            }
+            other => panic!("应为文件类型，实际: {other:?}"),
+        }
+        // preview 应为省略后的路径
+        assert!(listed.preview.contains("archive.zip"));
+    }
+
+    /// 文件类条目去重：同路径重复复制不新增行，copy_count 累加。
+    #[test]
+    fn file_item_dedup_by_path() {
+        let s = store();
+        let kind = ItemKind::File {
+            path: "/tmp/test.zip".into(),
+            size: 100,
+        };
+        let id1 = s.record(&kind).unwrap();
+        let id2 = s.record(&kind).unwrap();
+        assert_eq!(id1, id2);
+        assert_eq!(s.list(10).unwrap().len(), 1);
+        assert_eq!(s.by_id(id1).unwrap().unwrap().copy_count, 2);
+    }
+
+    /// 文件预览：短路径原样显示，长路径省略中间。
+    #[test]
+    fn file_preview_abbreviates_long_path() {
+        assert_eq!(file_preview("/tmp/a.zip"), "/tmp/a.zip");
+        // 路径超过 80 字符才省略
+        let long = "/Users/thking/Downloads/very/long/path/to/some/deep/directory/structure/with/many/components/archive.zip";
+        assert!(long.chars().count() > 80, "测试路径应超过 80 字符");
+        let preview = file_preview(long);
+        assert!(preview.contains("…"), "长路径应省略中间: {preview}");
+        assert!(preview.ends_with("archive.zip"));
     }
 }

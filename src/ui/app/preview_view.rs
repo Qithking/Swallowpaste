@@ -72,24 +72,22 @@ impl PopupApp {
         let vi = self.preview_target();
         let editing = self.editing;
 
-        // 面板标题：选中项文本首行（Maccy 左栏顶部大字标题；图片项无标题）
-        let title = vi.and_then(|i| match &self.items[i].kind {
-            ItemKind::Text { text } => Some(text.lines().next().unwrap_or("").to_string()),
-            ItemKind::Image { .. } => None,
-        });
-        if let Some(t) = title {
-            ui.label(egui::RichText::new(t).strong().size(15.0));
-            ui.add_space(2.0);
-        }
+        // 需求 3：预览面板中间部分只显示复制内容，不存在标题与内容的区分，
+        // 只有一份复制内容。原标题区（文本首行粗体大字）已移除，内容区直接显示全文。
 
-        // 元信息：来源应用（带图标）/ 首次复制 / 上次复制 / 复制次数，沉底到面板底部。
+        // 元信息：来源应用（带图标）/ 首次复制 / 上次复制 / 复制次数 / 文件大小（仅文件类），沉底到面板底部。
         // 先拷贝元数据，避开 items 不可变借用与图标纹理缓存的 &mut self 冲突
         let meta = vi.map(|i| {
+            let file_size: Option<u64> = match &self.items[i].kind {
+                ItemKind::File { size, .. } => Some(*size),
+                _ => None,
+            };
             (
                 self.items[i].source_app.clone(),
                 fmt_time(self.items[i].created_at),
                 fmt_time(self.items[i].updated_at),
                 self.items[i].copy_count,
+                file_size,
             )
         });
 
@@ -145,9 +143,11 @@ impl PopupApp {
             );
         } else {
             // 取绘制所需数据：文本克隆（绕开借用冲突），图片经纹理缓存访问（不克隆 rgba）
+            // 文件类条目在内容区显示文件路径（需求 2：列表中显示省略路径，预览面板显示完整路径）
             let text: Option<String> = vi.and_then(|i| match &self.items[i].kind {
                 ItemKind::Text { text } => Some(text.clone()),
                 ItemKind::Image { .. } => None,
+                ItemKind::File { path, .. } => Some(path.clone()),
             });
             let tex: Option<egui::TextureHandle> = match vi {
                 Some(i) if matches!(self.items[i].kind, ItemKind::Image { .. }) => {
@@ -217,13 +217,19 @@ impl PopupApp {
         }
 
         // 元信息沉底：分隔线 + Grid 固定块高（allocate_ui 强制块高，与预算严格一致）
-        if let Some((source, created, updated, count)) = meta {
+        if let Some((source, created, updated, count, file_size)) = meta {
             ui.separator();
             let source_tex = source
                 .as_ref()
                 .and_then(|s| self.source_icon_for(&s.bundle_id, ui.ctx()));
+            // 文件类条目多一行文件大小，Grid 预留高度增加一行
+            let grid_h = if file_size.is_some() {
+                PREVIEW_META_GRID_HEIGHT + 18.0
+            } else {
+                PREVIEW_META_GRID_HEIGHT
+            };
             ui.allocate_ui(
-                egui::vec2(ui.available_width(), PREVIEW_META_GRID_HEIGHT),
+                egui::vec2(ui.available_width(), grid_h),
                 |ui| {
                     egui::Grid::new("preview_meta")
                         .num_columns(2)
@@ -252,6 +258,18 @@ impl PopupApp {
                                 );
                             });
                             ui.end_row();
+                            // 文件大小行（仅文件类条目）
+                            if let Some(size) = file_size {
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t(
+                                        lang,
+                                        crate::i18n::Key::MetaFileSize,
+                                    ))
+                                    .weak(),
+                                );
+                                ui.label(fmt_file_size(size));
+                                ui.end_row();
+                            }
                             for (label, value) in [
                                 (crate::i18n::Key::MetaFirstCopied, created),
                                 (crate::i18n::Key::MetaLastCopied, updated),
@@ -278,6 +296,23 @@ fn fmt_time(ms: i64) -> String {
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "—".into())
+}
+
+/// 文件大小人类可读格式（预览面板元信息，需求 1）。
+/// < 1 KiB 显示字节；< 1 MiB 显示 KiB；< 1 GiB 显示 MiB；否则显示 GiB。
+fn fmt_file_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    if bytes < KIB {
+        format!("{bytes} B")
+    } else if bytes < MIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else if bytes < GIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else {
+        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+    }
 }
 
 /// 预览正文逐行渲染所需的额外间距 = 目标行距（倍率×字号）− 字体固有行高；
@@ -362,5 +397,17 @@ mod tests {
         assert!(spacing > 0.0);
         // 固有行高已达标 → 不收紧
         assert_eq!(preview_line_spacing(20.0, PREVIEW_FONT_SIZE), 0.0);
+    }
+
+    /// 文件大小格式化（需求 1 预览面板元信息）。
+    #[test]
+    fn fmt_file_size_formats_correctly() {
+        assert_eq!(fmt_file_size(0), "0 B");
+        assert_eq!(fmt_file_size(512), "512 B");
+        assert_eq!(fmt_file_size(1024), "1.0 KiB");
+        assert_eq!(fmt_file_size(1536), "1.5 KiB");
+        assert_eq!(fmt_file_size(1_048_576), "1.0 MiB");
+        assert_eq!(fmt_file_size(1_073_741_824), "1.0 GiB");
+        assert_eq!(fmt_file_size(2_500_000), "2.4 MiB");
     }
 }
