@@ -17,6 +17,8 @@ use std::sync::mpsc::Receiver;
 
 // 布局常量（复刻 Maccy 弹层比例，设计文档 §5）
 const WINDOW_WIDTH: f32 = 420.0;
+/// 左侧预览面板宽度（总宽 = 预览面板 + 列表区 ≈ 720pt，Maccy 新版双栏布局）
+const PREVIEW_WIDTH: f32 = 300.0;
 /// 列表区最大高度（不含搜索区与底部菜单）
 const LIST_MAX_HEIGHT: f32 = 412.0;
 const ROW_HEIGHT: f32 = 26.0;
@@ -324,6 +326,10 @@ pub struct PopupApp {
     textures: HashMap<i64, egui::TextureHandle>,
     /// 上一帧弹层是否聚焦（失焦沿检测用，设计文档 §5 失焦自动隐藏）
     was_focused: bool,
+    /// 预览面板编辑模式（工具按钮「编辑」，仅文本条目）
+    editing: bool,
+    /// 编辑缓冲区（进入编辑时载入选中文本，保存时写库）
+    edit_buffer: String,
 }
 
 impl PopupApp {
@@ -350,6 +356,8 @@ impl PopupApp {
             settings_state: None,
             textures: HashMap::new(),
             was_focused: false,
+            editing: false,
+            edit_buffer: String::new(),
         };
         app.reload();
         app
@@ -363,7 +371,9 @@ impl PopupApp {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 AppEvent::ClipboardChanged(kind) => {
-                    if self.store.record(&kind).is_ok() {
+                    // 事件在主循环（主线程）处理，可安全采集前台应用作为来源
+                    let source = frontmost_app();
+                    if self.store.record_with_source(&kind, source.as_ref()).is_ok() {
                         let _ = self.store.trim(self.settings.history_limit);
                         changed = true;
                     }
@@ -430,7 +440,7 @@ impl PopupApp {
             let anchor = egui::pos2(pt.x / info.scale, pt.y / info.scale);
             popup_origin(
                 anchor,
-                egui::vec2(WINDOW_WIDTH, self.window_height()),
+                egui::vec2(Self::window_width(), self.window_height()),
                 info.rect,
                 true,
             )
@@ -442,7 +452,7 @@ impl PopupApp {
         self.set_query("");
         // 呼出即设定正确尺寸，不依赖后续帧的尺寸同步（避免残留空列表时的小高度）
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            WINDOW_WIDTH,
+            Self::window_width(),
             self.window_height(),
         )));
         if let Some(origin) = origin {
@@ -456,10 +466,15 @@ impl PopupApp {
     /// 计算弹层呼出位置：按呼出来源锚定、clamp 在光标所在屏；无屏幕信息返回 None。
     fn popup_anchor(&self, from_tray: bool) -> Option<egui::Pos2> {
         let cursor = cursor_screen_point()?;
-        let window = egui::vec2(WINDOW_WIDTH, self.window_height());
+        let window = egui::vec2(Self::window_width(), self.window_height());
         let screens = screen_infos()?;
         let screen = screen_containing(&screens, cursor)?.rect;
         Some(popup_origin(cursor, window, screen, from_tray))
+    }
+
+    /// 弹层总宽 = 预览面板 + 列表区（Maccy 新版双栏布局）。
+    fn window_width() -> f32 {
+        PREVIEW_WIDTH + WINDOW_WIDTH
     }
 
     /// 当前弹层逻辑高度 = 边距 + 搜索区 + 列表区 + 底部菜单区。
@@ -664,6 +679,39 @@ impl PopupApp {
         self.reload();
     }
 
+    /// 进入编辑模式（预览面板工具按钮，仅文本条目）：取选中项全文进缓冲区。
+    pub fn begin_edit(&mut self) {
+        let Some(item) = self.selected_item().cloned() else { return };
+        if let ItemKind::Text { text } = &item.kind {
+            self.edit_buffer = text.clone();
+            self.editing = true;
+        }
+    }
+
+    /// 提交编辑：写库并刷新列表。编辑为已有内容时合并到已有条目并选中它。
+    pub fn commit_edit(&mut self) {
+        let Some(item) = self.selected_item().cloned() else { return };
+        let merged = self
+            .store
+            .update_text(item.id, &self.edit_buffer)
+            .ok()
+            .flatten();
+        self.cancel_edit();
+        self.reload();
+        if let Some(target) = merged {
+            // 合并：原条目被删除，选中已有条目
+            if let Some(pos) = self.items.iter().position(|i| i.id == target) {
+                self.selected = Some(pos);
+            }
+        }
+    }
+
+    /// 取消编辑：丢弃缓冲区。
+    pub fn cancel_edit(&mut self) {
+        self.editing = false;
+        self.edit_buffer.clear();
+    }
+
     /// ⌥⌘Delete：清空未固定项（固定项保留），取消选中。
     pub fn clear_unpinned(&mut self) {
         let _ = self.store.clear(false);
@@ -676,12 +724,21 @@ impl PopupApp {
     fn handle_shortcuts(&mut self, ui: &egui::Ui) -> bool {
         let mut fired = false;
         let mut hide = false;
+        let editing = self.editing;
         ui.input(|i| {
             for event in &i.events {
                 if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = event
                 {
                     let key = *key;
                     let m = *modifiers;
+                    // 编辑模式：Enter/↑↓ 等让位给编辑框（换行与移动光标），仅 Esc 取消编辑
+                    if editing {
+                        if key == egui::Key::Escape {
+                            self.cancel_edit();
+                            fired = true;
+                        }
+                        continue;
+                    }
                     match key {
                         egui::Key::Enter if m.alt => self.enter_select(ui.ctx(), true),
                         egui::Key::Enter => self.enter_select(ui.ctx(), false),
@@ -727,7 +784,7 @@ impl PopupApp {
             .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).height());
         if (current - height).abs() > 1.0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                WINDOW_WIDTH,
+                Self::window_width(),
                 height,
             )));
         }
@@ -837,6 +894,167 @@ impl PopupApp {
         }
     }
 
+    /// 预览面板顶部工具按钮：固定/取消固定、编辑（仅文本条目）、删除；无选中置灰。
+    fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
+        let lang = crate::i18n::resolve(self.settings.language);
+        let sel = self.selected_item().cloned();
+        let has_sel = sel.is_some();
+        let is_text = sel
+            .as_ref()
+            .is_some_and(|i| matches!(i.kind, ItemKind::Text { .. }));
+        let pinned = sel.as_ref().is_some_and(|i| i.pinned);
+        ui.horizontal(|ui| {
+            let pin_key = if pinned {
+                crate::i18n::Key::ToolbarUnpin
+            } else {
+                crate::i18n::Key::ToolbarPin
+            };
+            if ui
+                .add_enabled(
+                    has_sel && !self.editing,
+                    egui::Button::new(crate::i18n::t(lang, pin_key)),
+                )
+                .clicked()
+            {
+                self.toggle_pin_selected();
+            }
+            if ui
+                .add_enabled(
+                    has_sel && is_text && !self.editing,
+                    egui::Button::new(crate::i18n::t(lang, crate::i18n::Key::ToolbarEdit)),
+                )
+                .clicked()
+            {
+                self.begin_edit();
+            }
+            if ui
+                .add_enabled(
+                    has_sel && !self.editing,
+                    egui::Button::new(crate::i18n::t(lang, crate::i18n::Key::ToolbarDelete)),
+                )
+                .clicked()
+            {
+                self.delete_selected();
+            }
+        });
+    }
+
+    /// 左侧预览面板（Maccy 新版）：工具按钮 + 内容预览（文本全文/图片大图）+ 元信息。
+    fn draw_preview_panel(&mut self, ui: &mut egui::Ui) {
+        self.draw_toolbar(ui);
+        ui.separator();
+
+        let lang = crate::i18n::resolve(self.settings.language);
+        let vi = self.selected;
+        let editing = self.editing;
+
+        if editing {
+            // 编辑模式：多行编辑框 + 保存/取消
+            let (save_label, cancel_label) = (
+                crate::i18n::t(lang, crate::i18n::Key::EditSave),
+                crate::i18n::t(lang, crate::i18n::Key::EditCancel),
+            );
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    egui::TextEdit::multiline(&mut self.edit_buffer)
+                        .desired_width(ui.available_width())
+                        .show(ui);
+                });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(save_label).clicked() {
+                    self.commit_edit();
+                }
+                if ui.button(cancel_label).clicked() {
+                    self.cancel_edit();
+                }
+            });
+            ui.separator();
+        } else if vi.is_none() {
+            // 无选中：占位文案
+            ui.label(
+                egui::RichText::new(crate::i18n::t(lang, crate::i18n::Key::PreviewNone)).weak(),
+            );
+        } else {
+            // 取绘制所需数据：文本克隆（绕开借用冲突），图片经纹理缓存访问（不克隆 rgba）
+            let text: Option<String> = vi.and_then(|i| match &self.items[i].kind {
+                ItemKind::Text { text } => Some(text.clone()),
+                ItemKind::Image { .. } => None,
+            });
+            let tex: Option<egui::TextureHandle> = match vi {
+                Some(i) if matches!(self.items[i].kind, ItemKind::Image { .. }) => {
+                    self.texture_for(i, ui.ctx())
+                }
+                _ => None,
+            };
+            if let Some(text) = text {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.label(text);
+                    });
+            } else if let Some(tex) = tex {
+                // 大图预览：等比缩放到面板宽度（不放大）
+                let (w, h) = (tex.resolution()[0] as f32, tex.resolution()[1] as f32);
+                let scale = (ui.available_width() / w).min(1.0);
+                let size = egui::vec2(w * scale, h * scale);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
+                ui.painter().image(
+                    tex.id(),
+                    egui::Rect::from_min_size(rect.left_top(), size),
+                    uv,
+                    egui::Color32::WHITE,
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(crate::i18n::t(
+                        lang,
+                        crate::i18n::Key::PreviewImageUnavailable,
+                    ))
+                    .weak(),
+                );
+            }
+            ui.separator();
+        }
+
+        // 元信息：来源应用 / 首次复制 / 上次复制 / 复制次数
+        if let Some(item) = vi.map(|i| &self.items[i]) {
+            let source = item
+                .source_app
+                .as_ref()
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "—".into());
+            egui::Grid::new("preview_meta")
+                .num_columns(2)
+                .spacing([10.0, 3.0])
+                .show(ui, |ui| {
+                    for (label, value) in [
+                        (
+                            crate::i18n::Key::MetaSource,
+                            source,
+                        ),
+                        (
+                            crate::i18n::Key::MetaFirstCopied,
+                            fmt_time(item.created_at),
+                        ),
+                        (
+                            crate::i18n::Key::MetaLastCopied,
+                            fmt_time(item.updated_at),
+                        ),
+                        (
+                            crate::i18n::Key::MetaCopyCount,
+                            item.copy_count.to_string(),
+                        ),
+                    ] {
+                        ui.label(egui::RichText::new(crate::i18n::t(lang, label)).weak());
+                        ui.label(value);
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+
     /// 底部菜单（Maccy 样式）：清除 / 偏好设置 / 关于 / 退出，右侧快捷键提示。
     /// 返回 true 表示用户点了「退出」。
     fn draw_footer(&mut self, ui: &mut egui::Ui) -> bool {
@@ -922,6 +1140,16 @@ fn open_about() {
     let _ = std::process::Command::new("cmd").args(["/c", "start", "", URL]).spawn();
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     let _ = std::process::Command::new("xdg-open").arg(URL).spawn();
+}
+
+/// 毫秒时间戳 → 本地时间显示（预览面板元信息），无效时间戳显示占位符。
+fn fmt_time(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "—".into())
 }
 
 /// 预览文本是否为链接（http/https 开头），用于行首链接图标。
@@ -1087,6 +1315,23 @@ fn activate_app() {
 #[cfg(not(target_os = "macos"))]
 fn activate_app() {}
 
+/// 采集复制来源应用：取当前前台应用（预览面板元信息，设计文档 §4/§5）。
+/// 事件在主循环（主线程）处理，AppKit 依赖 MainThreadMarker；
+/// 采集失败（无前台应用，如 Swallowpaste 自身聚焦）返回 None。
+#[cfg(target_os = "macos")]
+fn frontmost_app() -> Option<crate::history::SourceApp> {
+    objc2::MainThreadMarker::new()?;
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+    let name = app.localizedName()?.to_string();
+    let bundle_id = app.bundleIdentifier()?.to_string();
+    Some(crate::history::SourceApp { bundle_id, name })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn frontmost_app() -> Option<crate::history::SourceApp> {
+    None // Windows/Linux 来源采集留待对应平台实现
+}
+
 impl eframe::App for PopupApp {
     /// 窗口隐藏时仍被调用（eframe 0.38 logic/ui 双方法模型）：创建托盘并处理后台事件
     /// （热键呼出在窗口隐藏时靠此入口生效）。
@@ -1173,35 +1418,60 @@ impl eframe::App for PopupApp {
                     });
                 ui.separator();
 
-                // 历史列表：固定区置顶，与常规区之间画分隔线；空列表显示占位文案
-                if self.view.is_empty() {
-                    let lang = crate::i18n::resolve(self.settings.language);
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(crate::i18n::t(lang, crate::i18n::Key::EmptyHistory))
-                            .weak(),
+                // 中部左右分栏（Maccy 新版）：左侧预览面板 | 右侧历史列表 + 底部菜单
+                ui.horizontal(|ui| {
+                    // 左：预览面板（工具按钮 + 内容预览 + 元信息）
+                    ui.allocate_ui(egui::vec2(PREVIEW_WIDTH, ui.available_height()), |ui| {
+                        self.draw_preview_panel(ui);
+                    });
+                    // 左右栏间竖分隔线（egui Separator 仅横线，自绘竖线）
+                    let sep_h = ui.available_height();
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(6.0, sep_h), egui::Sense::hover());
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(rect.center().x, rect.top()),
+                            egui::pos2(rect.center().x, rect.bottom()),
+                        ],
+                        egui::Stroke::new(
+                            1.0,
+                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                        ),
                     );
-                }
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let positions: Vec<(usize, usize)> =
-                            self.view.iter().copied().enumerate().collect();
-                        let mut prev_pinned = false;
-                        for (pos, vi) in positions {
-                            if prev_pinned && !self.items[vi].pinned {
-                                ui.separator();
-                            }
-                            prev_pinned = self.items[vi].pinned;
-                            self.draw_row(ui, pos, vi);
+                    // 右：历史列表 + 底部菜单
+                    ui.vertical(|ui| {
+                        if self.view.is_empty() {
+                            let lang = crate::i18n::resolve(self.settings.language);
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(crate::i18n::t(
+                                    lang,
+                                    crate::i18n::Key::EmptyHistory,
+                                ))
+                                .weak(),
+                            );
+                        }
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let positions: Vec<(usize, usize)> =
+                                    self.view.iter().copied().enumerate().collect();
+                                let mut prev_pinned = false;
+                                for (pos, vi) in positions {
+                                    if prev_pinned && !self.items[vi].pinned {
+                                        ui.separator();
+                                    }
+                                    prev_pinned = self.items[vi].pinned;
+                                    self.draw_row(ui, pos, vi);
+                                }
+                            });
+                        // 底部菜单区（与 Maccy 一致）：清除 / 偏好设置 / 关于 / 退出
+                        ui.separator();
+                        if self.draw_footer(ui) {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
-
-                // 底部菜单区（与 Maccy 一致）：清除 / 偏好设置 / 关于 / 退出
-                ui.separator();
-                if self.draw_footer(ui) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                });
             });
 
         // 4) 快捷键可能让文本框吞入字符（如 ⌥P → "π"）：还原搜索词快照
@@ -1518,6 +1788,72 @@ mod tests {
         assert_eq!(app_with(&[]).window_height(), 182.0);
         assert_eq!(app_with(&["a"]).window_height(), 182.0);
         assert_eq!(app_with(&["a", "b"]).window_height(), 208.0);
+    }
+
+    /// 弹层总宽 = 预览面板 + 列表区（Maccy 新版双栏布局）。
+    #[test]
+    fn popup_width_spans_preview_and_list() {
+        assert_eq!(PopupApp::window_width(), 720.0);
+    }
+
+    /// 编辑流程：进入编辑载入全文，保存后就地更新并保持选中。
+    #[test]
+    fn edit_flow_updates_text_in_place() {
+        let mut app = app_with(&["a", "b"]);
+        app.select_nth(2); // 视图 [b, a]，选中 a
+        app.begin_edit();
+        assert!(app.editing);
+        app.edit_buffer = "a edited".into();
+        app.commit_edit();
+        assert!(!app.editing);
+        assert!(app.items.iter().any(|i| i.preview == "a edited"));
+        assert_eq!(selected_text(&app).as_deref(), Some("a edited"));
+    }
+
+    /// 编辑为已有内容时合并：被编辑条目删除，选中目标条目。
+    #[test]
+    fn edit_merges_into_existing_item() {
+        let mut app = app_with(&["a", "b"]);
+        app.select_nth(2); // 选中 a
+        app.begin_edit();
+        app.edit_buffer = "b".into();
+        app.commit_edit();
+        let previews: Vec<_> = app.items.iter().map(|i| i.preview.clone()).collect();
+        assert_eq!(previews, vec!["b"]);
+        assert_eq!(selected_text(&app).as_deref(), Some("b"));
+    }
+
+    /// 取消编辑：丢弃缓冲区且不改内容。
+    #[test]
+    fn cancel_edit_discards_changes() {
+        let mut app = app_with(&["a"]);
+        app.select_nth(1);
+        app.begin_edit();
+        app.edit_buffer = "changed".into();
+        app.cancel_edit();
+        assert!(!app.editing);
+        assert_eq!(app.items[0].preview, "a");
+    }
+
+    /// 编辑置灰约束：图片条目不可编辑（begin_edit 为 noop）。
+    #[test]
+    fn begin_edit_ignores_image_items() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        store
+            .record(&ItemKind::Image { rgba: vec![1, 2, 3, 4], width: 1, height: 1 })
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = PopupApp::new(store, Settings::default(), rx, tx);
+        app.select_nth(1);
+        app.begin_edit();
+        assert!(!app.editing);
+    }
+
+    /// 时间格式化：合法时间戳输出含连字符的日期，无效时间戳显示占位符。
+    #[test]
+    fn fmt_time_formats_or_falls_back() {
+        assert!(fmt_time(1_700_000_000_000).contains('-'));
+        assert_eq!(fmt_time(i64::MAX), "—");
     }
 
     /// 弹层定位：热键锚定光标右下；托盘左缘对齐图标、顶贴菜单栏；clamp 在锚点屏幕内。

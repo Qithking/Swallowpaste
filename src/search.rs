@@ -43,6 +43,8 @@ mod tests {
                 .unwrap()
                 .as_millis() as i64
                 + id,
+            copy_count: 1,
+            source_app: None,
         }
     }
 
@@ -87,6 +89,8 @@ mod tests {
             pinned: false,
             created_at: 0,
             updated_at: 0,
+            copy_count: 1,
+            source_app: None,
         });
         assert_eq!(filtered(&items, "").len(), 2);
         assert_eq!(filtered(&items, "text").len(), 1);

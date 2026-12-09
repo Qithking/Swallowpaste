@@ -16,6 +16,15 @@ pub enum ItemKind {
     Image { rgba: Vec<u8>, width: usize, height: usize },
 }
 
+/// 来源应用信息（复制发生时的前台应用；非 macOS 平台为 None，不入库）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceApp {
+    /// 应用 bundle 标识（如 com.apple.Safari），预留图标等扩展。
+    pub bundle_id: String,
+    /// 应用显示名称（如 Safari）。
+    pub name: String,
+}
+
 /// 一条历史记录。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipboardItem {
@@ -28,6 +37,10 @@ pub struct ClipboardItem {
     pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 复制次数：首次复制为 1，同 hash 去重再次复制时累加（预览面板元信息）。
+    pub copy_count: u32,
+    /// 来源应用（最近一次复制时的前台应用）。
+    pub source_app: Option<SourceApp>,
 }
 
 impl ClipboardItem {
@@ -101,15 +114,53 @@ impl HistoryStore {
                 hash       TEXT    NOT NULL UNIQUE,
                 pinned     INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
+                updated_at INTEGER NOT NULL,
+                copy_count INTEGER NOT NULL DEFAULT 1,
+                source_bundle_id TEXT,
+                source_name      TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC);",
         )?;
+        Self::migrate(&conn)?;
         Ok(Self { conn })
     }
 
-    /// 记录一次复制。内容已存在时更新时间戳并返回已有 id（不新增行）。
+    /// 旧版本数据库迁移：items 缺列时 ALTER TABLE 补齐（新增列取默认值，旧行有效）。
+    fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+        let cols: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('items')")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        // 每个新列独立检测：兼容任意历史版本升级路径
+        let missing: &[(&str, &str)] = &[
+            ("copy_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("source_bundle_id", "TEXT"),
+            ("source_name", "TEXT"),
+        ];
+        for (name, decl) in missing {
+            if !cols.iter().any(|c| c == name) {
+                conn.execute_batch(&format!("ALTER TABLE items ADD COLUMN {name} {decl};"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 记录一次复制（无来源，非 macOS 平台）。内容已存在时更新时间戳并返回已有 id。
     pub fn record(&self, kind: &ItemKind) -> rusqlite::Result<i64> {
+        self.record_inner(kind, None)
+    }
+
+    /// 记录一次复制并携带来源应用（macOS 主循环采集前台应用后调用）。
+    pub fn record_with_source(
+        &self,
+        kind: &ItemKind,
+        source: Option<&SourceApp>,
+    ) -> rusqlite::Result<i64> {
+        self.record_inner(kind, source)
+    }
+
+    fn record_inner(&self, kind: &ItemKind, source: Option<&SourceApp>) -> rusqlite::Result<i64> {
         // 单调时间戳：同一毫秒内连续写入时保证「重新复制的条目必然移到顶部」，
         // 否则 updated_at 相同时靠 id 次序键无法区分先后（同毫秒排序坑）
         let last: i64 = self.conn.query_row(
@@ -141,21 +192,32 @@ impl HistoryStore {
                 content_hash(rgba),
             ),
         };
+        // 来源为 None 时写 NULL；去重更新时来源一并替换为最近复制者
+        let (bundle, name): (Option<&str>, Option<&str>) = source
+            .map(|s| (Some(s.bundle_id.as_str()), Some(s.name.as_str())))
+            .unwrap_or((None, None));
         self.conn.execute(
-            "INSERT INTO items (kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8)
-             ON CONFLICT(hash) DO UPDATE SET updated_at = excluded.updated_at",
-            params![db_kind, text, image, w, h, preview, hash, now],
+            "INSERT INTO items (kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, source_bundle_id, source_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8, ?9, ?10)
+             ON CONFLICT(hash) DO UPDATE SET
+                updated_at = excluded.updated_at,
+                copy_count = copy_count + 1,
+                source_bundle_id = excluded.source_bundle_id,
+                source_name = excluded.source_name",
+            params![db_kind, text, image, w, h, preview, hash, now, bundle, name],
         )?;
         Ok(self.conn.query_row("SELECT id FROM items WHERE hash = ?1", params![hash], |r| r.get(0))?)
     }
 
+    /// SELECT 列清单（list 与 by_id 共用，避免两处漂移）。
+    const SELECT_COLS: &str = "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at, copy_count, source_bundle_id, source_name";
+
     /// 按展示顺序读取：固定区置顶，其余按最近使用在前。
     pub fn list(&self, limit: usize) -> rusqlite::Result<Vec<ClipboardItem>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at
-             FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?1",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{} FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?1",
+            Self::SELECT_COLS
+        ))?;
         let rows = stmt.query_map(params![limit as i64], Self::map_row)?;
         rows.collect()
     }
@@ -164,10 +226,8 @@ impl HistoryStore {
     // 票 7 复制/粘贴接入后启用
     #[allow(dead_code)]
     pub fn by_id(&self, id: i64) -> rusqlite::Result<Option<ClipboardItem>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, text, image, img_w, img_h, preview, hash, pinned, created_at, updated_at
-             FROM items WHERE id = ?1",
-        )?;
+        let mut stmt =
+            self.conn.prepare_cached(&format!("{} FROM items WHERE id = ?1", Self::SELECT_COLS))?;
         let mut rows = stmt.query_map(params![id], Self::map_row)?;
         match rows.next() {
             Some(row) => Ok(Some(row?)),
@@ -187,6 +247,14 @@ impl HistoryStore {
                 text: row.get::<_, Option<String>>("text")?.unwrap_or_default(),
             },
         };
+        let source_app = {
+            let bundle: Option<String> = row.get("source_bundle_id")?;
+            let name: Option<String> = row.get("source_name")?;
+            match (bundle, name) {
+                (Some(bundle_id), Some(name)) => Some(SourceApp { bundle_id, name }),
+                _ => None,
+            }
+        };
         Ok(ClipboardItem {
             id: row.get("id")?,
             kind,
@@ -195,6 +263,8 @@ impl HistoryStore {
             pinned: row.get::<_, i64>("pinned")? != 0,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
+            copy_count: row.get::<_, i64>("copy_count")? as u32,
+            source_app,
         })
     }
 
@@ -211,6 +281,31 @@ impl HistoryStore {
     pub fn delete(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM items WHERE id = ?1", params![id])?;
         Ok(())
+    }
+
+    /// 编辑文本条目内容（预览面板工具按钮，仅文本条目）：
+    /// 更新文本/预览/指纹，保持原排序位置（编辑不视为重新复制）。
+    /// 编辑后内容与已有条目相同时合并：删除被编辑条目，返回已有条目 id；
+    /// 就地更新时返回 None。
+    pub fn update_text(&self, id: i64, new_text: &str) -> rusqlite::Result<Option<i64>> {
+        let hash = content_hash(new_text.as_bytes());
+        let existing: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM items WHERE hash = ?1 AND id != ?2",
+                params![hash, id],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(target) = existing {
+            self.delete(id)?;
+            return Ok(Some(target));
+        }
+        self.conn.execute(
+            "UPDATE items SET text = ?1, preview = ?2, hash = ?3 WHERE id = ?4",
+            params![new_text, text_preview(new_text), hash, id],
+        )?;
+        Ok(None)
     }
 
     /// 清空。`include_pinned` 为 true 时连固定项一起删除（对应 Maccy ⌥ 清空）。
@@ -263,6 +358,92 @@ mod tests {
         let id2 = s.record(&text("hello")).unwrap();
         assert_eq!(id1, id2);
         assert_eq!(s.list(100).unwrap().len(), 1);
+    }
+
+    /// 同 hash 重复复制时 copy_count 累加（预览面板元信息）。
+    #[test]
+    fn copy_count_increments_on_dedup() {
+        let s = store();
+        let id = s.record(&text("hello")).unwrap();
+        assert_eq!(s.by_id(id).unwrap().unwrap().copy_count, 1);
+        s.record(&text("hello")).unwrap();
+        s.record(&text("hello")).unwrap();
+        assert_eq!(s.by_id(id).unwrap().unwrap().copy_count, 3);
+    }
+
+    /// 旧版本数据库（无 copy_count / 来源应用列）打开时自动迁移，迁移后去重累加正常。
+    #[test]
+    fn migrate_adds_missing_columns() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("legacy.db");
+        // 手工建旧 schema（与迁移前的表结构一致）并插入一条历史数据
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE items (
+                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind       TEXT    NOT NULL,
+                    text       TEXT,
+                    image      BLOB,
+                    img_w      INTEGER,
+                    img_h      INTEGER,
+                    preview    TEXT    NOT NULL DEFAULT '',
+                    hash       TEXT    NOT NULL UNIQUE,
+                    pinned     INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );",
+            )
+            .unwrap();
+            // hash 必须与真实内容指纹一致，迁移后 record 同内容才能命中去重
+            let h = content_hash(b"legacy");
+            conn.execute(
+                "INSERT INTO items (kind, text, preview, hash, pinned, created_at, updated_at)
+                 VALUES ('text', 'legacy', 'legacy', ?1, 0, 1, 1)",
+                params![h],
+            )
+            .unwrap();
+        }
+        let s = HistoryStore::open(&path).unwrap();
+        let items = s.list(10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].copy_count, 1);
+        assert!(items[0].source_app.is_none());
+        // 迁移后同内容再次复制：命中去重并累加次数
+        let id = s.record(&text("legacy")).unwrap();
+        assert_eq!(id, items[0].id);
+        assert_eq!(s.by_id(id).unwrap().unwrap().copy_count, 2);
+    }
+
+    /// 来源应用持久化往返：record_with_source 写入后读取一致。
+    #[test]
+    fn record_with_source_app_roundtrip() {
+        let s = store();
+        let src = SourceApp { bundle_id: "com.apple.Safari".into(), name: "Safari".into() };
+        let id = s.record_with_source(&text("hello"), Some(&src)).unwrap();
+        let item = s.by_id(id).unwrap().unwrap();
+        assert_eq!(item.source_app.as_ref().unwrap().name, "Safari");
+        assert_eq!(item.source_app.as_ref().unwrap().bundle_id, "com.apple.Safari");
+    }
+
+    /// 同内容去重再次复制时，来源应用更新为最近复制者（次数累加、时间戳更新）。
+    #[test]
+    fn dedup_updates_source_to_latest() {
+        let s = store();
+        let a = SourceApp { bundle_id: "a".into(), name: "AppA".into() };
+        let b = SourceApp { bundle_id: "b".into(), name: "AppB".into() };
+        let id = s.record_with_source(&text("x"), Some(&a)).unwrap();
+        s.record_with_source(&text("x"), Some(&b)).unwrap();
+        let item = s.by_id(id).unwrap().unwrap();
+        assert_eq!(item.source_app.unwrap().name, "AppB");
+    }
+
+    /// 无来源记录（非 macOS 平台）：source_app 为 None。
+    #[test]
+    fn record_without_source_is_none() {
+        let s = store();
+        let id = s.record(&text("x")).unwrap();
+        assert!(s.by_id(id).unwrap().unwrap().source_app.is_none());
     }
 
     /// 不同文本各自成行。
@@ -351,6 +532,38 @@ mod tests {
         let id = s.record(&text("a")).unwrap();
         s.delete(id).unwrap();
         assert!(s.list(10).unwrap().is_empty());
+        assert!(s.by_id(id).unwrap().is_none());
+    }
+
+    /// 编辑文本：就地更新内容/预览/指纹，保持原排序位置。
+    #[test]
+    fn update_text_in_place() {
+        let s = store();
+        s.record(&text("first")).unwrap();
+        let id = s.record(&text("old content")).unwrap();
+        let updated_before = s.by_id(id).unwrap().unwrap().updated_at;
+        // 中间插入一条，便于验证编辑后位置不变
+        s.record(&text("third")).unwrap();
+
+        assert_eq!(s.update_text(id, "edited content").unwrap(), None);
+        let item = s.by_id(id).unwrap().unwrap();
+        assert_eq!(item.searchable_text(), "edited content");
+        assert_eq!(item.preview, "edited content");
+        assert_eq!(item.updated_at, updated_before);
+        let previews: Vec<_> = s.list(10).unwrap().into_iter().map(|i| i.preview).collect();
+        assert_eq!(previews, vec!["third", "edited content", "first"]);
+    }
+
+    /// 编辑为已有内容时合并：被编辑条目删除，返回已有条目 id。
+    #[test]
+    fn update_text_merges_on_duplicate_content() {
+        let s = store();
+        s.record(&text("first")).unwrap();
+        let id = s.record(&text("edited")).unwrap();
+        assert_eq!(s.update_text(id, "first").unwrap(), Some(1));
+        let items = s.list(10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].searchable_text(), "first");
         assert!(s.by_id(id).unwrap().is_none());
     }
 

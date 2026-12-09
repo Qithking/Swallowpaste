@@ -48,6 +48,19 @@ pub enum Key {
     TrayQuit,
     MenuAbout,
     EmptyHistory,
+    // 预览面板（设计文档 §5）：工具按钮与元信息
+    ToolbarPin,
+    ToolbarUnpin,
+    ToolbarEdit,
+    ToolbarDelete,
+    EditSave,
+    EditCancel,
+    MetaSource,
+    MetaFirstCopied,
+    MetaLastCopied,
+    MetaCopyCount,
+    PreviewNone,
+    PreviewImageUnavailable,
 }
 
 /// 取文案（中英对照，新增条目需同时补两种语言）。
@@ -70,6 +83,18 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
         Key::TrayQuit => ("退出", "Quit"),
         Key::MenuAbout => ("关于", "About"),
         Key::EmptyHistory => ("暂无剪贴板历史", "No clipboard history"),
+        Key::ToolbarPin => ("固定", "Pin"),
+        Key::ToolbarUnpin => ("取消固定", "Unpin"),
+        Key::ToolbarEdit => ("编辑", "Edit"),
+        Key::ToolbarDelete => ("删除", "Delete"),
+        Key::EditSave => ("保存", "Save"),
+        Key::EditCancel => ("取消", "Cancel"),
+        Key::MetaSource => ("来源应用", "Source"),
+        Key::MetaFirstCopied => ("首次复制", "First copied"),
+        Key::MetaLastCopied => ("上次复制", "Last copied"),
+        Key::MetaCopyCount => ("复制次数", "Copies"),
+        Key::PreviewNone => ("选择左侧列表项以预览", "Select an item to preview"),
+        Key::PreviewImageUnavailable => ("图片无法显示", "Image unavailable"),
     };
     match lang {
         Lang::Zh => zh,
@@ -111,6 +136,18 @@ mod tests {
             Key::TrayQuit,
             Key::MenuAbout,
             Key::EmptyHistory,
+            Key::ToolbarPin,
+            Key::ToolbarUnpin,
+            Key::ToolbarEdit,
+            Key::ToolbarDelete,
+            Key::EditSave,
+            Key::EditCancel,
+            Key::MetaSource,
+            Key::MetaFirstCopied,
+            Key::MetaLastCopied,
+            Key::MetaCopyCount,
+            Key::PreviewNone,
+            Key::PreviewImageUnavailable,
         ];
         for key in all {
             assert!(!t(Lang::Zh, key).is_empty());
