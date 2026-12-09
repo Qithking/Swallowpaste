@@ -1411,7 +1411,8 @@ fn install_vibrancy(frame: &eframe::Frame) -> bool {
 
     let effect = NSVisualEffectView::new(mtm);
     // menu 材质（与 Maccy 弹层观感一致）；behindWindow 从窗口后方取样模糊
-    effect.setMaterial(NSVisualEffectMaterial::Menu);
+    // Popover 材质比 Menu 更薄更透（弹层语义），暗壁纸下透光感与 Maccy 一致
+    effect.setMaterial(NSVisualEffectMaterial::Popover);
     effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
     effect.setState(NSVisualEffectState::Active);
     effect.setFrame(container.bounds());
@@ -1675,10 +1676,10 @@ impl eframe::App for PopupApp {
         // 2) 窗口高度随列表行数自适应
         self.sync_window_size(ui.ctx());
 
-        // 3) 圆角面板（无边框窗口）。毛玻璃安装成功时用极低透明度让系统材质透出
-        // （窗口已开启 transparent）；否则维持原半透明底色模拟质感
+        // 3) 圆角面板（无边框窗口）。毛玻璃安装成功时不叠底色，纯系统材质透出
+        // （Menu 材质自带暗色注入，再叠 fill 会黑成不透明面板）；否则维持原半透明底色
         let bg = ui.visuals().extreme_bg_color;
-        let bg_alpha = if self.vibrancy_installed { 60 } else { 220 };
+        let bg_alpha = if self.vibrancy_installed { 0 } else { 220 };
         let bg = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), bg_alpha);
         egui::CentralPanel::default()
             .frame(
