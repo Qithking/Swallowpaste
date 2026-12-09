@@ -4,15 +4,13 @@ use arboard::Clipboard;
 fn main() {
     let mut cb = Clipboard::new().expect("Clipboard::new");
 
-    // 先试 text
+    // 读取当前剪贴板
     let text_result = cb.get().text();
     println!("text(): {:?}", text_result);
 
-    // 再试 file_list
     let file_result = cb.get().file_list();
     println!("file_list(): {:?}", file_result);
 
-    // 再试 image
     let image_result = cb.get().image();
     println!("image(): {:?}", image_result.as_ref().map(|_| "Ok(..)"));
 
