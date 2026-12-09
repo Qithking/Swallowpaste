@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 eframe = "0.38"
+raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
@@ -21,9 +22,31 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSScreen",
     "NSRunningApplication",
     "NSWorkspace",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSColor",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+    "NSVisualEffectView",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
     "std",
 ] }
 objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "NSString",
+    "NSURL",
+    "std",
+] }
+objc2-core-graphics = { version = "0.3.2", features = [
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+] }
+objc2-core-foundation = { version = "0.3.2", features = ["CFCGTypes"] }
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer", "CATransform3D"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,6 +2,7 @@
 //! 热键注册与托盘创建均由 App 内完成（主线程）。
 
 mod app;
+mod app_icons;
 mod clipboard;
 mod events;
 mod history;

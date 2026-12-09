@@ -147,6 +147,8 @@ impl HistoryStore {
     }
 
     /// 记录一次复制（无来源，非 macOS 平台）。内容已存在时更新时间戳并返回已有 id。
+    /// 生产链路走 `record_with_source`；本方法仅测试便捷引用，bin 构建无调用方。
+    #[allow(dead_code)]
     pub fn record(&self, kind: &ItemKind) -> rusqlite::Result<i64> {
         self.record_inner(kind, None)
     }

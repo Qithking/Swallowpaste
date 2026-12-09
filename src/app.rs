@@ -330,6 +330,12 @@ pub struct PopupApp {
     editing: bool,
     /// 编辑缓冲区（进入编辑时载入选中文本，保存时写库）
     edit_buffer: String,
+    /// 预览面板是否展开（默认收起为单栏列表，与 Maccy 一致；点搜索框右侧图标切换）
+    preview_open: bool,
+    /// 来源应用图标纹理缓存（key = bundle_id；懒加载，首次显示时采集）
+    app_icons: HashMap<String, egui::TextureHandle>,
+    /// 毛玻璃材质是否已安装（首帧一次；非 macOS 或安装失败时为 false，用普通半透明底色）
+    vibrancy_installed: bool,
 }
 
 impl PopupApp {
@@ -358,6 +364,9 @@ impl PopupApp {
             was_focused: false,
             editing: false,
             edit_buffer: String::new(),
+            preview_open: false,
+            app_icons: HashMap::new(),
+            vibrancy_installed: false,
         };
         app.reload();
         app
@@ -440,7 +449,7 @@ impl PopupApp {
             let anchor = egui::pos2(pt.x / info.scale, pt.y / info.scale);
             popup_origin(
                 anchor,
-                egui::vec2(Self::window_width(), self.window_height()),
+                egui::vec2(self.window_width(), self.window_height()),
                 info.rect,
                 true,
             )
@@ -452,7 +461,7 @@ impl PopupApp {
         self.set_query("");
         // 呼出即设定正确尺寸，不依赖后续帧的尺寸同步（避免残留空列表时的小高度）
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            Self::window_width(),
+            self.window_width(),
             self.window_height(),
         )));
         if let Some(origin) = origin {
@@ -466,15 +475,45 @@ impl PopupApp {
     /// 计算弹层呼出位置：按呼出来源锚定、clamp 在光标所在屏；无屏幕信息返回 None。
     fn popup_anchor(&self, from_tray: bool) -> Option<egui::Pos2> {
         let cursor = cursor_screen_point()?;
-        let window = egui::vec2(Self::window_width(), self.window_height());
+        let window = egui::vec2(self.window_width(), self.window_height());
         let screens = screen_infos()?;
         let screen = screen_containing(&screens, cursor)?.rect;
         Some(popup_origin(cursor, window, screen, from_tray))
     }
 
-    /// 弹层总宽 = 预览面板 + 列表区（Maccy 新版双栏布局）。
-    fn window_width() -> f32 {
-        PREVIEW_WIDTH + WINDOW_WIDTH
+    /// 弹层总宽 = 列表区（收起）或 预览面板 + 列表区（展开，Maccy 新版双栏布局）。
+    fn window_width(&self) -> f32 {
+        if self.preview_open {
+            PREVIEW_WIDTH + WINDOW_WIDTH
+        } else {
+            WINDOW_WIDTH
+        }
+    }
+
+    /// 切换预览面板展开/收起（搜索框右侧分栏图标按钮）。
+    pub fn toggle_preview(&mut self) {
+        self.preview_open = !self.preview_open;
+    }
+
+    /// 来源应用图标纹理（懒加载：首次显示时经 app_icons 采集 NSImage→RGBA 并按
+    /// bundle_id 缓存）。采集失败（应用已卸载/非主线程）返回 None，调用方回退类型图标。
+    fn source_icon_for(
+        &mut self,
+        bundle_id: &str,
+        ctx: &egui::Context,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(tex) = self.app_icons.get(bundle_id) {
+            return Some(tex.clone());
+        }
+        let (w, h, rgba) = crate::app_icons::icon_rgba(bundle_id, 32)?;
+        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+        let tex = ctx.load_texture(
+            format!("app-icon-{bundle_id}"),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.app_icons.insert(bundle_id.to_string(), tex.clone());
+        Some(tex)
     }
 
     /// 当前弹层逻辑高度 = 边距 + 搜索区 + 列表区 + 底部菜单区。
@@ -777,16 +816,13 @@ impl PopupApp {
         fired
     }
 
-    /// 窗口高度随列表行数自适应（与 window_height 同一公式）。
+    /// 窗口尺寸随列表行数与预览展开状态自适应（与 window_width/height 同一公式）。
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let height = self.window_height();
+        let size = egui::vec2(self.window_width(), self.window_height());
         let current = ctx
-            .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).height());
-        if (current - height).abs() > 1.0 {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                Self::window_width(),
-                height,
-            )));
+            .input(|i| i.raw.screen_rect.unwrap_or(egui::Rect::ZERO).size());
+        if (current - size).abs().max_elem() > 1.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
 
@@ -822,9 +858,26 @@ impl PopupApp {
         } else {
             visuals.weak_text_color()
         };
-        // 行首槽位：固定项显示圆点；文本/链接显示类型图标（与 Maccy 一致）
+        // 行首槽位：优先来源应用图标（Maccy 同款，懒加载缓存）；无来源回退
+        // 固定圆点/链接/文本类型图标（图片行无来源时不画图标）
         let icon_center = egui::pos2(rect.left() + 14.0, cy);
-        if pinned {
+        // 先拷贝 bundle_id，避开 items 不可变借用与图标纹理缓存的 &mut self 冲突
+        let source_bundle = self.items[vi]
+            .source_app
+            .as_ref()
+            .map(|s| s.bundle_id.clone());
+        let source_tex =
+            source_bundle.as_deref().and_then(|bid| self.source_icon_for(bid, ui.ctx()));
+        if let Some(tex) = source_tex {
+            // 来源应用图标：16x16 居中（纹理已限制到 32px 内）
+            let uv = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0));
+            ui.painter().image(
+                tex.id(),
+                egui::Rect::from_center_size(icon_center, egui::vec2(16.0, 16.0)),
+                uv,
+                egui::Color32::WHITE,
+            );
+        } else if pinned {
             ui.painter().circle_filled(icon_center, 3.0, hint_color);
         } else if !is_image {
             if is_link_preview(&preview) {
@@ -894,9 +947,11 @@ impl PopupApp {
         }
     }
 
-    /// 预览面板顶部工具按钮：固定/取消固定、编辑（仅文本条目）、删除；无选中置灰。
+    /// 预览面板顶部工具按钮（图标化，复刻 Maccy）：📌 固定/取消固定、✏️ 编辑（仅文本）、
+    /// 🗑 删除；无选中置灰，编辑期间全置灰。图标为矢量自绘（见 paint_*_icon），悬停显示文案。
     fn draw_toolbar(&mut self, ui: &mut egui::Ui) {
         let lang = crate::i18n::resolve(self.settings.language);
+        let t = |k| crate::i18n::t(lang, k);
         let sel = self.selected_item().cloned();
         let has_sel = sel.is_some();
         let is_text = sel
@@ -904,36 +959,32 @@ impl PopupApp {
             .is_some_and(|i| matches!(i.kind, ItemKind::Text { .. }));
         let pinned = sel.as_ref().is_some_and(|i| i.pinned);
         ui.horizontal(|ui| {
-            let pin_key = if pinned {
-                crate::i18n::Key::ToolbarUnpin
+            let pin_tip = if pinned {
+                t(crate::i18n::Key::ToolbarUnpin)
             } else {
-                crate::i18n::Key::ToolbarPin
+                t(crate::i18n::Key::ToolbarPin)
             };
-            if ui
-                .add_enabled(
-                    has_sel && !self.editing,
-                    egui::Button::new(crate::i18n::t(lang, pin_key)),
-                )
-                .clicked()
-            {
+            if icon_button(ui, 22.0, has_sel && !self.editing, pin_tip, |p, r, c| {
+                paint_pin_icon(p, r, c, pinned)
+            }) {
                 self.toggle_pin_selected();
             }
-            if ui
-                .add_enabled(
-                    has_sel && is_text && !self.editing,
-                    egui::Button::new(crate::i18n::t(lang, crate::i18n::Key::ToolbarEdit)),
-                )
-                .clicked()
-            {
+            if icon_button(
+                ui,
+                22.0,
+                has_sel && is_text && !self.editing,
+                t(crate::i18n::Key::ToolbarEdit),
+                paint_pencil_icon,
+            ) {
                 self.begin_edit();
             }
-            if ui
-                .add_enabled(
-                    has_sel && !self.editing,
-                    egui::Button::new(crate::i18n::t(lang, crate::i18n::Key::ToolbarDelete)),
-                )
-                .clicked()
-            {
+            if icon_button(
+                ui,
+                22.0,
+                has_sel && !self.editing,
+                t(crate::i18n::Key::ToolbarDelete),
+                paint_trash_icon,
+            ) {
                 self.delete_selected();
             }
         });
@@ -1018,34 +1069,48 @@ impl PopupApp {
             ui.separator();
         }
 
-        // 元信息：来源应用 / 首次复制 / 上次复制 / 复制次数
-        if let Some(item) = vi.map(|i| &self.items[i]) {
-            let source = item
-                .source_app
+        // 元信息：来源应用（带图标）/ 首次复制 / 上次复制 / 复制次数。
+        // 先拷贝元数据，避开 items 不可变借用与图标纹理缓存的 &mut self 冲突
+        let meta = vi.map(|i| {
+            (
+                self.items[i].source_app.clone(),
+                fmt_time(self.items[i].created_at),
+                fmt_time(self.items[i].updated_at),
+                self.items[i].copy_count,
+            )
+        });
+        if let Some((source, created, updated, count)) = meta {
+            let source_tex = source
                 .as_ref()
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| "—".into());
+                .and_then(|s| self.source_icon_for(&s.bundle_id, ui.ctx()));
             egui::Grid::new("preview_meta")
                 .num_columns(2)
                 .spacing([10.0, 3.0])
                 .show(ui, |ui| {
+                    // 来源应用行：应用图标（无来源/采集失败时不画）+ 名称
+                    ui.label(
+                        egui::RichText::new(crate::i18n::t(lang, crate::i18n::Key::MetaSource))
+                            .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        if let Some(tex) = source_tex {
+                            ui.add(
+                                egui::Image::new(&tex)
+                                    .fit_to_exact_size(egui::vec2(16.0, 16.0)),
+                            );
+                        }
+                        ui.label(
+                            source
+                                .as_ref()
+                                .map(|s| s.name.clone())
+                                .unwrap_or_else(|| "—".into()),
+                        );
+                    });
+                    ui.end_row();
                     for (label, value) in [
-                        (
-                            crate::i18n::Key::MetaSource,
-                            source,
-                        ),
-                        (
-                            crate::i18n::Key::MetaFirstCopied,
-                            fmt_time(item.created_at),
-                        ),
-                        (
-                            crate::i18n::Key::MetaLastCopied,
-                            fmt_time(item.updated_at),
-                        ),
-                        (
-                            crate::i18n::Key::MetaCopyCount,
-                            item.copy_count.to_string(),
-                        ),
+                        (crate::i18n::Key::MetaFirstCopied, created),
+                        (crate::i18n::Key::MetaLastCopied, updated),
+                        (crate::i18n::Key::MetaCopyCount, count.to_string()),
                     ] {
                         ui.label(egui::RichText::new(crate::i18n::t(lang, label)).weak());
                         ui.label(value);
@@ -1156,6 +1221,170 @@ fn fmt_time(ms: i64) -> String {
 fn is_link_preview(preview: &str) -> bool {
     let p = preview.trim_start();
     p.starts_with("http://") || p.starts_with("https://")
+}
+
+/// 预览面板切换图标（仿 SF Symbols sidebar.split）：外框圆角矩形 + 中缝竖线 + 左半区填充。
+fn paint_sidebar_icon(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink(2.5);
+    let stroke = egui::Stroke::new(1.2, color);
+    p.rect_stroke(r, 2.5, stroke, egui::StrokeKind::Inside);
+    let split_x = r.left() + r.width() * 0.45;
+    p.rect_filled(
+        egui::Rect::from_min_max(
+            r.left_top() + egui::vec2(1.5, 1.5),
+            egui::pos2(split_x - 0.5, r.bottom() - 1.5),
+        ),
+        1.5,
+        color,
+    );
+}
+
+/// 自绘图标按钮（复刻 Maccy 预览面板顶部工具按钮）。图标由 `paint` 在按钮矩形内矢量绘制
+/// （与搜索框放大镜同一策略：避免依赖系统 emoji 字体）；disabled 置灰且不响应点击。
+/// 返回是否点击。
+fn icon_button(
+    ui: &mut egui::Ui,
+    size: f32,
+    enabled: bool,
+    tooltip: &str,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
+    let visuals = ui.visuals().clone();
+    let fg = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.widgets.inactive.fg_stroke.color
+    };
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, visuals.widgets.hovered.bg_fill);
+    }
+    // painter_at 限定绘制范围，防止图标溢出按钮矩形
+    paint(&ui.painter_at(rect), rect, fg);
+    // 先取点击结果（clicked 借用），hover 提示消费 resp
+    let clicked = enabled && resp.clicked();
+    if enabled {
+        resp.on_hover_text(tooltip);
+    }
+    clicked
+}
+
+/// 固定图标（仿 SF Symbols pin）：右上圆头 + 斜向针身指向左下；`slashed` 加删除斜线表示取消固定。
+fn paint_pin_icon(p: &egui::Painter, rect: egui::Rect, color: egui::Color32, slashed: bool) {
+    let r = rect.shrink(3.0);
+    let head = egui::pos2(r.right() - 1.5, r.top() + 1.5);
+    let tip = egui::pos2(r.left() + 1.5, r.bottom() - 1.5);
+    p.circle_filled(head, 2.6, color);
+    p.line_segment([head, tip], egui::Stroke::new(2.0, color));
+    if slashed {
+        p.line_segment([rect.left_top(), rect.right_bottom()], egui::Stroke::new(1.2, color));
+    }
+}
+
+/// 编辑图标（仿 SF Symbols pencil）：粗笔身 + 收细笔尖 + 笔尾横挡。
+fn paint_pencil_icon(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink(3.0);
+    let tail = egui::pos2(r.right() - 2.0, r.top() + 2.0);
+    let mid = egui::pos2(r.left() + 4.0, r.bottom() - 4.0);
+    let tip = egui::pos2(r.left() + 1.5, r.bottom() - 1.5);
+    p.line_segment([tail, mid], egui::Stroke::new(2.4, color));
+    p.line_segment([mid, tip], egui::Stroke::new(1.1, color));
+    // 笔尾横挡（橡皮端，垂直于笔身的短线）
+    p.line_segment(
+        [tail + egui::vec2(-1.2, 1.2), tail + egui::vec2(1.2, -1.2)],
+        egui::Stroke::new(1.4, color),
+    );
+}
+
+/// 删除图标（仿 SF Symbols trash）：盖 + 桶身圆角矩形 + 内部两道条纹。
+fn paint_trash_icon(p: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let r = rect.shrink(2.0);
+    let stroke = egui::Stroke::new(1.3, color);
+    // 把手 + 盖
+    p.line_segment(
+        [
+            egui::pos2(r.center().x - 2.5, r.top()),
+            egui::pos2(r.center().x + 2.5, r.top()),
+        ],
+        stroke,
+    );
+    p.line_segment(
+        [egui::pos2(r.left(), r.top() + 3.0), egui::pos2(r.right(), r.top() + 3.0)],
+        stroke,
+    );
+    // 桶身
+    let body = egui::Rect::from_min_max(
+        egui::pos2(r.left() + 2.0, r.top() + 5.5),
+        egui::pos2(r.right() - 2.0, r.bottom()),
+    );
+    p.rect_stroke(body, 2.0, stroke, egui::StrokeKind::Inside);
+    // 内部两道条纹
+    for fx in [0.38, 0.62] {
+        let x = body.left() + body.width() * fx;
+        p.line_segment(
+            [egui::pos2(x, body.top() + 2.0), egui::pos2(x, body.bottom() - 2.0)],
+            stroke,
+        );
+    }
+}
+
+/// 安装毛玻璃背景（macOS）：NSVisualEffectView（behindWindow blending，menu 材质）插入
+/// 窗口最底层，窗口放开不透明度并清空背景色，egui 面板仅留极淡底色（见 ui() 中 bg_alpha）。
+/// 返回是否安装成功；非 macOS 或句柄不可用时返回 false（回退普通半透明底色）。
+#[cfg(target_os = "macos")]
+fn install_vibrancy(frame: &eframe::Frame) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAutoresizingMaskOptions, NSColor, NSView, NSVisualEffectBlendingMode,
+        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowOrderingMode,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    // NSVisualEffectView/窗口操作仅限主线程
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // eframe Frame → 原生 contentView（AppKit 句柄即 NSView）→ NSWindow
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(ak) = handle.as_raw() else {
+        return false;
+    };
+    let content_view: &NSView = unsafe { &*(ak.ns_view.cast::<NSView>().as_ptr()) };
+    let Some(window) = content_view.window() else {
+        return false;
+    };
+
+    let effect = NSVisualEffectView::new(mtm);
+    // menu 材质（与 Maccy 弹层观感一致）；behindWindow 从窗口后方取样模糊
+    effect.setMaterial(NSVisualEffectMaterial::Menu);
+    effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    effect.setState(NSVisualEffectState::Active);
+    effect.setFrame(content_view.bounds());
+    // 窗口尺寸变化时自动跟随
+    effect.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    // 圆角与 egui 面板一致（10pt），避免方角毛玻璃露出圆角面板外
+    effect.setWantsLayer(true);
+    if let Some(layer) = effect.layer() {
+        layer.setCornerRadius(10.0);
+    }
+    // 插入到 egui 渲染层之下（窗口视图层级最底）
+    content_view.addSubview_positioned_relativeTo(&effect, NSWindowOrderingMode::Below, None);
+    // 放开不透明度并清空窗口背景色，让 behindWindow 材质透出
+    window.setOpaque(false);
+    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    true
+}
+
+/// 非 macOS：无 vibrancy 能力，恒返回 false（维持普通半透明底色）。
+#[cfg(not(target_os = "macos"))]
+fn install_vibrancy(_frame: &eframe::Frame) -> bool {
+    false
 }
 
 /// 第 n 项直选快捷键提示（macOS ⌘n；其他平台 Ctrl+n），与 Maccy 右侧提示一致。
@@ -1347,7 +1576,7 @@ impl eframe::App for PopupApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // 选中行高亮使用系统强调蓝（与 Maccy 菜单选中一致）
         let visuals = ui.visuals_mut();
         visuals.selection.bg_fill = ACCENT;
@@ -1356,6 +1585,10 @@ impl eframe::App for PopupApp {
         self.ensure_hotkey();
         self.ensure_tray(ui.ctx());
         self.drain_events(ui.ctx());
+        // 0) 首帧安装毛玻璃材质（原生 NSVisualEffectView；一次成功后不再重复）
+        if !self.vibrancy_installed {
+            self.vibrancy_installed = install_vibrancy(frame);
+        }
         // 0.5) 设置窗口（deferred viewport，独立于弹层显示状态持续渲染）
         if self.settings_open {
             self.draw_settings(ui.ctx());
@@ -1368,10 +1601,11 @@ impl eframe::App for PopupApp {
         // 2) 窗口高度随列表行数自适应
         self.sync_window_size(ui.ctx());
 
-        // 3) 圆角面板（无边框窗口）；半透明底色模拟 Maccy 毛玻璃质感
-        // （窗口已开启 transparent，alpha 220/255 透出桌面）
+        // 3) 圆角面板（无边框窗口）。毛玻璃安装成功时用极低透明度让系统材质透出
+        // （窗口已开启 transparent）；否则维持原半透明底色模拟质感
         let bg = ui.visuals().extreme_bg_color;
-        let bg = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 220);
+        let bg_alpha = if self.vibrancy_installed { 60 } else { 220 };
+        let bg = egui::Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), bg_alpha);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::default()
@@ -1401,11 +1635,11 @@ impl eframe::App for PopupApp {
                             [c + egui::vec2(2.7, 2.7), c + egui::vec2(5.6, 5.6)],
                             stroke,
                         );
-                        // 搜索框：呼出即聚焦，输入即过滤
+                        // 搜索框：呼出即聚焦，输入即过滤（宽度留出右侧切换按钮）
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
                                 .hint_text(hint)
-                                .desired_width(ui.available_width())
+                                .desired_width(ui.available_width() - 18.0)
                                 .frame(egui::Frame::NONE),
                         );
                         if ui.memory(|m| m.focused().is_none()) {
@@ -1415,29 +1649,52 @@ impl eframe::App for PopupApp {
                             let q = self.query.clone();
                             self.set_query(&q);
                         }
+                        // 预览面板切换按钮（复刻 Maccy 搜索框右侧分栏图标）；
+                        // Sense::click 不夺键盘焦点，搜索框保持聚焦
+                        let (brect, bresp) =
+                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+                        let icon_color = if self.preview_open {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        if bresp.hovered() {
+                            ui.painter().rect_filled(
+                                brect,
+                                3.0,
+                                ui.visuals().widgets.hovered.bg_fill,
+                            );
+                        }
+                        paint_sidebar_icon(&ui.painter_at(brect), brect, icon_color);
+                        if bresp.clicked() {
+                            self.toggle_preview();
+                        }
                     });
                 ui.separator();
 
-                // 中部左右分栏（Maccy 新版）：左侧预览面板 | 右侧历史列表 + 底部菜单
+                // 中部左右分栏（Maccy 新版）：展开时左预览面板 | 竖分隔线 | 右历史列表；
+                // 收起时仅列表（Maccy 默认形态，点搜索框右侧图标展开）
                 ui.horizontal(|ui| {
-                    // 左：预览面板（工具按钮 + 内容预览 + 元信息）
-                    ui.allocate_ui(egui::vec2(PREVIEW_WIDTH, ui.available_height()), |ui| {
-                        self.draw_preview_panel(ui);
-                    });
-                    // 左右栏间竖分隔线（egui Separator 仅横线，自绘竖线）
-                    let sep_h = ui.available_height();
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(6.0, sep_h), egui::Sense::hover());
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(rect.center().x, rect.top()),
-                            egui::pos2(rect.center().x, rect.bottom()),
-                        ],
-                        egui::Stroke::new(
-                            1.0,
-                            ui.visuals().widgets.noninteractive.bg_stroke.color,
-                        ),
-                    );
+                    if self.preview_open {
+                        // 左：预览面板（工具按钮 + 内容预览 + 元信息）
+                        ui.allocate_ui(egui::vec2(PREVIEW_WIDTH, ui.available_height()), |ui| {
+                            self.draw_preview_panel(ui);
+                        });
+                        // 左右栏间竖分隔线（egui Separator 仅横线，自绘竖线）
+                        let sep_h = ui.available_height();
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(6.0, sep_h), egui::Sense::hover());
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.center().x, rect.top()),
+                                egui::pos2(rect.center().x, rect.bottom()),
+                            ],
+                            egui::Stroke::new(
+                                1.0,
+                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            ),
+                        );
+                    }
                     // 右：历史列表 + 底部菜单
                     ui.vertical(|ui| {
                         if self.view.is_empty() {
@@ -1790,10 +2047,18 @@ mod tests {
         assert_eq!(app_with(&["a", "b"]).window_height(), 208.0);
     }
 
-    /// 弹层总宽 = 预览面板 + 列表区（Maccy 新版双栏布局）。
+    /// 预览面板默认收起：宽度仅列表区 420；点切换按钮展开为双栏 720，再点恢复收起。
     #[test]
-    fn popup_width_spans_preview_and_list() {
-        assert_eq!(PopupApp::window_width(), 720.0);
+    fn preview_collapsed_by_default_and_toggle_expands() {
+        let mut app = app_with(&["a"]);
+        assert!(!app.preview_open, "默认应收起");
+        assert_eq!(app.window_width(), WINDOW_WIDTH);
+        app.toggle_preview();
+        assert!(app.preview_open);
+        assert_eq!(app.window_width(), WINDOW_WIDTH + PREVIEW_WIDTH);
+        app.toggle_preview();
+        assert!(!app.preview_open);
+        assert_eq!(app.window_width(), WINDOW_WIDTH);
     }
 
     /// 编辑流程：进入编辑载入全文，保存后就地更新并保持选中。
