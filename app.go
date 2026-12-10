@@ -4,16 +4,20 @@
 package main
 
 import (
+	_ "embed"
+
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
 
 	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/settings"
 	"github.com/thking/swallowpaste/internal/ui"
 )
+
+//go:embed assets/clipboard-swallow-icon-small.svg
+var trayIconSVG []byte
 
 func main() {
 	// HideDock starts the app out of the Dock (equivalent to LSUIElement=true).
@@ -61,20 +65,17 @@ func main() {
 	}, nsgo.HideDock())
 }
 
-// trayIconView draws a clipboard icon for the menu bar.
-// The icon adapts to light/dark mode using cx.Dark().
+// trayIconView draws the custom Swallowpaste clipboard icon in the menu bar.
+var trayIconParsed = core.MustParseSVG(trayIconSVG)
+
 func trayIconView(cx *core.Scope) core.Node {
 	return core.View{
 		Class: "flex-row items-center justify-center h-full",
 		Children: []core.Node{
 			core.Icon{
-				SVG: lucide.Clipboard(),
+				SVG: trayIconParsed,
 				StyleFunc: func() core.Style {
-					c := core.RGB(0x000000)
-					if cx.Dark() {
-						c = core.RGB(0xffffff)
-					}
-					return core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: c}
+					return core.Style{Width: core.Pt(18), Height: core.Pt(18)}
 				},
 			},
 		},
