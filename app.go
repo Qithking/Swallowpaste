@@ -7,6 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 
 	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
@@ -15,6 +16,8 @@ import (
 )
 
 func main() {
+	// HideDock starts the app out of the Dock (equivalent to LSUIElement=true).
+	// This is a tray-only app — no Dock icon, no main window.
 	nsgo.Run(func(cx *core.Scope) {
 		// Load settings
 		s := settings.Load()
@@ -25,13 +28,18 @@ func main() {
 		// Start clipboard poller
 		clipboard.StartPoller(cx, s, store)
 
+		// Keep the app running after all windows close (tray app)
+		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
+
 		// Build the popup panel (hidden initially)
 		panel := ui.NewPopupPanel(cx, store, s)
 
-		// Create tray icon; the panel shows under the icon on click
+		// Create tray icon with a clipboard icon from Lucide
 		desktop.NewTray(cx, desktop.TrayOptions{
-			Panel:   panel,
+			View:    trayIconView,
+			Width:   22,
 			Tooltip: "Swallowpaste — clipboard history",
+			Panel:   panel,
 			Menu: func() []desktop.MenuItem {
 				return []desktop.MenuItem{
 					{Label: "About Swallowpaste"},
@@ -49,5 +57,25 @@ func main() {
 		desktop.RegisterHotKey(cx, s.Hotkey(), func() {
 			panel.Toggle()
 		})
-	})
+	}, nsgo.HideDock())
+}
+
+// trayIconView draws a clipboard icon for the menu bar.
+// The icon adapts to light/dark mode using cx.Dark().
+func trayIconView(cx *core.Scope) core.Node {
+	return core.View{
+		Class: "flex-row items-center justify-center h-full",
+		Children: []core.Node{
+			core.Icon{
+				SVG: lucide.Clipboard(),
+				StyleFunc: func() core.Style {
+					c := core.RGB(0x000000)
+					if cx.Dark() {
+						c = core.RGB(0xffffff)
+					}
+					return core.Style{Width: core.Pt(16), Height: core.Pt(16), Color: c}
+				},
+			},
+		},
+	}
 }
