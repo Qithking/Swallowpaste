@@ -29,13 +29,15 @@ import (
 // newTestPopupState 构造仅含列表渲染所需字段的最小 PopupState。
 func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 	return &PopupState{
-		cx:       cx,
-		selector: base.NewSelection(cx, false),
-		s:        settings.Settings{ShowAppIcons: false},
-		dark:     cx.Dark(),
-		items:    core.NewSignalFunc(cx, items, nil),
-		search:   core.NewSignal(cx, ""),
-		preview:  core.NewSignal(cx, false),
+		cx:        cx,
+		selector:  base.NewSelection(cx, false),
+		s:         settings.Settings{ShowAppIcons: false},
+		dark:      cx.Dark(),
+		items:     core.NewSignalFunc(cx, items, nil),
+		search:    core.NewSignal(cx, ""),
+		preview:   core.NewSignal(cx, false),
+		iconReady: core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump: core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
 	}
 }
 
@@ -93,6 +95,56 @@ func TestPreviewToggleReacts(t *testing.T) {
 
 	if !app.Exists("id:previewPanel") {
 		t.Fatal("点击预览按钮后应显示预览面板（Bug4：preview 信号变化未触发重建）")
+	}
+}
+
+// TestPreviewFollowsHover 验证（第七轮问题3）：预览面板打开时，鼠标悬停
+// 复制列表某行后预览应显示该行内容；且预览正文文本与列表行预览不同，
+// 保证断言只命中预览正文。
+func TestPreviewFollowsHover(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindText, Preview: "第一条甲", Text: "全文内容甲甲甲"},
+			{ID: 2, Kind: history.KindText, Preview: "第二条乙", Text: "全文内容乙乙乙"},
+		})
+		st.s.ShowFooter = false
+		st.preview.Set(true)
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 初始：光标在第一条，预览正文为第一条全文
+	if !app.Exists("text:全文内容甲甲甲") {
+		t.Fatal("初始预览应显示第一条全文")
+	}
+
+	// 悬停第二行：预览应跟随显示第二条全文
+	app.Hover("id:row-1")
+	app.Settle()
+
+	if !app.Exists("text:全文内容乙乙乙") {
+		t.Fatal("悬停第二行后预览应显示对应内容（问题3：缺少悬停跟随）")
+	}
+}
+
+// TestLeftAlignedAnchor 验证（第七轮问题1）：左对齐锚点反推。
+// 平台 PlaceBottom 公式 panel.X = anchor.X + (anchor.W - panelW)/2，
+// 要使面板左缘等于图标左缘，锚点必须平移 icon.X + (panelW - iconW)/2。
+func TestLeftAlignedAnchor(t *testing.T) {
+	icon := core.Bounds{
+		Origin: core.Point{X: 1800, Y: 10},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	a := leftAlignedAnchor(icon, 450)
+
+	// 用平台公式反算面板左缘（Points 类型），应落在图标左缘上
+	panelX := a.Origin.X + (a.Size.Width-450)/2
+	if panelX != icon.Origin.X {
+		t.Fatalf("面板左缘应与图标左缘对齐 %v，got %v", icon.Origin.X, panelX)
+	}
+	// 锚点纵向与尺寸保持图标原值（沿边放置由 PlaceBottom 决定）
+	if a.Origin.Y != 10 || a.Size.Height != 24 {
+		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
 	}
 }
 

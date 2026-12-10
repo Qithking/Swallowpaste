@@ -67,6 +67,17 @@ type PopupState struct {
 	search  *core.Signal[string]
 	preview *core.Signal[bool] // 左侧预览面板开关（用户要求）
 
+	// iconReady 应用图标扫描表就绪信号：表异步构建（秒级），就绪后触发
+	// 行重渲染补画来源图标（sourceIcon 跟踪读取该信号）
+	iconReady *core.Signal[bool]
+
+	// thumbBump 文件缩略图就绪信号（bump 计数）：ThumbAsync 后台生成
+	// 完成后 +1，触发行/预览重渲染补画缩略图（渲染路径只读缓存不等待）
+	thumbBump *core.Signal[int]
+
+	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新
+	settingsSig *core.Signal[settings.Settings]
+
 	// cycle 模式状态（规范 §11）
 	cycleActive bool      // 弹窗已打开且修饰键仍按住
 	cycleMods   modifiers // 进入 cycle 时的修饰键状态
@@ -80,18 +91,27 @@ type PopupState struct {
 	// 暂停状态（规范 §3）：ignoreEvents 开启时图标呈禁用态
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
+
+	// 托盘图标：面板左对齐其下方（用户要求）
+	tray *desktop.Tray
+}
+
+// reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
+func (p *PopupState) reloadSettings() {
+	p.s = settings.Load()
+	p.settingsSig.Set(p.s)
+	p.refresh()
 }
 
 // PopupPanel wraps the panel window and exposes Refresh/Toggle.
 type PopupPanel struct {
 	Window *core.Window
 	state  *PopupState
-	tray   *desktop.Tray // 托盘图标：显示面板时对齐其下方（用户要求）
 }
 
-// SetTray 记录托盘图标，供显示面板时对齐位置。
+// SetTray 记录托盘图标，供显示面板时左对齐。
 func (pp *PopupPanel) SetTray(tray *desktop.Tray) {
-	pp.tray = tray
+	pp.state.tray = tray
 }
 
 // Paused 返回是否暂停记录（§3 ignoreEvents）。
@@ -104,18 +124,53 @@ func (pp *PopupPanel) ConsumeIgnoreNext() bool {
 	return pp.state.ConsumeIgnoreNext()
 }
 
-// showAligned 显示面板：能取到托盘图标边界时对齐其下方。
-// 托盘边界（ClickBounds）只在首次原生点击托盘后可用（core/window.go），
-// 之前回退到主显示器可见区域右上角的锚点（贴菜单栏下缘，托盘图标所在侧），
-// 不再使用系统默认位置（居中偏左，与菜单栏脱节）。
+// showAligned 显示面板：能取到托盘图标边界时**左对齐**其下方（面板左缘
+// 对齐图标左缘，用户要求）；托盘边界（ClickBounds）只在首次原生点击托盘
+// 后可用（core/window.go），之前回退到主显示器可见区域右上角的锚点。
 func (pp *PopupPanel) showAligned() {
-	if pp.tray != nil {
-		if b, ok := pp.tray.ClickBounds(); ok {
-			_ = pp.Window.ShowAt(b, core.PlaceBottom)
+	pp.state.showAligned()
+}
+
+func (p *PopupState) showAligned() {
+	if p.tray != nil {
+		if b, ok := p.tray.ClickBounds(); ok {
+			_ = p.panel.ShowAt(leftAlignedAnchor(b, float64(p.s.PopupWidth)), core.PlaceBottom)
 			return
 		}
 	}
-	_ = pp.Window.ShowAt(fallbackAnchorBounds(pp.state.cx.Env().Displays()), core.PlaceBottom)
+	_ = p.panel.ShowAt(fallbackAnchorBounds(p.cx.Env().Displays()), core.PlaceBottom)
+}
+
+// leftAlignedAnchor 反推 PlaceBottom 锚点，使面板左缘对齐图标左缘。
+// 平台公式 panel.X = anchor.X + (anchor.W - panelW)/2（沿边居中，
+// internal/driver/geometry.go），令 panel.X = icon.X 反解得锚点平移量：
+// anchor.X = icon.X + (panelW - iconW)/2。面板实际宽度即 PopupWidth
+// （FitContent 上限为 Width，列表 FlexGrow 撑满）。
+func leftAlignedAnchor(icon core.Bounds, panelW float64) core.Bounds {
+	a := icon
+	a.Origin.X = icon.Origin.X + core.Points((panelW-float64(icon.Size.Width))/2)
+	return a
+}
+
+// watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），面板显示
+// 瞬间经 AfterFunc(0) 调度 onPanelShown。托盘 Panel 直显路径没有 Go 侧
+// 回调（TrayOptions.Panel 由平台托管开合），这是统一三个打开路径的钩子。
+func (p *PopupState) watchShown() core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		if p.panel != nil && p.panel.Visible() {
+			cx.AfterFunc(0, p.onPanelShown)
+		}
+		return core.View{Style: core.Style{Width: core.Pt(0), Height: core.Pt(0)}}
+	})
+}
+
+// onPanelShown 面板每次显示时：刷新数据、光标置顶（首次打开显示最近一次
+// 复制的数据）、左对齐重摆（覆盖平台默认的沿图标居中）。
+// Toggle/OnHotKey 路径已有同样逻辑，此处幂等重复执行无害。
+func (p *PopupState) onPanelShown() {
+	p.refresh()
+	p.selector.SetCursor(p.firstItemID())
+	p.showAligned()
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形。
@@ -368,9 +423,18 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.items = core.NewSignalFunc(cx, store.List(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
+	state.settingsSig = core.NewSignal(cx, s)
 	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
+	// 图标表就绪信号 + 回调注册：回调可能在任意 goroutine 触发（后台扫描
+	// goroutine），必须经 cx.Post 回主循环再 Set（Set 仅限主循环调用）
+	state.iconReady = core.NewSignal(cx, false)
+	appicon.SetReadyCallback(func() {
+		cx.Post(func() { state.iconReady.Set(true) })
+	})
+	// 缩略图就绪 bump 信号（ThumbAsync 回调经 cx.Post 回主循环递增）
+	state.thumbBump = core.NewSignal(cx, 0)
 
 	content := func(cx *core.Scope) core.Node {
 		return state.buildContent(cx)
@@ -580,6 +644,9 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			p.buildHeader(cx),
 			p.buildList(cx, filtered),
 			p.buildFooter(cx),
+			// 可见性哨兵（零尺寸，不占布局）：面板每次显示时刷新数据、
+			// 光标置顶并左对齐重摆——覆盖托盘 Panel 直显这条无 Go 回调的路径
+			p.watchShown(),
 		}
 
 		// 预览面板（用户要求，参考图2）：点击展开按钮在主界面左侧展开，
@@ -812,7 +879,9 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 		children = append(children, *badge)
 	}
 
-	return p.rowView(children)
+	row := p.rowView(children, p.hoverFollow(it))
+	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	return row
 }
 
 // buildFileRow 创建文件条目行：
@@ -841,7 +910,9 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 		children = append(children, *badge)
 	}
 
-	return p.rowView(children)
+	row := p.rowView(children, p.hoverFollow(it))
+	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	return row
 }
 
 // rowColors 返回行的文字与徽章颜色：选中时白色文字、半透明白徽章。
@@ -887,8 +958,10 @@ func (p *PopupState) rowBadge(it history.Item, index int, color core.Color, m mo
 }
 
 // rowView 标准行容器：高 26pt、水平排列、内边距 8 与间距 6。
-func (p *PopupState) rowView(children []core.Node) core.View {
+// onEnter 行悬停回调（可为 nil）：预览跟随悬停行。
+func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent)) core.View {
 	return core.View{
+		OnMouseEnter: onEnter,
 		Style: core.Style{
 			Direction:  core.Row,
 			AlignItems: core.AlignCenter,
@@ -900,10 +973,33 @@ func (p *PopupState) rowView(children []core.Node) core.View {
 	}
 }
 
-// filePreviewNode 返回文件条目的行首预览节点：优先 Quick Look 缩略图，
-// 否则回退到按扩展名选择的 lucide 类型图标。
+// hoverFollow 返回行悬停回调：悬停即把高亮移到该行，预览面板随之显示
+// 对应内容（Maccy 交互语义：悬停 = 高亮，高亮 = 预览）。事件回调运行在
+// 图形循环内，可直接改信号（同 OnPress/按键回调的既有模式）。
+func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
+	return func(core.MouseEvent) {
+		p.selector.SetCursor(it.ID)
+	}
+}
+
+// requestThumb 后台生成文件缩略图；完成后递增 thumbBump 触发重渲染补画。
+// 渲染路径调用安全：ThumbAsync 未命中只发起后台生成，不阻塞。回调在后台
+// goroutine，经 cx.Post 切回主循环再 Set（Set 仅限主循环）。生成失败
+// （data 为 nil）不 bump：保持占位图标，避免「失败→重渲染→再生成」循环。
+func (p *PopupState) requestThumb(path string) {
+	filepreview.ThumbAsync(path, func(data []byte) {
+		if data == nil {
+			return
+		}
+		p.cx.Post(func() { p.thumbBump.Set(p.thumbBump.Get() + 1) })
+	})
+}
+
+// filePreviewNode 返回文件条目的行首预览节点：缓存命中显示 Quick Look
+// 缩略图；未命中后台生成，先回退到按扩展名选择的 lucide 类型图标占位。
 func (p *PopupState) filePreviewNode(it history.Item, selected bool) core.Node {
-	if data := filepreview.Thumb(it.FilePath); len(data) > 0 {
+	p.thumbBump.Get() // 跟踪：缩略图就绪时触发本行重渲染补画
+	if data := filepreview.ThumbCached(it.FilePath); len(data) > 0 {
 		return core.Image{
 			Source: core.ImageSource{Data: data},
 			Style: core.Style{
@@ -913,6 +1009,7 @@ func (p *PopupState) filePreviewNode(it history.Item, selected bool) core.Node {
 			},
 		}
 	}
+	p.requestThumb(it.FilePath) // 未命中：发起后台生成（不阻塞渲染）
 
 	// 类型图标：目录/常见扩展名各配图标，其余用通用文件图标
 	isDir := false
@@ -952,6 +1049,7 @@ func fileIcon(path string, isDir bool) *core.SVG {
 
 // sourceIcon 返回来源应用图标节点（16pt）；设置关闭或无法解析时返回 nil。
 func (p *PopupState) sourceIcon(it history.Item) *core.Image {
+	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画此前缺图的行
 	if !p.s.ShowAppIcons || it.SourceApp == "" {
 		return nil
 	}
@@ -989,6 +1087,8 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	}
 
 	return core.View{
+		TestID:       "row-" + strconv.Itoa(index), // 测试定位：悬停跟随
+		OnMouseEnter: p.hoverFollow(it),
 		Style: core.Style{
 			Direction:  core.Row,
 			AlignItems: core.AlignCenter,
@@ -1137,14 +1237,18 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		}
 	case it.Kind == history.KindFile:
+		p.thumbBump.Get() // 跟踪：缩略图就绪触发预览重渲染补画
 		children := []core.Node{}
-		// Quick Look 缩略图按原始尺寸展示（qlmanage 生成 64px 缓存）
-		if data := filepreview.Thumb(it.FilePath); len(data) > 0 {
+		// Quick Look 缩略图按原始尺寸展示（qlmanage 生成 64px 缓存）；
+		// 未命中时后台生成，先只显示路径
+		if data := filepreview.ThumbCached(it.FilePath); len(data) > 0 {
 			children = append(children, core.Image{
 				Source:     core.ImageSource{Data: data},
 				ResizeMode: core.Contain,
 				Style:      core.Style{Width: core.Pt(64), Height: core.Pt(64)},
 			})
+		} else {
+			p.requestThumb(it.FilePath)
 		}
 		children = append(children, core.Text{
 			Content: "file://" + it.FilePath,

@@ -35,14 +35,85 @@ func Thumb(path string) []byte {
 	if path == "" {
 		return nil
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
-
 	key, err := cacheKey(path)
 	if err != nil {
 		return nil // 文件不存在或缓存目录不可用
 	}
+	return generate(path, key)
+}
+
+// ThumbCached 只读缓存不生成：命中返回 PNG 字节；未命中/无效路径返回 nil。
+// 渲染路径安全（毫秒级读盘），绝不调用 qlmanage——面板显示时先用本函数
+// 取已有缩略图，未命中的交给 ThumbAsync 后台生成。
+func ThumbCached(path string) []byte {
+	if path == "" {
+		return nil
+	}
+	key, err := cacheKey(path)
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(key)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	return data
+}
+
+// inflight 进行中生成的缓存键 → 等待回调列表（同 key 并发请求合并为一次生成）。
+var inflight = struct {
+	mu      sync.Mutex
+	waiters map[string][]func([]byte)
+}{waiters: make(map[string][]func([]byte))}
+
+// ThumbAsync 异步获取缩略图：缓存命中立即（同步）回调；未命中后台生成
+// （qlmanage，至多 qlTimeout），同 key 并发请求去重只生成一次，完成后
+// 逐个回调。done 可能在任意 goroutine 触发，UI 侧需经 cx.Post 切回主循环；
+// 文件无效时回调 nil。
+func ThumbAsync(path string, done func([]byte)) {
+	if data := ThumbCached(path); data != nil {
+		if done != nil {
+			done(data)
+		}
+		return
+	}
+	key, err := cacheKey(path)
+	if err != nil {
+		if done != nil {
+			done(nil) // 文件不存在或缓存目录不可用：直接回调空结果
+		}
+		return
+	}
+
+	inflight.mu.Lock()
+	waiters := inflight.waiters[key]
+	inflight.waiters[key] = append(waiters, done)
+	first := len(waiters) == 0 // 第一个等待者负责发起生成
+	inflight.mu.Unlock()
+	if !first {
+		return
+	}
+
+	go func() {
+		data := generate(path, key)
+		inflight.mu.Lock()
+		list := inflight.waiters[key]
+		delete(inflight.waiters, key)
+		inflight.mu.Unlock()
+		for _, fn := range list {
+			if fn != nil {
+				fn(data)
+			}
+		}
+	}()
+}
+
+// generate 执行 qlmanage 生成缩略图并落缓存（mu 串行化）；失败返回 nil。
+func generate(path, key string) []byte {
+	mu.Lock()
+	defer mu.Unlock()
+
+	// 双检：排队期间可能已被另一次调用生成
 	if data, err := os.ReadFile(key); err == nil && len(data) > 0 {
 		return data
 	}

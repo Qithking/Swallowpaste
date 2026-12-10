@@ -275,7 +275,7 @@ func (ps *prefsState) selectControl(sig *core.Signal[string], options [][2]strin
 func (ps *prefsState) saveButton(p *PopupState) core.Node {
 	return base.Button{
 		Label:   "保存",
-		OnPress: func(core.PressEvent) { ps.save() },
+		OnPress: func(core.PressEvent) { ps.save(p) },
 		Style: core.Style{
 			FontSize:     13,
 			AlignSelf:    core.AlignEnd,
@@ -569,7 +569,8 @@ func (ps *prefsState) advancedTab(p *PopupState) core.Node {
 }
 
 // save 解析表单并写回配置文件；数值解析失败时保留原值。
-func (ps *prefsState) save() {
+// p 用于保存成功后触发弹窗侧 reloadSettings（即时生效）。
+func (ps *prefsState) save(p *PopupState) {
 	// 窗口外的字段以当前文件为准，避免误改
 	s := settings.Load()
 
@@ -626,5 +627,7 @@ func (ps *prefsState) save() {
 		ps.status.Set("保存失败：" + err.Error())
 		return
 	}
-	ps.status.Set("已保存，重启应用后生效")
+	// 保存后即时生效：重新加载设置并刷新 UI
+	p.reloadSettings()
+	ps.status.Set("已保存，即时生效")
 }

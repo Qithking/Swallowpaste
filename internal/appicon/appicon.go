@@ -5,6 +5,7 @@
 package appicon
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,13 +22,121 @@ const cacheDirName = "dev.thking.swallowpaste/appicons"
 // bundleIDPattern 合法 bundle id：字母数字点连字符，防路径穿越。
 var bundleIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-]*$`)
 
-var (
-	mu    sync.Mutex // 串行化首次解析，避免并发重复转换
-	paths cachePaths
-)
+// table 扫描表状态：持久化 JSON + 异步构建 + 就绪回调。
+// 全盘扫描（数百个 plutil 子进程）是秒级操作，绝不能阻塞面板渲染路径：
+// 表未就绪时 PNG/locateApp 立即返回空，就绪回调触发 UI 重渲染补画图标。
+var table struct {
+	mu      sync.RWMutex
+	m       map[string]string // 就绪表；nil = 尚未就绪
+	loading bool              // 后台构建进行中
+	onReady func()            // 表就绪回调（构建完成后触发一次）
+}
 
-// cachePaths 惰性解析的缓存根目录。
-type cachePaths struct{ root string }
+// tableCachePath 扫描表持久化路径；解析失败返回 ""（不持久化）。
+func tableCachePath() string {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(base, cacheDirName, "scan_table.json")
+}
+
+// saveScanTableTo 持久化扫描表（JSON）。
+func saveScanTableTo(path string, m map[string]string) error {
+	if path == "" {
+		return os.ErrInvalid
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}
+
+// loadScanTableFrom 读回扫描表；文件缺失/损坏返回 nil。
+func loadScanTableFrom(path string) map[string]string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// ensureTable 返回就绪表；未就绪时启动（持久化加载或后台构建）并返回 nil。
+// 渲染路径安全：永不阻塞。
+func ensureTable() map[string]string {
+	table.mu.Lock()
+	defer table.mu.Unlock()
+	if table.m != nil {
+		return table.m
+	}
+	if table.loading {
+		return nil // 已在后台构建
+	}
+	table.loading = true
+	// 先试持久化表：跨进程复用上一次全盘扫描结果（毫秒级读盘）
+	if m := loadScanTableFrom(tableCachePath()); len(m) > 0 {
+		table.m = m
+		table.loading = false
+		return m
+	}
+	// 无持久化表：后台全盘扫描（秒级），完成后持久化并通知
+	go func() {
+		built := buildScanTable()
+		_ = saveScanTableTo(tableCachePath(), built)
+		table.mu.Lock()
+		table.m = built
+		table.loading = false
+		cb := table.onReady
+		table.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	}()
+	return nil
+}
+
+// SetReadyCallback 注册表就绪回调（UI 用于触发重渲染补画图标）。
+// 表已就绪时立即同步调用 fn。
+func SetReadyCallback(fn func()) {
+	table.mu.Lock()
+	defer table.mu.Unlock()
+	if table.m != nil {
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	table.onReady = fn
+}
+
+// Warmup 启动预热：尽早加载/构建扫描表（应用启动时调用，不阻塞主线程）。
+func Warmup() {
+	ensureTable()
+}
+
+// setTableForTest / resetTableForTest 测试注入（跳过加载与构建）。
+func setTableForTest(m map[string]string) {
+	table.mu.Lock()
+	table.m = m
+	table.loading = false
+	table.mu.Unlock()
+}
+
+func resetTableForTest() {
+	table.mu.Lock()
+	table.m = nil
+	table.loading = false
+	table.onReady = nil
+	table.mu.Unlock()
+}
 
 // cachePath 返回 bundle id 对应的缓存 PNG 路径；非法 id 返回错误。
 func cachePath(bundleID string) (string, error) {
@@ -42,13 +151,12 @@ func cachePath(bundleID string) (string, error) {
 }
 
 // PNG 返回 bundle id 对应应用图标的 PNG 字节；无法解析时返回 nil 与 nil 错误。
+// 渲染路径安全：磁盘缓存命中（毫秒级）或表未就绪时立即返回，绝不触发
+// 全盘扫描 / osascript 等慢子进程。
 func PNG(bundleID string) ([]byte, error) {
 	if !bundleIDPattern.MatchString(bundleID) {
 		return nil, nil
 	}
-
-	mu.Lock()
-	defer mu.Unlock()
 
 	dst, err := cachePath(bundleID)
 	if err != nil {
@@ -85,12 +193,16 @@ func PNG(bundleID string) ([]byte, error) {
 }
 
 // locateApp 定位 bundle id 对应的 .app 路径。
-// 优先本地扫描应用目录：osascript "path to application" 会向目标应用发送
-// Apple 事件，未授权时返回 -1743 错误（Edge/CatPaw/RDC 等本机实测失败），
-// 本地扫描无此限制；扫描不到再回退 LaunchServices（覆盖自定义安装位置）。
+// 优先本地扫描表（跨进程持久化 + 异步构建，见 ensureTable）：osascript
+// "path to application" 会向目标应用发送 Apple 事件，未授权时返回 -1743
+// 错误，且是同步子进程——表未就绪时不兜底（等就绪回调重渲染再解析），
+// 表就绪但未命中时才回退 LaunchServices（覆盖自定义安装位置）。
 func locateApp(bundleID string) string {
 	if p := scanLocateApp(bundleID); p != "" {
 		return p
+	}
+	if ensureTable() == nil {
+		return "" // 表未就绪：不在渲染路径执行 osascript
 	}
 	out, err := exec.Command("osascript", "-e",
 		`POSIX path of (path to application id "`+bundleID+`")`).Output()
@@ -100,19 +212,12 @@ func locateApp(bundleID string) string {
 	return parseOSAPath(string(out))
 }
 
-// 应用目录扫描表：首次查询时构建一次，之后查询 O(1)。
-var (
-	scanOnce  sync.Once
-	scanTable map[string]string
-)
-
-// scanLocateApp 在本地应用目录中扫描 bundle id 对应的 .app；找不到返回 ""。
+// scanLocateApp 在本地应用目录扫描表中查找 bundle id；找不到返回 ""。
 func scanLocateApp(bundleID string) string {
 	if !bundleIDPattern.MatchString(bundleID) {
 		return ""
 	}
-	scanOnce.Do(buildScanTable)
-	return scanTable[bundleID]
+	return ensureTable()[bundleID]
 }
 
 // appDirs 本地应用目录（扫描范围）。
@@ -165,7 +270,8 @@ func bundleIDOf(appPath string) string {
 
 // buildScanTable 并发读取各 .app 的 bundle id 建立映射表。
 // 应用数量数百个，每应用启动一个 plutil 进程，按 CPU 数并发执行。
-func buildScanTable() {
+// 只允许在后台 goroutine 调用（ensureTable 的构建路径）。
+func buildScanTable() map[string]string {
 	var apps []string
 	for _, dir := range appDirs() {
 		apps = append(apps, listApps(dir)...)
@@ -193,13 +299,13 @@ func buildScanTable() {
 	wg.Wait()
 	close(results)
 
-	table := make(map[string]string, len(apps))
+	m := make(map[string]string, len(apps))
 	for r := range results {
-		if _, exists := table[r.id]; !exists {
-			table[r.id] = r.path
+		if _, exists := m[r.id]; !exists {
+			m[r.id] = r.path
 		}
 	}
-	scanTable = table
+	return m
 }
 
 // parseOSAPath 清洗 osascript 输出：去空白与结尾斜杠。

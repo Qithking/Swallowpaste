@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 
+	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/settings"
@@ -37,6 +38,10 @@ func main() {
 
 		// Build the popup panel (hidden initially)
 		panel := ui.NewPopupPanel(cx, store, s)
+
+		// 启动预热应用图标扫描表：优先毫秒级读持久化 JSON，无则后台
+		// 全盘扫描（秒级），不阻塞主线程；就绪回调触发 UI 补画图标
+		appicon.Warmup()
 
 		// Start clipboard poller — refresh the popup's item list
 		// whenever a new item is recorded

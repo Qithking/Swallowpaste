@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCachePathRejectsTraversal(t *testing.T) {
@@ -85,20 +86,102 @@ func TestScanLocateApp(t *testing.T) {
 	if _, err := os.Stat("/Applications/Microsoft Edge.app"); err != nil {
 		t.Skip("本机未安装 Microsoft Edge.app，跳过")
 	}
-	if got := scanLocateApp("com.microsoft.edgemac"); got != "/Applications/Microsoft Edge.app" {
-		t.Fatalf("scanLocateApp(com.microsoft.edgemac) = %q, want /Applications/Microsoft Edge.app", got)
+	// 表异步构建（秒级）：条件等待表就绪，绝不固定 sleep
+	Warmup()
+	var got string
+	deadline := time.After(60 * time.Second)
+waiting:
+	for {
+		if got = scanLocateApp("com.microsoft.edgemac"); got == "/Applications/Microsoft Edge.app" {
+			break waiting
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("scanLocateApp(com.microsoft.edgemac) = %q, want /Applications/Microsoft Edge.app", got)
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if got := scanLocateApp("bogus.bundle.not.installed"); got != "" {
 		t.Fatalf("未安装的 bundle id 应返回空串：got %q", got)
 	}
 }
 
-// TestPNGIntegration 依赖本机 macOS 环境（osascript/sips），
-// 验证 Finder 图标可取到合法 PNG 并落缓存。
-func TestPNGIntegration(t *testing.T) {
-	data, err := PNG("com.apple.finder")
+// TestScanTablePersistence 验证（第七轮问题1）：扫描表可持久化到磁盘并
+// 读回。应用目录数百个 .app 的 plutil 全盘扫描是秒级子进程风暴，跨进程
+// 持久化后重启不再重建（面板秒开的关键）。
+func TestScanTablePersistence(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "scan_table.json")
+	table := map[string]string{
+		"com.example.a": "/Applications/A.app",
+		"com.example.b": "/System/Applications/B.app",
+	}
+	if err := saveScanTableTo(p, table); err != nil {
+		t.Fatalf("saveScanTableTo: %v", err)
+	}
+	got := loadScanTableFrom(p)
+	if len(got) != 2 {
+		t.Fatalf("loadScanTableFrom returned %d entries, want 2", len(got))
+	}
+	if got["com.example.a"] != "/Applications/A.app" ||
+		got["com.example.b"] != "/System/Applications/B.app" {
+		t.Errorf("round-trip mismatch: %v", got)
+	}
+
+	// 损坏文件：返回空表不 panic
+	if err := os.WriteFile(p, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadScanTableFrom(p); len(got) != 0 {
+		t.Errorf("corrupt file should yield empty table, got %v", got)
+	}
+	// 不存在的文件：返回空表
+	if got := loadScanTableFrom(filepath.Join(t.TempDir(), "missing.json")); len(got) != 0 {
+		t.Errorf("missing file should yield empty table, got %v", got)
+	}
+}
+
+// TestPNGWithReadyTableSkipsScan 验证（第七轮问题1）：表就绪时 PNG 不再
+// 触发全盘扫描，快速返回（该 bundle 图标未生成时为 nil，行渲染不阻塞）。
+func TestPNGWithReadyTableSkipsScan(t *testing.T) {
+	setTableForTest(map[string]string{
+		"com.test.seed": "/nonexistent/App.app", // 表命中但应用不存在 → 快速 nil
+	})
+	t.Cleanup(resetTableForTest)
+
+	start := time.Now()
+	data, err := PNG("com.test.seed")
 	if err != nil {
 		t.Fatalf("PNG: %v", err)
+	}
+	if data != nil {
+		t.Errorf("图标未生成时应返回 nil，got %d bytes", len(data))
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("表就绪时 PNG 应快速返回（不触发扫描），耗时 %v", elapsed)
+	}
+}
+
+// TestPNGIntegration 依赖本机 macOS 环境（osascript/sips），
+// 验证 Finder 图标可取到合法 PNG 并落缓存。
+// 扫描表异步构建（秒级，不阻塞渲染路径）：用就绪回调条件等待，首轮
+// PNG 允许返回 nil，表就绪后必须解析成功。
+func TestPNGIntegration(t *testing.T) {
+	Warmup()
+
+	var data []byte
+	deadline := time.After(60 * time.Second)
+waiting:
+	for {
+		data, _ = PNG("com.apple.finder")
+		if len(data) > 0 {
+			break waiting
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timeout waiting for icon resolution")
+		case <-time.After(50 * time.Millisecond):
+			// 轮询重试（条件等待，非固定 sleep）：表/图标就绪后必然命中
+		}
 	}
 	if len(data) == 0 {
 		t.Fatal("expected non-empty PNG data")
