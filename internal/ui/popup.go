@@ -1,5 +1,5 @@
-// Package ui builds the clipboard history popup: a transparent panel with a
-// search field, a scrollable history list, and a footer.
+// Package ui builds the clipboard history popup: a translucent panel with a
+// search field, a scrollable history list with selection, and a footer.
 package ui
 
 import (
@@ -16,26 +16,48 @@ import (
 
 // PopupState holds the UI state for the clipboard popup.
 type PopupState struct {
-	cx    *core.Scope
-	store *history.Store
-	s     settings.Settings
+	cx       *core.Scope
+	store    *history.Store
+	s        settings.Settings
+	panel    *core.Window
+	selector *base.Selection
 
-	// Signals (NewSignalFunc for slices which are not comparable)
-	items  *core.Signal[[]history.Item]
-	search *core.Signal[string]
-	selected *core.Signal[int]
+	// Signals
+	items    *core.Signal[[]history.Item]
+	search   *core.Signal[string]
+	visible  *core.Signal[bool]
+}
+
+// PopupPanel wraps the panel window and exposes Refresh/Toggle.
+type PopupPanel struct {
+	Window  *core.Window
+	state   *PopupState
+}
+
+// Refresh reloads items from the store and updates the signal.
+func (pp *PopupPanel) Refresh() {
+	pp.state.Refresh()
+}
+
+// Toggle shows or hides the panel.
+func (pp *PopupPanel) Toggle() {
+	if pp.Window != nil {
+		pp.Window.Toggle()
+	}
 }
 
 // NewPopupPanel creates and opens (hidden) the popup panel.
-func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *core.Window {
+// Returns a PopupPanel with Toggle and Refresh methods.
+func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *PopupPanel {
 	state := &PopupState{
-		cx:    cx,
-		store: store,
-		s:     s,
+		cx:       cx,
+		store:    store,
+		s:        s,
+		selector: base.NewSelection(cx, false),
 	}
 	state.items = core.NewSignalFunc(cx, store.List(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
-	state.selected = core.NewSignal(cx, 0)
+	state.visible = core.NewSignal(cx, false)
 
 	content := func(cx *core.Scope) core.Node {
 		return state.buildContent(cx)
@@ -44,13 +66,20 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *c
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width:       core.Points(s.PopupWidth),
 		Height:      core.Points(s.PopupHeight),
-		FitContent:  false,
+		FitContent:  true,
 		Transparent: true,
 		HideOnBlur:  true,
+		Material:    core.WindowMaterialPopover,
 	}, content)
 
 	panel.Hide()
-	return panel
+	state.panel = panel
+	return &PopupPanel{Window: panel, state: state}
+}
+
+// Refresh reloads items from the store and updates the signal.
+func (p *PopupState) Refresh() {
+	p.items.Set(p.store.List(p.s.MaxItems))
 }
 
 // buildContent constructs the popup's view tree.
@@ -66,13 +95,16 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 	}, nil)
 
 	return core.View{
+		Class: "flex-1 flex-col overflow-hidden rounded-xl",
 		Style: core.Style{
-			Direction:    core.Column,
-			FlexGrow:     1,
-			Background:   core.RGBA(0x1c1c1e, 0.85),
-			CornerRadius: 12,
-			Overflow:     core.Hidden,
-			PaddingEnv:   core.EnvAll(core.EnvSafeArea),
+			Direction:      core.Column,
+			FlexGrow:       1,
+			CornerRadius:   12,
+			Overflow:       core.Hidden,
+			MinWidth:       core.Pt(320),
+			MaxWidth:       core.Pt(450),
+			MaxHeight:      core.Pt(800),
+			BackdropFilters: []core.Filter{core.Blur(20)},
 		},
 		Children: []core.Node{
 			p.buildHeader(cx),
@@ -88,42 +120,26 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 
 	if p.s.ShowTitle {
 		headerChildren = append(headerChildren, core.Text{
+			Class:   "text-xs font-semibold text-neutral-400",
 			Content: "Swallowpaste",
-			Style: core.Style{
-				FontSize:   13,
-				FontWeight: core.FontWeightSemibold,
-				Color:      core.RGBA(0x999999, 1),
-				Margin:     core.Symmetric(0, 8),
-				AlignSelf:  core.AlignCenter,
-			},
+			Style:   core.Style{Margin: core.Symmetric(0, 8), AlignSelf: core.AlignCenter},
 		})
 	}
 
 	searchInput := core.Input{
+		Class:         "flex-1 h-6 text-sm rounded-md bg-white/10 px-2 text-neutral-100 placeholder:text-neutral-500",
 		Placeholder:   "type to search…",
 		Value:         p.search.Get,
 		OnChange:      func(text string) { p.search.Set(text) },
 		OnSubmit:      func(text string) { p.activateSelected(cx) },
 		AutoFocus:     true,
 		NoAutoCorrect: true,
-		Style: core.Style{
-			FlexGrow:     1,
-			Height:       core.Pt(23),
-			FontSize:     13,
-			CornerRadius: 6,
-			Padding:      core.Symmetric(0, 8),
-			Background:   core.RGBA(0xffffff, 0.08),
-		},
 	}
 	headerChildren = append(headerChildren, searchInput)
 
 	return core.View{
-		Style: core.Style{
-			Direction:  core.Row,
-			Padding:    core.Symmetric(6, 10),
-			Gap:        6,
-			AlignItems: core.AlignCenter,
-		},
+		Class:    "flex-row items-center px-2.5 py-1.5 gap-1.5",
+		Style:    core.Style{Direction: core.Row, Padding: core.Symmetric(6, 10), Gap: 6, AlignItems: core.AlignCenter},
 		Children: headerChildren,
 	}
 }
@@ -150,18 +166,36 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 			it := items[idx]
 			return p.buildRow(cx, it, idx)
 		},
-		OnActivate: func(i int) {
-			p.selected.Set(i)
-			p.activateSelected(cx)
+		Selection:      p.selector,
+		OnActivate:     func(i int) { p.activateSelected(cx) },
+		EstimatedSize:  22,
+		ItemStyle:      core.Style{Height: core.Pt(22)},
+		ItemStyleFunc: func() core.Style {
+			// Highlight selected row
+			items := filtered.Get()
+			if len(items) == 0 {
+				return core.Style{}
+			}
+			cursor := p.selector.Cursor()
+			for idx, it := range items {
+				if it.ID == cursor {
+					_ = idx
+					return core.Style{
+						Background:   core.RGBA(0x0a84ff, 0.8),
+						CornerRadius: 4,
+						Margin:       core.Symmetric(0, 4),
+					}
+				}
+			}
+			return core.Style{CornerRadius: 4, Margin: core.Symmetric(0, 4)}
 		},
-		EstimatedSize: 22,
+		ListStyle: core.Style{
+			Padding: core.Symmetric(4, 0),
+		},
 		Empty: core.Text{
-			Content: "No history yet",
-			Style: core.Style{
-				Color:    core.RGBA(0x808080, 1),
-				FontSize: 13,
-				Padding:  core.All(20),
-			},
+			Class:   "text-sm text-neutral-500 p-5 text-center",
+			Content: "No history yet — copy something!",
+			Style:   core.Style{Color: core.RGBA(0x808080, 1), FontSize: 13, Padding: core.All(20)},
 		},
 	}
 }
@@ -185,35 +219,24 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 
 	rowChildren := []core.Node{
 		core.Text{
-			Content: title,
+			Class:    "flex-1 text-sm text-neutral-200 truncate",
+			Content:  title,
 			MaxLines: 1,
-			Style: core.Style{
-				FontSize: 13,
-				FlexGrow: 1,
-				Color:    core.RGBA(0xe5e5e5, 1),
-			},
+			Style:    core.Style{FontSize: 13, FlexGrow: 1, Color: core.RGBA(0xe5e5e5, 1)},
 		},
 	}
 
 	if badge != "" {
 		rowChildren = append(rowChildren, core.Text{
+			Class:   "text-xs text-neutral-500",
 			Content: badge,
-			Style: core.Style{
-				FontSize: 11,
-				Color:    core.RGBA(0x808080, 1),
-				Margin:   core.Symmetric(0, 8),
-			},
+			Style:   core.Style{FontSize: 11, Color: core.RGBA(0x808080, 1), Margin: core.Symmetric(0, 8)},
 		})
 	}
 
 	return core.View{
-		Style: core.Style{
-			Direction:  core.Row,
-			AlignItems: core.AlignCenter,
-			Padding:    core.Symmetric(0, 10),
-			Height:     core.Pt(22),
-			Gap:        4,
-		},
+		Class:    "flex-row items-center px-2.5 h-[22px] gap-1",
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(0, 10), Height: core.Pt(22), Gap: 4},
 		Children: rowChildren,
 	}
 }
@@ -225,6 +248,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 	}
 
 	return core.View{
+		Class: "flex-row items-center px-2.5 py-1.5 gap-4 border-t border-white/10",
 		Style: core.Style{
 			Direction:   core.Row,
 			Padding:     core.Symmetric(6, 10),
@@ -239,22 +263,18 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 				Label: "Clear",
 				OnPress: func(core.PressEvent) {
 					p.store.Clear()
-					p.refresh()
+					p.Refresh()
 				},
-				Style: core.Style{
-					FontSize: 12,
-					Color:    core.RGBA(0xe06060, 1),
-				},
+				Class: "text-xs text-red-400",
+				Style: core.Style{FontSize: 12, Color: core.RGBA(0xe06060, 1)},
 			},
 			base.Button{
 				Label: "Preferences…",
 				OnPress: func(core.PressEvent) {
 					// TODO: open settings window
 				},
-				Style: core.Style{
-					FontSize: 12,
-					Color:    core.RGBA(0x999999, 1),
-				},
+				Class: "text-xs text-neutral-400",
+				Style: core.Style{FontSize: 12, Color: core.RGBA(0x999999, 1)},
 			},
 			core.View{Style: core.Style{FlexGrow: 1}},
 			base.Button{
@@ -262,23 +282,36 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 				OnPress: func(core.PressEvent) {
 					desktop.RequestQuit(p.cx)
 				},
-				Style: core.Style{
-					FontSize: 12,
-					Color:    core.RGBA(0x999999, 1),
-				},
+				Class: "text-xs text-neutral-400",
+				Style: core.Style{FontSize: 12, Color: core.RGBA(0x999999, 1)},
 			},
 		},
 	}
 }
 
-// activateSelected copies the selected item to the clipboard and hides the popup.
+// activateSelected copies the selected item's text to the clipboard and hides the popup.
 func (p *PopupState) activateSelected(cx *core.Scope) {
-	// TODO: implement copy/paste logic with modifier key matrix
-}
-
-// refresh reloads items from the store.
-func (p *PopupState) refresh() {
-	p.items.Set(p.store.List(p.s.MaxItems))
+	items := p.items.Get()
+	// Find the selected item by cursor key
+	cursorKey := p.selector.Cursor()
+	for _, it := range items {
+		if it.ID == cursorKey {
+			// Copy text to clipboard
+			if it.Text != "" {
+				cx.SetClipboard(it.Text)
+			}
+			break
+		}
+	}
+	// Also check by index if cursor is nil (fall back to first)
+	if cursorKey == nil && len(items) > 0 {
+		cx.SetClipboard(items[0].Text)
+	}
+	// Clear search and hide
+	p.search.Set("")
+	if p.panel != nil {
+		p.panel.Hide()
+	}
 }
 
 // filterItems returns items matching the query.

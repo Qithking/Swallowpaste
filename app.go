@@ -25,21 +25,22 @@ func main() {
 		// Open history database
 		store := history.OpenStore(s.MaxItems)
 
-		// Start clipboard poller
-		clipboard.StartPoller(cx, s, store)
-
 		// Keep the app running after all windows close (tray app)
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 
 		// Build the popup panel (hidden initially)
 		panel := ui.NewPopupPanel(cx, store, s)
 
+		// Start clipboard poller — refresh the popup's item list
+		// whenever a new item is recorded
+		clipboard.StartPoller(cx, s, store, panel.Refresh)
+
 		// Create tray icon with a clipboard icon from Lucide
 		desktop.NewTray(cx, desktop.TrayOptions{
 			View:    trayIconView,
 			Width:   22,
 			Tooltip: "Swallowpaste — clipboard history",
-			Panel:   panel,
+			Panel:   panel.Window,
 			Menu: func() []desktop.MenuItem {
 				return []desktop.MenuItem{
 					{Label: "About Swallowpaste"},
