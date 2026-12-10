@@ -16,28 +16,28 @@ type ItemKind int
 
 const (
 	KindText  ItemKind = iota // plain text
-	KindImage                // PNG/TIFF image bytes
-	KindFile                 // file URL / path
+	KindImage                 // PNG/TIFF image bytes
+	KindFile                  // file URL / path
 )
 
 // Item is one clipboard history record.
 type Item struct {
-	ID          int64
-	Kind        ItemKind
-	Text        string // for KindText
-	ImageData   []byte // for KindImage (PNG bytes)
-	ImageW      int
-	ImageH      int
-	FilePath    string // for KindFile
-	FileSize    int64  // for KindFile
-	Preview     string // display title (truncated text or file name)
-	Hash        string // content hash for dedup
-	Pinned      bool
-	CopyCount   int
-	SourceApp   string // bundle identifier of source app
-	SourceName  string // display name of source app
-	CreatedAt   int64  // unix millis
-	UpdatedAt   int64  // unix millis
+	ID         int64
+	Kind       ItemKind
+	Text       string // for KindText
+	ImageData  []byte // for KindImage (PNG bytes)
+	ImageW     int
+	ImageH     int
+	FilePath   string // for KindFile
+	FileSize   int64  // for KindFile
+	Preview    string // display title (truncated text or file name)
+	Hash       string // content hash for dedup
+	Pinned     bool
+	CopyCount  int
+	SourceApp  string // bundle identifier of source app
+	SourceName string // display name of source app
+	CreatedAt  int64  // unix millis
+	UpdatedAt  int64  // unix millis
 }
 
 // Store is a thread-safe SQLite-backed history store.

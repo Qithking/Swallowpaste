@@ -40,26 +40,34 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store, onRe
 			if cx.Disposed() {
 				return
 			}
-			// Read clipboard text directly; this does not depend on
-			// the clipboardItems environment flag.
-			cx.ReadClipboard(func(text string) {
+			// Read clipboard items directly: text and image representations,
+			// independent of the clipboardItems environment flag.
+			cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
 				// Always schedule the next tick regardless of result
 				scheduleNext()
 
-				if text == "" {
+				if err != nil || len(items) == 0 {
 					return
 				}
-				hash := contentHash([]byte(text))
+				// 提取文本或图片条目（文件 URL 等暂不支持）
+				item, ok := extractItem(items[0].Representations)
+				if !ok {
+					return
+				}
+				// 记录复制时的前端应用（bundle id + 名称），用于来源图标
+				if app := cx.FrontmostApp(); app.ID != "" {
+					item.SourceApp = app.ID
+					item.SourceName = app.Name
+				}
 				mu.Lock()
-				if hash == lastHash {
+				if item.Hash == lastHash {
 					mu.Unlock()
 					return
 				}
-				lastHash = hash
+				lastHash = item.Hash
 				mu.Unlock()
 
 				// Record the new item
-				item := buildItem(text)
 				store.Record(&item)
 				if onRecord != nil {
 					onRecord()

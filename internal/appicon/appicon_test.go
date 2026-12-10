@@ -1,0 +1,103 @@
+package appicon
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCachePathRejectsTraversal(t *testing.T) {
+	// 非法 bundle id（路径穿越、非法字符）必须拒绝，防止写任意文件
+	for _, id := range []string{"../evil", "com.apple/../../x", "a b", "", "x\ny", "a;rm"} {
+		if _, err := cachePath(id); err == nil {
+			t.Errorf("cachePath(%q) should fail", id)
+		}
+	}
+}
+
+func TestCachePathValid(t *testing.T) {
+	p, err := cachePath("com.apple.finder")
+	if err != nil {
+		t.Fatalf("cachePath: %v", err)
+	}
+	if !strings.HasSuffix(p, filepath.Join("dev.thking.swallowpaste", "appicons", "com.apple.finder.png")) {
+		t.Errorf("unexpected cache path: %s", p)
+	}
+}
+
+func TestParseOSAPath(t *testing.T) {
+	// osascript 输出：POSIX 路径带结尾斜杠
+	cases := map[string]string{
+		"/System/Library/CoreServices/Finder.app/\n": "/System/Library/CoreServices/Finder.app",
+		"/Applications/Safari.app/\n":                "/Applications/Safari.app",
+		"":                                           "",
+		"   \n":                                      "",
+	}
+	for in, want := range cases {
+		if got := parseOSAPath(in); got != want {
+			t.Errorf("parseOSAPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFindIconFile(t *testing.T) {
+	// 构造伪 .app：Resources 下两个 icns，取最大的
+	root := t.TempDir()
+	res := filepath.Join(root, "Test.app", "Contents", "Resources")
+	if err := os.MkdirAll(res, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	small := filepath.Join(res, "small.icns")
+	big := filepath.Join(res, "AppIcon.icns")
+	if err := os.WriteFile(small, []byte("xx"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(big, []byte("xxxxxxxxxxxx"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := findIconFile(filepath.Join(root, "Test.app"))
+	if err != nil {
+		t.Fatalf("findIconFile: %v", err)
+	}
+	if got != big {
+		t.Errorf("expected largest icns %s, got %s", big, got)
+	}
+
+	// 无 icns 的 app 应返回 nil 而不报错
+	empty := filepath.Join(t.TempDir(), "Empty.app", "Contents", "Resources")
+	if err := os.MkdirAll(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = findIconFile(filepath.Join(t.TempDir(), "Empty.app"))
+	if err != nil {
+		t.Fatalf("findIconFile(empty): %v", err)
+	}
+	if got != "" {
+		t.Errorf("expected empty icon path, got %s", got)
+	}
+}
+
+// TestPNGIntegration 依赖本机 macOS 环境（osascript/sips），
+// 验证 Finder 图标可取到合法 PNG 并落缓存。
+func TestPNGIntegration(t *testing.T) {
+	data, err := PNG("com.apple.finder")
+	if err != nil {
+		t.Fatalf("PNG: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("expected non-empty PNG data")
+	}
+	// PNG 魔数校验
+	if string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("not a PNG file")
+	}
+	// 二次调用应命中缓存
+	data2, err := PNG("com.apple.finder")
+	if err != nil {
+		t.Fatalf("PNG cached: %v", err)
+	}
+	if string(data) != string(data2) {
+		t.Error("cached PNG differs from first result")
+	}
+}

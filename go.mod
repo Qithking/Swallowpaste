@@ -2,7 +2,10 @@ module github.com/thking/swallowpaste
 
 go 1.27.4
 
-require github.com/nsgo-dev/nsgo v0.5.0
+require (
+	github.com/nsgo-dev/nsgo v0.5.0
+	golang.org/x/image v0.48.0
+)
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
@@ -33,7 +36,6 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect

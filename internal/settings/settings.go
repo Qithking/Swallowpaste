@@ -47,7 +47,7 @@ func Default() Settings {
 		SearchMode:      "exact",
 		ShowTitle:       true,
 		ShowFooter:      true,
-		ShowAppIcons:    false,
+		ShowAppIcons:    true,
 		ImageHeight:     40,
 	}
 }
@@ -89,5 +89,3 @@ func Save(s Settings) error {
 func (s Settings) Hotkey() string {
 	return s.HotkeyStr
 }
-
-
