@@ -1,6 +1,7 @@
 // Package appicon resolves macOS application icons (as PNG bytes) by bundle
-// identifier, with an on-disk cache. Resolution order: cache → LaunchServices
-// (osascript "path to application") → largest .icns in Resources → sips → PNG.
+// identifier, with an on-disk cache. Resolution order: cache → local app
+// directory scan → LaunchServices (osascript "path to application") → largest
+// .icns in Resources → sips → PNG.
 package appicon
 
 import (
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -82,14 +84,122 @@ func PNG(bundleID string) ([]byte, error) {
 	return data, nil
 }
 
-// locateApp 通过 osascript（LaunchServices）定位 bundle id 对应的 .app 路径。
+// locateApp 定位 bundle id 对应的 .app 路径。
+// 优先本地扫描应用目录：osascript "path to application" 会向目标应用发送
+// Apple 事件，未授权时返回 -1743 错误（Edge/CatPaw/RDC 等本机实测失败），
+// 本地扫描无此限制；扫描不到再回退 LaunchServices（覆盖自定义安装位置）。
 func locateApp(bundleID string) string {
+	if p := scanLocateApp(bundleID); p != "" {
+		return p
+	}
 	out, err := exec.Command("osascript", "-e",
 		`POSIX path of (path to application id "`+bundleID+`")`).Output()
 	if err != nil {
 		return ""
 	}
 	return parseOSAPath(string(out))
+}
+
+// 应用目录扫描表：首次查询时构建一次，之后查询 O(1)。
+var (
+	scanOnce  sync.Once
+	scanTable map[string]string
+)
+
+// scanLocateApp 在本地应用目录中扫描 bundle id 对应的 .app；找不到返回 ""。
+func scanLocateApp(bundleID string) string {
+	if !bundleIDPattern.MatchString(bundleID) {
+		return ""
+	}
+	scanOnce.Do(buildScanTable)
+	return scanTable[bundleID]
+}
+
+// appDirs 本地应用目录（扫描范围）。
+func appDirs() []string {
+	dirs := []string{"/Applications", "/System/Applications"}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, "Applications"))
+	}
+	return dirs
+}
+
+// listApps 列出目录下的 .app 路径（含一层子目录，如 /Applications/Microsoft/）。
+func listApps(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var apps []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".app") {
+			apps = append(apps, filepath.Join(dir, name))
+			continue
+		}
+		if e.IsDir() {
+			sub, err := os.ReadDir(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			for _, se := range sub {
+				if strings.HasSuffix(se.Name(), ".app") {
+					apps = append(apps, filepath.Join(dir, name, se.Name()))
+				}
+			}
+		}
+	}
+	return apps
+}
+
+// bundleIDOf 读取 .app 的 Info.plist 提取 CFBundleIdentifier（plutil 解析，
+// 兼容 XML/二进制格式）；失败返回 ""。
+func bundleIDOf(appPath string) string {
+	out, err := exec.Command("plutil", "-extract", "CFBundleIdentifier", "raw",
+		filepath.Join(appPath, "Contents", "Info.plist")).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// buildScanTable 并发读取各 .app 的 bundle id 建立映射表。
+// 应用数量数百个，每应用启动一个 plutil 进程，按 CPU 数并发执行。
+func buildScanTable() {
+	var apps []string
+	for _, dir := range appDirs() {
+		apps = append(apps, listApps(dir)...)
+	}
+
+	type result struct{ id, path string }
+	jobs := make(chan string)
+	results := make(chan result, len(apps))
+	var wg sync.WaitGroup
+	for i := 0; i < runtime.NumCPU(); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range jobs {
+				if id := bundleIDOf(p); id != "" {
+					results <- result{id, p}
+				}
+			}
+		}()
+	}
+	for _, p := range apps {
+		jobs <- p
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+
+	table := make(map[string]string, len(apps))
+	for r := range results {
+		if _, exists := table[r.id]; !exists {
+			table[r.id] = r.path
+		}
+	}
+	scanTable = table
 }
 
 // parseOSAPath 清洗 osascript 输出：去空白与结尾斜杠。

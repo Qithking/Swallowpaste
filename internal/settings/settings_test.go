@@ -17,8 +17,8 @@ func TestDefault(t *testing.T) {
 	if s.SearchMode != "exact" {
 		t.Errorf("expected SearchMode=exact, got %q", s.SearchMode)
 	}
-	if !s.ShowTitle {
-		t.Error("expected ShowTitle=true")
+	if s.ShowTitle {
+		t.Error("expected ShowTitle=false (用户要求默认不显示应用名称)")
 	}
 	if !s.ShowFooter {
 		t.Error("expected ShowFooter=true")
@@ -104,5 +104,101 @@ func TestHotkey(t *testing.T) {
 	s := Default()
 	if s.Hotkey() != "shift+cmd+c" {
 		t.Errorf("expected Hotkey()=shift+cmd+c, got %q", s.Hotkey())
+	}
+}
+
+// TestDefaultAdvanced 验证 §13 新增字段的默认值。
+func TestDefaultAdvanced(t *testing.T) {
+	s := Default()
+
+	// §13.1 General
+	if !s.CheckForUpdatesAuto {
+		t.Error("expected CheckForUpdatesAuto=true")
+	}
+	if s.PinHotkey != "alt+p" {
+		t.Errorf("expected PinHotkey=alt+p, got %q", s.PinHotkey)
+	}
+	if s.DeleteHotkey != "alt+backspace" {
+		t.Errorf("expected DeleteHotkey=alt+backspace, got %q", s.DeleteHotkey)
+	}
+	if s.PreviewHotkey != "ctrl+space" {
+		t.Errorf("expected PreviewHotkey=ctrl+space, got %q", s.PreviewHotkey)
+	}
+
+	// §13.2 Appearance
+	if s.PopupPosition != "cursor" {
+		t.Errorf("expected PopupPosition=cursor, got %q", s.PopupPosition)
+	}
+	if s.PinPosition != "top" {
+		t.Errorf("expected PinPosition=top, got %q", s.PinPosition)
+	}
+	if s.HighlightMatches != "bold" {
+		t.Errorf("expected HighlightMatches=bold, got %q", s.HighlightMatches)
+	}
+	if !s.ShowSpecialSymbols {
+		t.Error("expected ShowSpecialSymbols=true")
+	}
+	if !s.ShowMenuIcon {
+		t.Error("expected ShowMenuIcon=true")
+	}
+	if !s.ShowSearchField {
+		t.Error("expected ShowSearchField=true")
+	}
+	if !s.ShowHexColorSwatch {
+		t.Error("expected ShowHexColorSwatch=true")
+	}
+
+	// §13.3 Storage
+	if !s.SaveFiles {
+		t.Error("expected SaveFiles=true")
+	}
+	if !s.SaveImages {
+		t.Error("expected SaveImages=true")
+	}
+	if !s.SaveText {
+		t.Error("expected SaveText=true")
+	}
+	if s.SortBy != "last_copy" {
+		t.Errorf("expected SortBy=last_copy, got %q", s.SortBy)
+	}
+
+	// §13.5 Advanced
+	if s.IgnoreEvents {
+		t.Error("expected IgnoreEvents=false")
+	}
+	if s.ClearHistoryOnQuit {
+		t.Error("expected ClearHistoryOnQuit=false")
+	}
+}
+
+// TestSaveLoadAdvanced 验证 §13 新增字段的持久化。
+func TestSaveLoadAdvanced(t *testing.T) {
+	dir := t.TempDir()
+	oldHome := os.Getenv("HOME")
+	os.Setenv("HOME", dir)
+	defer os.Setenv("HOME", oldHome)
+
+	original := Default()
+	original.IgnoreEvents = true
+	original.SortBy = "copy_count"
+	original.PopupPosition = "screen"
+	original.PinHotkey = "alt+x"
+
+	if err := Save(original); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	loaded := Load()
+	if !loaded.IgnoreEvents {
+		t.Error("expected IgnoreEvents=true after load")
+	}
+	if loaded.SortBy != "copy_count" {
+		t.Errorf("expected SortBy=copy_count, got %q", loaded.SortBy)
+	}
+	if loaded.PopupPosition != "screen" {
+		t.Errorf("expected PopupPosition=screen, got %q", loaded.PopupPosition)
+	}
+	if loaded.PinHotkey != "alt+x" {
+		t.Errorf("expected PinHotkey=alt+x, got %q", loaded.PinHotkey)
 	}
 }

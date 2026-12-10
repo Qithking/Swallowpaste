@@ -1,0 +1,102 @@
+// Package ui 的托盘菜单与暂停状态管理（规范 §3）。
+// 由于 nsgo Tray API 不区分修饰键点击，⌥单击 / ⌥⇧单击语义通过菜单项实现。
+package ui
+
+import (
+	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/thking/swallowpaste/internal/settings"
+)
+
+// Paused 返回是否暂停记录（ignoreEvents）。
+func (p *PopupState) Paused() bool {
+	return p.paused.Get()
+}
+
+// IgnoreNextCopy 返回是否仅忽略下一次复制（ignoreOnlyNextEvent）。
+func (p *PopupState) IgnoreNextCopy() bool {
+	return p.ignoreNext.Get()
+}
+
+// TogglePause 切换暂停记录状态（规范 §3 ⌥单击语义）。
+// 开启时图标呈禁用态，不再记录任何复制内容。
+func (p *PopupState) TogglePause() {
+	p.paused.Set(!p.paused.Get())
+	// 持久化到设置文件
+	s := settings.Load()
+	s.IgnoreEvents = p.paused.Get()
+	_ = settings.Save(s)
+}
+
+// ToggleIgnoreNext 切换「仅忽略下一次复制」（规范 §3 ⌥⇧单击语义）。
+// 开启后复制一条即自动恢复正常记录。
+func (p *PopupState) ToggleIgnoreNext() {
+	p.ignoreNext.Set(!p.ignoreNext.Get())
+	// 持久化到设置文件
+	s := settings.Load()
+	s.IgnoreOnlyNextEvent = p.ignoreNext.Get()
+	_ = settings.Save(s)
+}
+
+// ConsumeIgnoreNext 如果 ignoreNext 为 true，消费它（置 false）并返回 true。
+// 在 clipboard poller 记录新条目前调用：返回 true 时跳过本次记录。
+func (p *PopupState) ConsumeIgnoreNext() bool {
+	if p.ignoreNext.Get() {
+		p.ignoreNext.Set(false)
+		// 持久化
+		s := settings.Load()
+		s.IgnoreOnlyNextEvent = false
+		_ = settings.Save(s)
+		return true
+	}
+	return false
+}
+
+// TrayMenu 返回托盘菜单项（规范 §3 + §9 页脚对应项）。
+// 暂停 / 仅忽略下一次通过菜单项实现（nsgo Tray 不支持修饰键点击区分）。
+func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
+	st := pp.state
+	cx := st.cx
+
+	// 暂停状态决定菜单文案
+	pauseLabel := "暂停记录"
+	if st.paused.Get() {
+		pauseLabel = "恢复记录"
+	}
+	ignoreNextLabel := "仅忽略下一次复制"
+	if st.ignoreNext.Get() {
+		ignoreNextLabel = "✓ 仅忽略下一次复制"
+	}
+
+	return []desktop.MenuItem{
+		{Label: "About Swallowpaste"},
+		{Separator: true},
+		// §3：暂停记录 / 恢复记录（等价 ⌥单击）
+		{Label: pauseLabel, OnSelect: func() {
+			st.TogglePause()
+		}},
+		// §3：仅忽略下一次复制（等价 ⌥⇧单击）
+		{Label: ignoreNextLabel, OnSelect: func() {
+			st.ToggleIgnoreNext()
+		}},
+		{Separator: true},
+		{Label: "Preferences…", Shortcut: "mod+,", OnSelect: func() {
+			st.openPreferences()
+		}},
+		{Separator: true},
+		{Label: "Quit Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
+			desktop.RequestQuit(cx)
+		}},
+	}
+}
+
+// UpdateTrayIcon 根据暂停状态更新托盘图标（规范 §3 禁用态）。
+// 暂停时图标保持不变但 Tooltip 附加「已暂停」。
+func (pp *PopupPanel) UpdateTrayIcon(tray *desktop.Tray, baseTooltip string) {
+	st := pp.state
+	tooltip := baseTooltip
+	if st.paused.Get() {
+		tooltip += "（已暂停）"
+	}
+	tray.SetTooltip(tooltip)
+}

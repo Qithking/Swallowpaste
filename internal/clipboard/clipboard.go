@@ -8,6 +8,7 @@ package clipboard
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,15 @@ import (
 // and comparing the hash to the last recorded one. onRecord is called on the
 // UI goroutine after each new item is stored, so the UI can refresh its list.
 //
+// paused returns true when recording is suspended (§3 ignoreEvents).
+// consumeIgnoreNext returns true once when only the next copy should be
+// skipped (§3 ignoreOnlyNextEvent), then auto-clears.
+//
 // This approach avoids ClipboardChangeCount, which returns -1 when the
 // clipboardItems environment flag is false (the default on some platforms).
 // ReadClipboard works regardless of that flag.
-func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store, onRecord func()) {
+func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
+	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
 	lastHash := ""
 	interval := durationFromMS(s.CheckIntervalMS)
@@ -47,6 +53,14 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store, onRe
 				scheduleNext()
 
 				if err != nil || len(items) == 0 {
+					return
+				}
+				// 暂停记录（§3 ignoreEvents）：跳过本次
+				if paused != nil && paused() {
+					return
+				}
+				// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
+				if consumeIgnoreNext != nil && consumeIgnoreNext() {
 					return
 				}
 				// 提取文本或图片条目（文件 URL 等暂不支持）
@@ -119,21 +133,46 @@ func truncate(s string, maxChars int) string {
 	return string(runes[:maxChars-1]) + "…"
 }
 
-// FilterItems returns items whose preview contains the query (case-insensitive).
-// When mode is "fuzzy", characters of the query must appear in order.
+// FilterItems 按搜索模式过滤条目（规范 §6.3）：
+// exact（默认，不区分大小写子串）/ fuzzy（字符按序出现）/
+// regex（正则匹配）/ mixed（依次尝试 子串 → 正则 → 模糊，任一命中即返回）。
 func FilterItems(items []history.Item, query, mode string) []history.Item {
 	q := strings.ToLower(query)
 	if q == "" {
 		return items
 	}
+	// mixed：任一模式命中即返回，按子串 → 正则 → 模糊顺序尝试
+	if mode == "mixed" {
+		if r := FilterItems(items, query, "exact"); len(r) > 0 {
+			return r
+		}
+		if r := FilterItems(items, query, "regex"); len(r) > 0 {
+			return r
+		}
+		return FilterItems(items, query, "fuzzy")
+	}
+	// regex：无效正则在编译期报错，这里降级为子串匹配
+	var re *regexp.Regexp
+	if mode == "regex" {
+		if compiled, err := regexp.Compile(query); err == nil {
+			re = compiled
+		} else {
+			mode = "exact"
+		}
+	}
 	var result []history.Item
 	for _, it := range items {
 		text := strings.ToLower(it.Preview)
-		if mode == "fuzzy" {
+		switch mode {
+		case "fuzzy":
 			if fuzzyMatch(text, q) {
 				result = append(result, it)
 			}
-		} else {
+		case "regex":
+			if re.MatchString(it.Preview) {
+				result = append(result, it)
+			}
+		default: // exact
 			if strings.Contains(text, q) {
 				result = append(result, it)
 			}

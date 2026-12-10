@@ -34,21 +34,105 @@ type Settings struct {
 	ShowAppIcons bool `yaml:"show_app_icons"`
 	// ImageHeight is the max thumbnail height in points.
 	ImageHeight float64 `yaml:"image_height"`
+	// SuppressClearAlert 抑制清除确认对话框（不再询问）。
+	SuppressClearAlert bool `yaml:"suppress_clear_alert"`
+	// OpenPreviewAutomatically 键盘高亮停留后自动展开预览（§7，默认开）。
+	OpenPreviewAutomatically bool `yaml:"open_preview_automatically"`
+	// PreviewDelayMS 自动展开预览的延迟（毫秒，默认 1500）。
+	PreviewDelayMS int `yaml:"preview_delay_ms"`
+
+	// ─── §13.1 General ───
+	// LaunchAtLogin 登录时自启（默认关）。
+	LaunchAtLogin bool `yaml:"launch_at_login"`
+	// CheckForUpdatesAuto 自动检查更新（默认开）。
+	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
+	// PinHotkey 置顶快捷键（默认 ⌥P）。
+	PinHotkey string `yaml:"pin_hotkey"`
+	// DeleteHotkey 删除快捷键（默认 ⌥⌫）。
+	DeleteHotkey string `yaml:"delete_hotkey"`
+	// PreviewHotkey 预览开关快捷键（默认 ⌃Space）。
+	PreviewHotkey string `yaml:"preview_hotkey"`
+
+	// ─── §13.2 Appearance ───
+	// PopupPosition 弹出位置：cursor / menu / window / screen / last（默认 cursor）。
+	PopupPosition string `yaml:"popup_position"`
+	// PinPosition 置顶区位置：top / bottom（默认 top）。
+	PinPosition string `yaml:"pin_position"`
+	// HighlightMatches 高亮样式：bold / color / italic / underline（默认 bold）。
+	HighlightMatches string `yaml:"highlight_matches"`
+	// ShowSpecialSymbols 显示不可见字符（默认开）。
+	ShowSpecialSymbols bool `yaml:"show_special_symbols"`
+	// ShowMenuIcon 显示菜单栏图标（默认开）。
+	ShowMenuIcon bool `yaml:"show_menu_icon"`
+	// ShowRecentCopy 图标旁显示最近复制（默认关）。
+	ShowRecentCopy bool `yaml:"show_recent_copy"`
+	// ShowSearchField 显示搜索框（默认开）。
+	ShowSearchField bool `yaml:"show_search_field"`
+	// SearchFieldMode 搜索框显示模式：always / during_search（默认 always）。
+	SearchFieldMode string `yaml:"search_field_mode"`
+	// ShowHexColorSwatch 显示 hex 颜色色块（默认开）。
+	ShowHexColorSwatch bool `yaml:"show_hex_color_swatch"`
+
+	// ─── §13.3 Storage ───
+// 	SaveFiles 保存文件条目（默认开）。
+	SaveFiles bool `yaml:"save_files"`
+	// SaveImages 保存图片条目（默认开）。
+	SaveImages bool `yaml:"save_images"`
+	// SaveText 保存文本条目（默认开）。
+	SaveText bool `yaml:"save_text"`
+	// SortBy 排序依据：last_copy / first_copy / copy_count（默认 last_copy）。
+	SortBy string `yaml:"sort_by"`
+
+	// ─── §13.5 Advanced ───
+// 	IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关）。
+	IgnoreEvents bool `yaml:"ignore_events"`
+	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
+	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
+	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
+	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
+	// ClearSystemClipboard 清除历史时同时清空系统剪贴板（默认关）。
+	ClearSystemClipboard bool `yaml:"clear_system_clipboard"`
 }
 
 // Default returns the default settings.
 func Default() Settings {
 	return Settings{
-		HotkeyStr:       "shift+cmd+c",
-		MaxItems:        200,
-		CheckIntervalMS: 500,
-		PopupWidth:      450,
-		PopupHeight:     800,
-		SearchMode:      "exact",
-		ShowTitle:       true,
-		ShowFooter:      true,
-		ShowAppIcons:    true,
-		ImageHeight:     40,
+		HotkeyStr:                "shift+cmd+c",
+		MaxItems:                 200,
+		CheckIntervalMS:          500,
+		PopupWidth:               450,
+		PopupHeight:              800,
+		SearchMode:               "exact",
+		ShowTitle:                false, // 用户要求：默认不显示应用名称标题
+		ShowFooter:               true,
+		ShowAppIcons:             true,
+		ImageHeight:              40,
+		OpenPreviewAutomatically: true,
+		PreviewDelayMS:           1500,
+
+		// §13.1 General 默认值
+		CheckForUpdatesAuto: true,
+		PinHotkey:           "alt+p",
+		DeleteHotkey:        "alt+backspace",
+		PreviewHotkey:       "ctrl+space",
+
+		// §13.2 Appearance 默认值
+		PopupPosition:       "cursor",
+		PinPosition:         "top",
+		HighlightMatches:    "bold",
+		ShowSpecialSymbols:  true,
+		ShowMenuIcon:        true,
+		ShowSearchField:     true,
+		SearchFieldMode:     "always",
+		ShowHexColorSwatch:  true,
+
+		// §13.3 Storage 默认值
+		SaveFiles:  true,
+		SaveImages: true,
+		SaveText:   true,
+		SortBy:     "last_copy",
+
+		// §13.5 Advanced 默认值（IgnoreEvents/IgnoreOnlyNextEvent 默认关）
 	}
 }
 

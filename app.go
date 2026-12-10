@@ -40,7 +40,7 @@ func main() {
 
 		// Start clipboard poller — refresh the popup's item list
 		// whenever a new item is recorded
-		clipboard.StartPoller(cx, s, store, panel.Refresh)
+		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext)
 
 		// Choose tray icon by system appearance
 		icon := trayIconLight
@@ -49,27 +49,27 @@ func main() {
 		}
 
 		// Create tray icon with custom Swallowpaste PNG icon
-		desktop.NewTray(cx, desktop.TrayOptions{
+		tray := desktop.NewTray(cx, desktop.TrayOptions{
 			Icon:     icon,
 			Template: false,
 			Tooltip:  "Swallowpaste — clipboard history",
 			Panel:    panel.Window,
 			Menu: func() []desktop.MenuItem {
-				return []desktop.MenuItem{
-					{Label: "About Swallowpaste"},
-					{Separator: true},
-					{Label: "Preferences…", Shortcut: "mod+,"},
-					{Separator: true},
-					{Label: "Quit Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
-						desktop.RequestQuit(cx)
-					}},
-				}
+				return panel.TrayMenu()
 			},
 		})
 
+		// 面板显示时对齐托盘图标下方（用户要求）
+		panel.SetTray(tray)
+
+		// 暂停状态变化时更新托盘 Tooltip（规范 §3 禁用态）
+		baseTooltip := "Swallowpaste — clipboard history"
+		panel.UpdateTrayIcon(tray, baseTooltip)
+
 		// Register global hotkey (default ⇧⌘C)
+		// 规范 §11：回调驱动 toggle / cycle 状态机
 		desktop.RegisterHotKey(cx, s.Hotkey(), func() {
-			panel.Toggle()
+			panel.OnHotKey()
 		})
 	}, nsgo.HideDock())
 }

@@ -3,6 +3,7 @@ package history
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -33,6 +34,7 @@ type Item struct {
 	Preview    string // display title (truncated text or file name)
 	Hash       string // content hash for dedup
 	Pinned     bool
+	PinKey     string // 置顶条目自定义快捷键字母（A–Z，仅置顶时有效）
 	CopyCount  int
 	SourceApp  string // bundle identifier of source app
 	SourceName string // display name of source app
@@ -79,13 +81,40 @@ func (s *Store) migrate() {
 		preview     TEXT,
 		hash        TEXT UNIQUE,
 		pinned      INTEGER NOT NULL DEFAULT 0,
+		pin_key     TEXT,
 		copy_count  INTEGER NOT NULL DEFAULT 1,
 		source_app  TEXT,
 		source_name TEXT,
 		created_at  INTEGER,
 		updated_at  INTEGER
 	)`)
+	// 迁移：旧库无 pin_key 列时补上
+	if !s.hasColumn("items", "pin_key") {
+		s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`)
+	}
 	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`)
+}
+
+// hasColumn 报告表是否存在指定列（用于旧库迁移）。
+func (s *Store) hasColumn(table, column string) bool {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt any
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return false
+		}
+		if name == column {
+			return true
+		}
+	}
+	return false
 }
 
 // now returns current unix milliseconds.
@@ -132,7 +161,7 @@ func (s *Store) List(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
@@ -143,12 +172,14 @@ func (s *Store) List(limit int) []Item {
 	for rows.Next() {
 		var it Item
 		var pinned int
+		var pinKey sql.NullString
 		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-			&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &it.CopyCount,
+			&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 			&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
 		it.Pinned = pinned != 0
+		it.PinKey = pinKey.String
 		items = append(items, it)
 	}
 	return items
@@ -161,15 +192,17 @@ func (s *Store) Get(id int64) (Item, bool) {
 
 	var it Item
 	var pinned int
-	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at
+	var pinKey sql.NullString
+	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
 		FROM items WHERE id = ?`, id).Scan(
 		&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-		&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &it.CopyCount,
+		&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 		&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt)
 	if err != nil {
 		return Item{}, false
 	}
 	it.Pinned = pinned != 0
+	it.PinKey = pinKey.String
 	return it, true
 }
 
@@ -199,6 +232,22 @@ func (s *Store) TogglePin(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("UPDATE items SET pinned = 1 - pinned WHERE id = ?", id)
+}
+
+// SetPinKey 设置置顶条目的自定义快捷键字母（A–Z，空串清除）。
+func (s *Store) SetPinKey(id int64, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.db.Exec("UPDATE items SET pin_key = ? WHERE id = ?", key, id)
+}
+
+// Update 更新条目的标题（Preview）、文本内容与置顶键（条目编辑器保存，§8）。
+// 仅更新传入的非空字段；pinKey 为空串时清除自定义键。
+func (s *Store) Update(id int64, preview, text, pinKey string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.db.Exec("UPDATE items SET preview = ?, text = ?, pin_key = ? WHERE id = ?",
+		preview, text, pinKey, id)
 }
 
 // Close closes the database.

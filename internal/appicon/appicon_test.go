@@ -78,6 +78,21 @@ func TestFindIconFile(t *testing.T) {
 	}
 }
 
+// TestScanLocateApp 验证（Bug2）：本地应用目录扫描可定位 bundle id。
+// osascript "path to application" 需向目标应用发送 Apple 事件，未授权时
+// 返回 -1743（本机实测 Edge/CatPaw/RDC/微信均失败），故优先本地扫描。
+func TestScanLocateApp(t *testing.T) {
+	if _, err := os.Stat("/Applications/Microsoft Edge.app"); err != nil {
+		t.Skip("本机未安装 Microsoft Edge.app，跳过")
+	}
+	if got := scanLocateApp("com.microsoft.edgemac"); got != "/Applications/Microsoft Edge.app" {
+		t.Fatalf("scanLocateApp(com.microsoft.edgemac) = %q, want /Applications/Microsoft Edge.app", got)
+	}
+	if got := scanLocateApp("bogus.bundle.not.installed"); got != "" {
+		t.Fatalf("未安装的 bundle id 应返回空串：got %q", got)
+	}
+}
+
 // TestPNGIntegration 依赖本机 macOS 环境（osascript/sips），
 // 验证 Finder 图标可取到合法 PNG 并落缓存。
 func TestPNGIntegration(t *testing.T) {

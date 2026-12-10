@@ -214,6 +214,45 @@ func TestTogglePin(t *testing.T) {
 	}
 }
 
+func TestSetPinKey(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
+	s.TogglePin(id)
+
+	// 设置自定义键
+	s.SetPinKey(id, "A")
+	it, _ := s.Get(id)
+	if it.PinKey != "A" {
+		t.Fatalf("expected PinKey A, got %q", it.PinKey)
+	}
+
+	// 清除
+	s.SetPinKey(id, "")
+	it, _ = s.Get(id)
+	if it.PinKey != "" {
+		t.Fatalf("expected empty PinKey, got %q", it.PinKey)
+	}
+}
+
+func TestListPinKey(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
+	s.TogglePin(id)
+	s.SetPinKey(id, "B")
+
+	items := s.List(200)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	if items[0].PinKey != "B" {
+		t.Fatalf("expected PinKey B, got %q", items[0].PinKey)
+	}
+}
+
 func TestListPinnedFirst(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
@@ -331,5 +370,50 @@ func TestTrimKeepsPinned(t *testing.T) {
 	// First should be pinned
 	if !items[0].Pinned {
 		t.Error("expected first item to be pinned")
+	}
+}
+
+// TestUpdate 验证条目编辑器的 Update 方法（§8）：
+// 更新标题、内容与置顶键后，查询结果应反映新值。
+func TestUpdate(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{Kind: KindText, Text: "原始内容", Preview: "原始标题", Hash: "upd-hash"})
+	s.TogglePin(id)
+
+	// 更新标题、内容与置顶键
+	s.Update(id, "编辑后标题", "编辑后内容", "C")
+
+	it, ok := s.Get(id)
+	if !ok {
+		t.Fatal("expected item to exist after update")
+	}
+	if it.Preview != "编辑后标题" {
+		t.Errorf("expected preview '编辑后标题', got %q", it.Preview)
+	}
+	if it.Text != "编辑后内容" {
+		t.Errorf("expected text '编辑后内容', got %q", it.Text)
+	}
+	if it.PinKey != "C" {
+		t.Errorf("expected PinKey 'C', got %q", it.PinKey)
+	}
+}
+
+// TestUpdateClearPinKey 验证 Update 清除置顶键（空串）。
+func TestUpdateClearPinKey(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "clr-hash"})
+	s.TogglePin(id)
+	s.SetPinKey(id, "A")
+
+	// 用空串清除
+	s.Update(id, "新标题", "新内容", "")
+
+	it, _ := s.Get(id)
+	if it.PinKey != "" {
+		t.Fatalf("expected empty PinKey, got %q", it.PinKey)
 	}
 }

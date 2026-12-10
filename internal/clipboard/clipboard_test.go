@@ -121,6 +121,54 @@ func TestFilterItemsFuzzy(t *testing.T) {
 	}
 }
 
+func TestFilterItemsRegex(t *testing.T) {
+	items := []history.Item{
+		{ID: 1, Preview: "hello123", Hash: "h1"},
+		{ID: 2, Preview: "world456", Hash: "h2"},
+		{ID: 3, Preview: "hello world", Hash: "h3"},
+	}
+	// 匹配以 hello 开头且后跟数字
+	result := FilterItems(items, `^hello\d+`, "regex")
+	if len(result) != 1 || result[0].ID != 1 {
+		t.Fatalf("regex ^hello\\d+ 应命中 1 条, got %d", len(result))
+	}
+}
+
+func TestFilterItemsRegexInvalid(t *testing.T) {
+	items := []history.Item{
+		{ID: 1, Preview: "abc", Hash: "h1"},
+		{ID: 2, Preview: "def", Hash: "h2"},
+	}
+	// 无效正则降级为子串匹配：查询串本身作为子串
+	result := FilterItems(items, "[", "regex")
+	if len(result) != 0 {
+		t.Fatalf("无效正则应降级 exact, 命中 0 条, got %d", len(result))
+	}
+}
+
+func TestFilterItemsMixed(t *testing.T) {
+	items := []history.Item{
+		{ID: 1, Preview: "hello world", Hash: "h1"},
+		{ID: 2, Preview: "hierarchical worm", Hash: "h2"},
+		{ID: 3, Preview: "goodbye", Hash: "h3"},
+	}
+	// mixed：子串命中优先
+	r1 := FilterItems(items, "hello", "mixed")
+	if len(r1) != 1 || r1[0].ID != 1 {
+		t.Fatalf("mixed hello 应子串命中 1 条, got %d", len(r1))
+	}
+	// mixed：子串不命中，正则命中
+	r2 := FilterItems(items, `^h\w+`, "mixed")
+	if len(r2) == 0 {
+		t.Fatal("mixed ^h\\w+ 应正则命中")
+	}
+	// mixed：子串/正则都不命中，模糊命中
+	r3 := FilterItems(items, "hw", "mixed")
+	if len(r3) == 0 {
+		t.Fatal("mixed hw 应模糊命中")
+	}
+}
+
 func TestFuzzyMatch(t *testing.T) {
 	tests := []struct {
 		text   string
