@@ -417,3 +417,55 @@ func TestUpdateClearPinKey(t *testing.T) {
 		t.Fatalf("expected empty PinKey, got %q", it.PinKey)
 	}
 }
+
+// TestRecordMultiFiles 验证（第十轮问题2）：多文件条目 Files 全集入库，
+// 回读时 Files 与 FilePath（首路径）一致；单文件条目回退 [FilePath]。
+func TestRecordMultiFiles(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	paths := []string{"/tmp/a.svg", "/tmp/b.png", "/tmp/c.txt"}
+	id, err := s.Record(&Item{
+		Kind:     KindFile,
+		FilePath: paths[0],
+		Files:    paths,
+		Preview:  "3 个文件",
+		Hash:     "multi-hash",
+	})
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	it, ok := s.Get(id)
+	if !ok {
+		t.Fatal("expected item to exist")
+	}
+	if it.FilePath != paths[0] {
+		t.Errorf("FilePath = %q, want %q", it.FilePath, paths[0])
+	}
+	if len(it.Files) != 3 {
+		t.Fatalf("len(Files) = %d, want 3", len(it.Files))
+	}
+	for i, p := range paths {
+		if it.Files[i] != p {
+			t.Errorf("Files[%d] = %q, want %q", i, it.Files[i], p)
+		}
+	}
+
+	// List 同样回读多文件
+	items := s.List(200)
+	if len(items) != 1 || len(items[0].Files) != 3 {
+		t.Errorf("List should return the multi-file item, got %+v", items)
+	}
+
+	// Paths() 统一取全部路径：多文件取 Files
+	if got := it.Paths(); len(got) != 3 || got[0] != paths[0] {
+		t.Errorf("Paths() = %v, want %v", got, paths)
+	}
+
+	// 单文件旧数据（仅 FilePath，无 Files）回退 [FilePath]
+	sid, _ := s.Record(&Item{Kind: KindFile, FilePath: "/tmp/only.txt", Preview: "only.txt", Hash: "single-hash"})
+	single, _ := s.Get(sid)
+	if got := single.Paths(); len(got) != 1 || got[0] != "/tmp/only.txt" {
+		t.Errorf("single Paths() = %v, want [/tmp/only.txt]", got)
+	}
+}

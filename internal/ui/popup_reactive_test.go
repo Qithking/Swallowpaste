@@ -28,16 +28,21 @@ import (
 
 // newTestPopupState 构造仅含列表渲染所需字段的最小 PopupState。
 func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
+	// settingsSig 与 s 保持一致：buildContent 跟踪读取该信号（第九轮：
+	// 设置保存后整体重建），测试环境无 reloadSettings 写入路径
+	s := settings.Settings{ShowAppIcons: false, PopupWidth: 350}
 	return &PopupState{
-		cx:        cx,
-		selector:  base.NewSelection(cx, false),
-		s:         settings.Settings{ShowAppIcons: false},
-		dark:      cx.Dark(),
-		items:     core.NewSignalFunc(cx, items, nil),
-		search:    core.NewSignal(cx, ""),
-		preview:   core.NewSignal(cx, false),
-		iconReady: core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump: core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		cx:          cx,
+		selector:    base.NewSelection(cx, false),
+		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
+		s:           s,
+		settingsSig: core.NewSignal(cx, s),
+		dark:        cx.Dark(),
+		items:       core.NewSignalFunc(cx, items, nil),
+		search:      core.NewSignal(cx, ""),
+		preview:     core.NewSignal(cx, false),
+		iconReady:   core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump:   core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
 	}
 }
 
@@ -112,6 +117,7 @@ func TestPreviewFollowsHover(t *testing.T) {
 		st.selector.SetCursor(st.firstItemID())
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600) // 预览开总宽 650，需足够视口（真实面板经 FitContent 恒为 650）
 
 	// 初始：光标在第一条，预览正文为第一条全文
 	if !app.Exists("text:全文内容甲甲甲") {
@@ -252,5 +258,217 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 func TestPreviewColumnWidth(t *testing.T) {
 	if previewWidthPt != 300 {
 		t.Fatalf("预览面板宽度应为 300，got %v", previewWidthPt)
+	}
+}
+
+// ─── 第九轮回归测试 ───
+
+// TestHoverAcrossRowsKeepsRowNodes 验证（第九轮问题1）：鼠标跨行移动时，
+// 未选中行的文字节点不得重建（NodeID 保持不变）。根因：行内容 Dynamic
+// 反应式读取 selector.Cursor()，光标一动全列表行内容重建（肉眼闪动）。
+// 修复后文字颜色由 base.List 原生 Selected 子样式提供（样式切换不重建节点）。
+func TestHoverAcrossRowsKeepsRowNodes(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲"),
+			testItem(2, "第二条乙"),
+		})
+		st.s.ShowFooter = false
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 悬停第二行前，记录第一行文字节点 ID
+	before := app.Find("text:第一条甲")
+	if before == nil {
+		t.Fatal("初始应渲染第一行文字")
+	}
+
+	app.Hover("id:row-1")
+	app.Settle()
+
+	after := app.Find("text:第一条甲")
+	if after == nil {
+		t.Fatal("悬停第二行后第一行文字应仍存在")
+	}
+	if before.ID != after.ID {
+		t.Fatal("跨行悬停后未选中行的文字节点被重建（问题1：行内容 Dynamic 读取光标导致全列表重建闪动）")
+	}
+}
+
+// TestMainColumnFixedWidth 验证（第九轮问题2+3）：主列宽度任何时候不变。
+// 预览关：主列恒 350；预览开：预览列 300 在左、主列仍 350（向左扩展，
+// 不改变主列宽度）。
+func TestMainColumnFixedWidth(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲"),
+			testItem(2, "第二条乙"),
+		})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600) // 保证 650 宽布局放得下
+
+	main := app.Find("id:mainColumn")
+	if main == nil {
+		t.Fatal("应存在主列容器（id:mainColumn）")
+	}
+	if main.Frame.Size.Width != 350 {
+		t.Fatalf("预览关闭时主列宽度应恒为 350，got %v", main.Frame.Size.Width)
+	}
+
+	// 预览展开：主列宽度不得变化，预览列固定 300 在主列左侧
+	app.Press("id:previewToggle")
+	app.Settle()
+
+	main = app.Find("id:mainColumn")
+	if main == nil {
+		t.Fatal("预览展开后主列容器应仍存在")
+	}
+	if main.Frame.Size.Width != 350 {
+		t.Fatalf("预览展开后主列宽度应仍为 350（不改变主列宽度），got %v", main.Frame.Size.Width)
+	}
+	prev := app.Find("id:previewPanel")
+	if prev == nil {
+		t.Fatal("预览展开后应有预览列")
+	}
+	if prev.Frame.Size.Width != 300 {
+		t.Fatalf("预览列宽度应恒为 300，got %v", prev.Frame.Size.Width)
+	}
+}
+
+// TestPreviewPanelStructure 验证（第九轮问题4）：预览面板不显示标题、
+// 直接显示内容；无编辑按钮；放复制按钮和删除按钮。
+// 标题与列表行同文本，用节点计数区分：修复前标题+列表行=2，修复后仅列表行=1。
+func TestPreviewPanelStructure(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindText, Preview: "列表摘要甲", Text: "全文正文甲甲甲甲"},
+		})
+		st.s.ShowFooter = false
+		st.preview.Set(true)
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600) // 预览开总宽 650，需足够视口（真实面板经 FitContent 恒为 650）
+
+	if !app.Exists("text:全文正文甲甲甲甲") {
+		t.Fatal("预览面板应直接显示条目全文内容")
+	}
+	if n := len(app.Query("text:列表摘要甲")); n != 1 {
+		t.Fatalf("预览面板不应显示标题（仅列表行一处摘要文本），got %d 处", n)
+	}
+	if app.Find("id:previewCopy") == nil {
+		t.Fatal("预览面板应有复制按钮（id:previewCopy）")
+	}
+	if app.Find("id:previewDelete") == nil {
+		t.Fatal("预览面板应有删除按钮（id:previewDelete）")
+	}
+}
+
+// ─── 第十轮回归测试 ───
+
+// TestResetForShow 验证（第十轮问题1）：面板每次显示时展开状态重置为初始
+// 状态——搜索词清空、预览收起、编辑器关闭。
+func TestResetForShow(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+
+	// 用户展开预览并输入搜索词（面板打开期间的状态）
+	app.Post(func() {
+		st.preview.Set(true)
+		st.search.Set("甲")
+	})
+	app.Settle()
+	if !st.preview.Get() || st.search.Get() != "甲" {
+		t.Fatal("前置：预览应展开、搜索词应为甲")
+	}
+
+	// 面板关闭再打开：onPanelShown 统一钩子重置状态
+	app.Post(func() { st.resetForShow() })
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("重开后预览应收起（问题1：展开状态未重置）")
+	}
+	if st.search.Get() != "" {
+		t.Fatalf("重开后搜索词应清空，got %q", st.search.Get())
+	}
+}
+
+// TestMultiFileRowShowsAllPaths 验证（第十轮问题2）：多文件条目在列表行
+// 显示每个文件的完整 file:/// 全路径（每行一条，不省略）。
+func TestMultiFileRowShowsAllPaths(t *testing.T) {
+	item := history.Item{
+		ID:   1,
+		Kind: history.KindFile,
+		FilePath: "/Users/thking/assets/clipboard-swallow-icon.svg",
+		Files: []string{
+			"/Users/thking/assets/clipboard-swallow-icon.svg",
+			"/Users/thking/assets/tray-icon-dark.png",
+			"/Users/thking/assets/tray-icon-light.png",
+		},
+		Preview: "3 个文件",
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{item})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	for _, p := range item.Files {
+		if !app.Exists("text:file://" + p) {
+			t.Fatalf("列表行应显示文件全路径 file://%s（问题2：多文件路径未逐行显示）", p)
+		}
+	}
+}
+
+// TestClickFileItemCopiesFiles 验证（第十轮问题3 + 第十一轮幂等确认）：点击
+// 文件条目复制全部文件本身（含 3 个文件时复制这 3 个），点击文本条目复制
+// 文本。内部标识：history.Item.Kind（非内容猜测）。
+func TestClickFileItemCopiesFiles(t *testing.T) {
+	var st *PopupState
+	var cx *core.Scope
+	fileItem := history.Item{
+		ID:       1,
+		Kind:     history.KindFile,
+		FilePath: "/tmp/swallow-a.svg",
+		Files:    []string{"/tmp/swallow-a.svg", "/tmp/swallow-b.png", "/tmp/swallow-c.txt"},
+		Preview:  "3 个文件",
+	}
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		cx = c
+		st = newTestPopupState(c, []history.Item{fileItem, testItem(2, "文本条目乙")})
+		st.s.ShowFooter = false
+		return st.buildContent(c)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 点击文件条目（选中后执行复制动作）
+	app.Post(func() {
+		st.selector.SetCursor(fileItem.ID)
+		st.performAction(cx, &fileItem, actionCopy)
+	})
+	app.Settle()
+
+	if len(app.ClipboardFiles) != 3 {
+		t.Fatalf("点击文件条目应复制全部 3 个文件，got %v（问题3：文件条目点击无动作）", app.ClipboardFiles)
+	}
+
+	// 点击文本条目：复制文本内容
+	textItem := testItem(2, "文本条目乙")
+	app.Post(func() {
+		st.selector.SetCursor(textItem.ID)
+		st.performAction(cx, &textItem, actionCopy)
+	})
+	app.Settle()
+
+	if app.Clipboard != "文本条目乙" {
+		t.Fatalf("点击文本条目应复制其文本内容，got %q", app.Clipboard)
 	}
 }

@@ -63,26 +63,34 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 				if consumeIgnoreNext != nil && consumeIgnoreNext() {
 					return
 				}
-				// 提取文本或图片条目（文件 URL 等暂不支持）
-				item, ok := extractItem(items[0].Representations)
-				if !ok {
+				// 提取条目（可多条）：遍历全部剪贴板 item（第十轮问题2：多
+				// 文件复制时每个文件是一个 item；第十一轮：混合文本+文件各记一条）
+				got := extractItems(items)
+				if len(got) == 0 {
 					return
 				}
-				// 记录复制时的前端应用（bundle id + 名称），用于来源图标
-				if app := cx.FrontmostApp(); app.ID != "" {
-					item.SourceApp = app.ID
-					item.SourceName = app.Name
+				// 记录复制时的前端应用（bundle id + 名称），用于来源图标；
+				// 多条目 hash 串用于剪贴板内容未变时整体跳过
+				hash := ""
+				for i := range got {
+					if app := cx.FrontmostApp(); app.ID != "" {
+						got[i].SourceApp = app.ID
+						got[i].SourceName = app.Name
+					}
+					hash += got[i].Hash
 				}
 				mu.Lock()
-				if item.Hash == lastHash {
+				if hash == lastHash {
 					mu.Unlock()
 					return
 				}
-				lastHash = item.Hash
+				lastHash = hash
 				mu.Unlock()
 
-				// Record the new item
-				store.Record(&item)
+				// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
+				for i := range got {
+					store.Record(&got[i])
+				}
 				if onRecord != nil {
 					onRecord()
 				}

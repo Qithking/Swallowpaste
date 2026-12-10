@@ -291,18 +291,28 @@ func (ps *prefsState) saveButton(p *PopupState) core.Node {
 	}
 }
 
-// statusBar 构建状态提示文本。
+// statusBar 构建状态提示文本（ContentFunc 响应 status signal 变化）。
 func (ps *prefsState) statusBar(p *PopupState) core.Node {
 	return core.Text{
-		Content: ps.status.Get(),
-		Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+		ContentFunc: ps.status.Get,
+		Style:       core.Style{FontSize: 12, Color: p.textSecondary()},
 	}
 }
 
 // ─── 标签页内容构建 ───
 
 // content 构建偏好设置主窗口：标签栏 + 内容区 + 保存按钮。
+// 用 core.Dynamic 包装使 activeTab 等 signal 变化时内容区响应式重建
+// （否则 Func.Render 不创建 computation，signal 读取不被跟踪，
+// 点击标签页后内容区不切换——与 buildContent 的 Bug4 修复相同）。
 func (ps *prefsState) content(p *PopupState) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		return ps.contentInner(p)
+	})
+}
+
+// contentInner 是 content 的实际构建逻辑，由 core.Dynamic 驱动。
+func (ps *prefsState) contentInner(p *PopupState) core.Node {
 	tabIdx := ps.activeTab.Get()
 	tabNames := []string{"通用", "外观", "存储", "忽略", "高级"}
 

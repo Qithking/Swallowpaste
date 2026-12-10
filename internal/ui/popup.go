@@ -184,13 +184,25 @@ func (p *PopupState) watchShown() core.Node {
 	})
 }
 
-// onPanelShown 面板每次显示时：刷新数据、光标置顶（首次打开显示最近一次
-// 复制的数据）、左对齐重摆（覆盖平台默认的沿图标居中）。
+// onPanelShown 面板每次显示时：重置展开状态（第十轮问题1：搜索词清空、
+// 预览收起、编辑器关闭——回到初始状态）、刷新数据、光标置顶（首次打开
+// 显示最近一次复制的数据）、左对齐重摆（覆盖平台默认的沿图标居中）。
+// watchShown 是托盘直显 / Toggle / 快捷键三条打开路径的统一钩子。
 // Toggle/OnHotKey 路径已有同样逻辑，此处幂等重复执行无害。
 func (p *PopupState) onPanelShown() {
+	p.resetForShow()
 	p.refresh()
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
+}
+
+// resetForShow 面板每次显示时把展开状态重置为初始状态（第十轮问题1）：
+// 搜索词清空、预览收起、编辑器关闭。先于 showAligned 执行（预览收起后
+// panelMetrics 按主列宽重摆锚点）。
+func (p *PopupState) resetForShow() {
+	p.search.Set("")
+	p.preview.Set(false)
+	p.closeEditor()
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形。
@@ -654,6 +666,9 @@ func (p *PopupState) panelTint() core.Color {
 // 若混入外层跟踪会导致搜索输入/复制时整体重建（搜索框失焦）。
 func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
+		// 读取 settingsSig 使设置变化（reloadSettings）时整体重建，
+		// 让 p.s 的新值（ShowTitle/PopupWidth/ImageHeight 等）生效。
+		p.settingsSig.Get()
 		filtered := core.NewMemoFunc(cx, func() []history.Item {
 			q := p.search.Get()
 			all := p.items.Get()
@@ -673,21 +688,27 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			p.watchShown(),
 		}
 
-		// 预览面板（用户要求，参考图2）：点击展开按钮在主界面左侧展开，
-		// 整体宽度 = 列表列宽 + 预览列宽
-		// 主界面宽 350（用户要求）；预览开时整体 = 主列 + 预览列
-		maxWidth := 350.0
+		// 主列容器固定宽（第九轮问题2+3）：主界面宽度任何时候不变——
+		// 预览关时面板=主列宽；预览开时预览列（300）在主列左侧向左扩展，
+		// 主列宽不受预览开关影响（FitContent 按固定宽取面板宽）
+		mainColumn := core.View{
+			TestID: "mainColumn",
+			Style: core.Style{
+				Direction: core.Column,
+				Width:     core.Pt(core.Points(float64(p.s.PopupWidth))),
+			},
+			Children: mainChildren,
+		}
+		// 预览开关决定根容器方向与总宽：预览开 = 主列 + 预览列（向左扩展）
 		direction := core.Column
-		rootChildren := mainChildren
+		maxWidth := float64(p.s.PopupWidth)
+		rootChildren := []core.Node{mainColumn}
 		if p.preview.Get() {
-			maxWidth += previewWidthPt
 			direction = core.Row
+			maxWidth += previewWidthPt
 			rootChildren = []core.Node{
-				p.buildPreviewCol(cx, filtered), // 左：预览列（内层 Dynamic）
-				core.View{ // 右：主列
-					Style:    core.Style{Direction: core.Column, FlexGrow: 1},
-					Children: mainChildren,
-				},
+				p.buildPreviewCol(cx, filtered), // 左：预览列（内层 Dynamic，固定 300）
+				mainColumn,                      // 右：主列（固定宽，恒不动）
 			}
 		}
 
@@ -838,13 +859,16 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 		Selection:     p.selector,
 		OnActivate:    func(i int) { p.activateSelected(cx) },
 		EstimatedSize: 26,
-		// 每行基础样式：高 26pt；选中行用 Selected 子样式着色
-		// （Selected 是 nsgo 的行选中机制，只作用于选中的那一行）
+		// 每行基础样式：高 26pt；文字颜色由原生选中机制驱动（第九轮问题1）：
+		// Color 会被未显式设色的后代文字继承（core/style.go），Selected 子样式
+		// 在行选中时由 List 原生切换（bindBool + renderEffect，仅重设样式不
+		// 重建行内容）——行内容因此不再读取光标，跨行悬停不重建不闪动
 		ItemStyleFunc: func() core.Style {
 			return core.Style{
 				CornerRadius: accentRadius,
 				Padding:      core.Symmetric(0, 5),
-				Selected:     &core.Style{Background: accentBg},
+				Color:        p.textPrimary(),
+				Selected:     &core.Style{Background: accentBg, Color: accentText},
 			}
 		},
 		ListStyle: core.Style{
@@ -879,10 +903,9 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 		title = fmt.Sprintf("Image %dx%d", it.ImageW, it.ImageH)
 	}
 
-	// 判断当前行是否被选中（决定文字颜色）
-	isSelected := p.selector.Cursor() == it.ID
-	textColor, badgeColor := p.rowColors(isSelected)
-
+	// 文字颜色不再按选中态计算（第九轮问题1）：行内容禁止读取光标——
+	// 颜色由 ItemStyleFunc 的 Color/Selected 子样式经继承原生切换，
+	// 避免跨行悬停时全列表行内容重建（闪动）
 	children := []core.Node{
 		core.Text{
 			Content:  title,
@@ -890,7 +913,6 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 			Style: core.Style{
 				FontSize: 13,
 				FlexGrow: 1,
-				Color:    textColor,
 			},
 		},
 	}
@@ -900,7 +922,7 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 		children = append([]core.Node{*icon}, children...)
 	}
 
-	if badge, ok := p.rowBadge(it, index, badgeColor, p.heldModifiers()); ok {
+	if badge, ok := p.rowBadge(it, index, p.textBadge(), p.heldModifiers()); ok {
 		children = append(children, *badge)
 	}
 
@@ -910,43 +932,36 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 }
 
 // buildFileRow 创建文件条目行：
-// [来源图标] [Quick Look 缩略图或类型图标] 文件名 ⌥N
+// [来源图标] [Quick Look 缩略图或类型图标] file:/// 全路径（每文件一行） ⌥N
+// 第十轮问题2：显示全部文件的完整 file:/// 全路径（每行一条，不省略），
+// 行高随内容自适应。
 func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
-	isSelected := p.selector.Cursor() == it.ID
-	textColor, badgeColor := p.rowColors(isSelected)
-
-	// 显示省略式完整路径（用户要求）：如 file:///Users/t.../swallowpaste.app
-	title := fileURLPreview(it.FilePath)
+	title := fileRowLines(it.Paths())
 
 	children := []core.Node{}
 	if icon := p.sourceIcon(it); icon != nil {
 		children = append(children, *icon)
 	}
-	children = append(children, p.filePreviewNode(it, isSelected), core.Text{
-		Content:  title,
-		MaxLines: 1,
+	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
+	children = append(children, p.filePreviewNode(it), core.Text{
+		Content: title,
 		Style: core.Style{
 			FontSize: 13,
 			FlexGrow: 1,
-			Color:    textColor,
 		},
 	})
-	if badge, ok := p.rowBadge(it, index, badgeColor, p.heldModifiers()); ok {
+	if badge, ok := p.rowBadge(it, index, p.textBadge(), p.heldModifiers()); ok {
 		children = append(children, *badge)
 	}
 
-	row := p.rowView(children, p.hoverFollow(it))
+	// 行高自适应（h=0）：全路径可能折行/多文件多行
+	row := p.rowViewH(children, p.hoverFollow(it), 0)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
 	return row
 }
 
-// rowColors 返回行的文字与徽章颜色：选中时白色文字、半透明白徽章。
-func (p *PopupState) rowColors(selected bool) (text, badge core.Color) {
-	if selected {
-		return accentText, core.RGBA(0xffffff, 0.7)
-	}
-	return p.textPrimary(), p.textBadge()
-}
+// rowColors 已移除（第九轮问题1）：行文字颜色改由 ItemStyleFunc 的
+// Color/Selected 子样式经继承原生切换，行内容不再按选中态计算颜色。
 
 // rowBadge 返回快捷键徽章节点（§10 说明 / §6.2）：
 // 置顶条目有自定义键时显示 ⌘X（X 为 PinKey）；否则显示序号 ⌘n / ⌥n / ⌥⇧n。
@@ -985,16 +1000,25 @@ func (p *PopupState) rowBadge(it history.Item, index int, color core.Color, m mo
 // rowView 标准行容器：高 26pt、水平排列、内边距 8 与间距 6。
 // onEnter 行悬停回调（可为 nil）：预览跟随悬停行。
 func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent)) core.View {
+	return p.rowViewH(children, onEnter, 26)
+}
+
+// rowViewH 行容器变体：h>0 固定行高；h<=0 行高随内容自适应（多文件全路径
+// 多行显示，第十轮问题2）。
+func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent), h float64) core.View {
+	st := core.Style{
+		Direction:  core.Row,
+		AlignItems: core.AlignCenter,
+		Padding:    core.Symmetric(0, 8),
+		Gap:        6,
+	}
+	if h > 0 {
+		st.Height = core.Pt(core.Points(h))
+	}
 	return core.View{
 		OnMouseEnter: onEnter,
-		Style: core.Style{
-			Direction:  core.Row,
-			AlignItems: core.AlignCenter,
-			Padding:    core.Symmetric(0, 8),
-			Height:     core.Pt(26),
-			Gap:        6,
-		},
-		Children: children,
+		Style:        st,
+		Children:     children,
 	}
 }
 
@@ -1027,7 +1051,8 @@ func (p *PopupState) requestThumb(path string) {
 
 // filePreviewNode 返回文件条目的行首预览节点：缓存命中显示 Quick Look
 // 缩略图；未命中后台生成，先回退到按扩展名选择的 lucide 类型图标占位。
-func (p *PopupState) filePreviewNode(it history.Item, selected bool) core.Node {
+// 图标恒用辅助色（第九轮问题1：不按选中态取色，避免行内读取光标）。
+func (p *PopupState) filePreviewNode(it history.Item) core.Node {
 	p.thumbBump.Get() // 跟踪：缩略图就绪时触发本行重渲染补画
 	if data := filepreview.ThumbCached(it.FilePath); len(data) > 0 {
 		return core.Image{
@@ -1047,9 +1072,6 @@ func (p *PopupState) filePreviewNode(it history.Item, selected bool) core.Node {
 		isDir = fi.IsDir()
 	}
 	color := p.textSecondary()
-	if selected {
-		color = accentText
-	}
 	return core.Icon{
 		SVG:   fileIcon(it.FilePath, isDir),
 		Label: "文件",
@@ -1096,7 +1118,8 @@ func (p *PopupState) sourceIcon(it history.Item) *core.Image {
 // buildImageRow 创建图片条目行（参考截图）：
 // 行内缩略图（横图约两行高，Contain 适配，竖图自然更窄），行尾快捷键徽章。
 func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
-	_, badgeColor := p.rowColors(p.selector.Cursor() == it.ID)
+	// 徽章恒用辅助色（第九轮问题1：行内容不读取光标，颜色原生切换）
+	badgeColor := p.textBadge()
 
 	// 显式计算宽高：nsgo 的 Image 未声明尺寸时为 0x0，仅设单边不渲染
 	dw, dh := imageDisplaySize(it.ImageW, it.ImageH, p.s.ImageHeight, imageMaxWidthPt)
@@ -1142,26 +1165,14 @@ func imageDisplaySize(w, h int, maxH, maxW float64) (float64, float64) {
 	return float64(w) * scale, float64(h) * scale
 }
 
-// 文件条目 URL 显示的中段省略参数：整串超过上限时，
-// 头部保留到用户目录前缀，尾部保留文件名（参考 Maccy 图）。
-const (
-	fileURLMaxRunes = 48
-	fileURLHead     = 22
-	fileURLTail     = 20
-)
-
-// fileURLPreview 返回文件条目的显示文本：file:// 全路径，
-// 过长时头尾保留、中段以 ... 省略，如 file:///Users/thking/c.../swallowpaste.app。
-func fileURLPreview(path string) string {
-	if path == "" {
-		return ""
+// fileRowLines 返回文件条目行的显示文本（第十轮问题2）：每个文件一条
+// 完整 file:/// 全路径，多文件换行分隔（不省略）。
+func fileRowLines(paths []string) string {
+	lines := make([]string, len(paths))
+	for i, p := range paths {
+		lines[i] = "file://" + p
 	}
-	full := "file://" + path
-	runes := []rune(full)
-	if len(runes) <= fileURLMaxRunes {
-		return full
-	}
-	return string(runes[:fileURLHead]) + "..." + string(runes[len(runes)-fileURLTail:])
+	return strings.Join(lines, "\n")
 }
 
 // ─── 预览面板（用户要求，参考图2）───
@@ -1195,15 +1206,8 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 		return core.View{Style: core.Style{Width: core.Pt(previewWidthPt)}}
 	}
 
-	// 摘要与列表行一致：文件用省略式 URL，图片用尺寸，文本用预览文本
-	title := it.Preview
-	switch {
-	case it.Kind == history.KindFile:
-		title = fileURLPreview(it.FilePath)
-	case it.Kind == history.KindImage:
-		title = fmt.Sprintf("图片 %dx%d", it.ImageW, it.ImageH)
-	}
-
+	// 预览面板结构（第九轮问题4）：不显示标题，内容直接显示；
+	// 顶部为操作工具栏：复制 + 删除（替代原标题 + 编辑按钮行）
 	return core.View{
 		TestID: "previewPanel",
 		Style: core.Style{
@@ -1213,38 +1217,46 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 			Gap:       8,
 		},
 		Children: []core.Node{
-			// 上：摘要 + 工具栏（固定）
+			// 上：操作工具栏（固定，右对齐）
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+				Style: core.Style{
+					Direction:  core.Row,
+					AlignItems: core.AlignCenter,
+					Gap:        4,
+				},
 				Children: []core.Node{
-					core.Text{
-						Content:  title,
-						MaxLines: 1,
-						Style: core.Style{
-							FontSize:   13,
-							FontWeight: core.FontWeightSemibold,
-							Color:      p.textPrimary(),
-							FlexGrow:   1,
-						},
-					},
-					// 编辑按钮（规范 §7.2 工具栏 pencil.and.list.clipboard）
+					core.View{Style: core.Style{FlexGrow: 1}}, // 左撑开：按钮靠右
+					// 复制按钮：复制条目全文并关闭面板（与选中确认动作一致）
 					base.Button{
-						Label: "编辑",
+						TestID: "previewCopy",
 						OnPress: func(core.PressEvent) {
-							p.openEditor(it)
+							p.performAction(cx, it, actionCopy)
+							p.search.Set("")
+							if p.panel != nil {
+								p.panel.Hide()
+							}
 						},
-						Style: core.Style{
-							FontSize: 12, Color: p.textSecondary(),
-						},
+						Style: core.Style{FontSize: 12, Color: p.textSecondary()},
 						Children: []core.Node{core.Icon{
-							SVG:   lucide.Pencil(),
-							Label: "编辑",
+							SVG:   lucide.Copy(),
+							Label: "复制",
+							Style: core.Style{FontSize: 14, Color: p.textSecondary()},
+						}},
+					},
+					// 删除按钮：删除当前预览条目（预览跟随光标，语义同 ⌥⌫）
+					base.Button{
+						TestID:  "previewDelete",
+						OnPress: func(core.PressEvent) { p.deleteSelected() },
+						Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+						Children: []core.Node{core.Icon{
+							SVG:   lucide.Trash(),
+							Label: "删除",
 							Style: core.Style{FontSize: 14, Color: p.textSecondary()},
 						}},
 					},
 				},
 			},
-			// 中：内容主体（自适应滚动）
+			// 中：内容主体（自适应滚动），无标题直接显示
 			p.previewBody(it),
 			// 下：元数据（固定）
 			p.previewMeta(it),
@@ -1268,20 +1280,25 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 		}
 	case it.Kind == history.KindFile:
 		p.thumbBump.Get() // 跟踪：缩略图就绪触发预览重渲染补画
+		paths := it.Paths()
+		if len(paths) == 0 {
+			paths = []string{it.FilePath}
+		}
 		children := []core.Node{}
-		// Quick Look 缩略图按原始尺寸展示（qlmanage 生成 64px 缓存）；
+		// Quick Look 缩略图按原始尺寸展示（qlmanage 生成 64px 缓存，取首个文件）；
 		// 未命中时后台生成，先只显示路径
-		if data := filepreview.ThumbCached(it.FilePath); len(data) > 0 {
+		if data := filepreview.ThumbCached(paths[0]); len(data) > 0 {
 			children = append(children, core.Image{
 				Source:     core.ImageSource{Data: data},
 				ResizeMode: core.Contain,
 				Style:      core.Style{Width: core.Pt(64), Height: core.Pt(64)},
 			})
 		} else {
-			p.requestThumb(it.FilePath)
+			p.requestThumb(paths[0])
 		}
+		// 全部文件的完整 file:/// 全路径（每行一条，第十轮问题2）
 		children = append(children, core.Text{
-			Content: "file://" + it.FilePath,
+			Content: fileRowLines(paths),
 			Style:   core.Style{FontSize: 12, Color: p.textPrimary()},
 		})
 		content = core.View{
@@ -1578,7 +1595,22 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 }
 
 // performAction 执行具体动作：复制 / 粘贴 / 无格式粘贴。
+// 内部标识按条目 Kind 分派（第十轮问题3）：文件条目写剪贴板为文件
+// （file:// URL，nsgo WriteClipboardFiles），粘贴到 Finder 即复制文件本身；
+// 文本条目写剪贴板为文本。
 func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act action) {
+	if target.Kind == history.KindFile {
+		paths := target.Paths()
+		if len(paths) == 0 {
+			return
+		}
+		cx.WriteClipboardFiles(paths)
+		if act == actionPaste || act == actionPasteWithoutFormatting {
+			_ = paste.Paste()
+		}
+		return
+	}
+
 	if target.Text == "" {
 		return
 	}

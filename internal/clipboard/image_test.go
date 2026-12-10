@@ -50,10 +50,7 @@ func TestExtractTextItem(t *testing.T) {
 		{Type: "public.utf8-plain-text", Data: []byte("你好 clipboard")},
 		{Type: "public.png", Data: []byte("junk")}, // 文本+图片共存时文本优先
 	}
-	it, ok := extractItem(items)
-	if !ok {
-		t.Fatal("expected ok for text representation")
-	}
+	it := extractOne(t, items)
 	if it.Kind != history.KindText {
 		t.Errorf("expected KindText, got %v", it.Kind)
 	}
@@ -73,10 +70,7 @@ func TestExtractPNGItem(t *testing.T) {
 	items := []core.ClipboardRepresentation{
 		{Type: "public.png", Data: pngData},
 	}
-	it, ok := extractItem(items)
-	if !ok {
-		t.Fatal("expected ok for PNG representation")
-	}
+	it := extractOne(t, items)
 	if it.Kind != history.KindImage {
 		t.Errorf("expected KindImage, got %v", it.Kind)
 	}
@@ -102,10 +96,7 @@ func TestExtractTIFFItemConvertedToPNG(t *testing.T) {
 	items := []core.ClipboardRepresentation{
 		{Type: "public.tiff", Data: tiffData},
 	}
-	it, ok := extractItem(items)
-	if !ok {
-		t.Fatal("expected ok for TIFF representation")
-	}
+	it := extractOne(t, items)
 	if it.Kind != history.KindImage {
 		t.Errorf("expected KindImage, got %v", it.Kind)
 	}
@@ -124,10 +115,7 @@ func TestExtractOversizedImageDownsampled(t *testing.T) {
 	items := []core.ClipboardRepresentation{
 		{Type: "public.png", Data: pngData},
 	}
-	it, ok := extractItem(items)
-	if !ok {
-		t.Fatal("expected ok")
-	}
+	it := extractOne(t, items)
 	cfg, err := png.DecodeConfig(bytes.NewReader(it.ImageData))
 	if err != nil {
 		t.Fatalf("ImageData is not valid PNG: %v", err)
@@ -144,8 +132,8 @@ func TestExtractSkipsUnsupported(t *testing.T) {
 		{Type: "com.apple.pasteboard.promised-file-url", Data: nil},
 		{Type: "dyn.ah62d4rv4ge8043a", Data: nil},
 	}
-	if _, ok := extractItem(items); ok {
-		t.Fatal("expected not ok for unsupported representations")
+	if got := extractItem(items); len(got) > 0 {
+		t.Fatal("expected no items for unsupported representations")
 	}
 }
 
@@ -154,12 +142,9 @@ func TestExtractTransparentPNGFlattenedWhite(t *testing.T) {
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	// 全透明（alpha=0）
 	pngData := encodePNG(t, img)
-	it, ok := extractItem([]core.ClipboardRepresentation{
+	it := extractOne(t, []core.ClipboardRepresentation{
 		{Type: "public.png", Data: pngData},
 	})
-	if !ok {
-		t.Fatal("expected ok")
-	}
 	decoded, err := png.Decode(bytes.NewReader(it.ImageData))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
@@ -182,10 +167,7 @@ func TestExtractImagePrefersPNGOverTIFF(t *testing.T) {
 		{Type: "public.tiff", Data: tiffData},
 		{Type: "public.png", Data: pngData},
 	}
-	it, ok := extractItem(items)
-	if !ok {
-		t.Fatal("expected ok")
-	}
+	it := extractOne(t, items)
 	cfg, err := png.DecodeConfig(bytes.NewReader(it.ImageData))
 	if err != nil {
 		t.Fatalf("ImageData is not valid PNG: %v", err)

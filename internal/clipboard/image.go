@@ -8,7 +8,6 @@ import (
 	"image/color"
 	stdraw "image/draw"
 	"image/png"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	xdraw "golang.org/x/image/draw"
@@ -23,69 +22,12 @@ import (
 // （避免整幅原图常驻内存，参考旧 Rust 版的内存教训）。
 const maxStoredDim = 512
 
-// extractItem 从剪贴板条目的表示中提取一个历史条目。
-// 文本优先（Maccy 行为）：file:// URL 识别为文件条目，其余为纯文本；
-// 其次 Finder 的 public.file-url 表示；最后图片（PNG 直存、TIFF 转 PNG）。
-func extractItem(reps []core.ClipboardRepresentation) (history.Item, bool) {
-	var text, fileURL string
-	var pngData, tiffData []byte
-	for _, rep := range reps {
-		if len(rep.Data) == 0 {
-			continue // 跳过 presence-only 格式标记
-		}
-		switch rep.Type {
-		case "public.utf8-plain-text", "text/plain", "text/plain;charset=utf-8":
-			if text == "" {
-				text = string(rep.Data)
-			}
-		case "public.file-url":
-			// Finder 复制文件时的 URL 表示；可能是纯字符串，也可能是
-			// 二进制 plist（bplist 开头则 parseFileURL 自然拒绝）
-			if fileURL == "" {
-				fileURL = string(rep.Data)
-			}
-		case "public.png", "image/png", "PNG":
-			if pngData == nil {
-				pngData = rep.Data
-			}
-		case "public.tiff":
-			if tiffData == nil {
-				tiffData = rep.Data
-			}
-		}
-	}
-
-	if text != "" {
-		if item, ok := extractFileURL(text); ok {
-			return item, true
-		}
-		return buildItem(text), true
-	}
-	if fileURL != "" {
-		if item, ok := extractFileURL(strings.TrimSpace(fileURL)); ok {
-			return item, true
-		}
-	}
-
-	data := pngData
-	if data == nil {
-		data = tiffData
-	}
-	if data == nil {
-		return history.Item{}, false
-	}
-
-	stored, w, h, err := normalizeImage(data)
-	if err != nil {
-		return history.Item{}, false
-	}
-	return history.Item{
-		Kind:      history.KindImage,
-		ImageData: stored,
-		ImageW:    w,
-		ImageH:    h,
-		Hash:      contentHash(stored),
-	}, true
+// extractItem 从单个剪贴板条目的表示中提取历史条目（可多条）。
+// file:// URL 识别为文件条目，普通文本为文本条目；最后图片
+// （PNG 直存、TIFF 转 PNG）。第十一轮：完整多条目逻辑在 extractItems，
+// 此处薄委托单 item 快照。
+func extractItem(reps []core.ClipboardRepresentation) []history.Item {
+	return extractItems([]core.ClipboardItem{{Representations: reps}})
 }
 
 // normalizeImage 把剪贴板原始图片字节（PNG 或 TIFF）归一为入库 PNG：

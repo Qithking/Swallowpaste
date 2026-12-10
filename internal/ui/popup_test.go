@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -32,42 +31,35 @@ func TestImageDisplaySize(t *testing.T) {
 	}
 }
 
-// TestFileURLPreview 验证文件条目显示文本：
-// 短路径完整显示，长路径头尾保留、中段省略。
-func TestFileURLPreview(t *testing.T) {
-	t.Run("短路径完整显示", func(t *testing.T) {
-		got := fileURLPreview("/Users/t")
+// TestFileRowLines 验证文件条目显示文本（第十轮问题2：全路径不省略）：
+// 每个文件一条完整 file:/// 全路径，多文件换行分隔。
+func TestFileRowLines(t *testing.T) {
+	t.Run("单文件完整路径", func(t *testing.T) {
+		got := fileRowLines([]string{"/Users/t"})
 		if got != "file:///Users/t" {
-			t.Fatalf("短路径 = %q, 期望 file:///Users/t", got)
+			t.Fatalf("单文件 = %q, 期望 file:///Users/t", got)
 		}
 	})
 
-	t.Run("长路径中段省略且保留文件名", func(t *testing.T) {
-		got := fileURLPreview("/Users/thking/code/codeBuddy/Swallowpaste/dist/swallowpaste-0.1.0-macos_arm64/swallowpaste.app")
-		if !strings.HasPrefix(got, "file:///Users/") {
-			t.Fatalf("应保留 file:///Users/ 前缀, got %q", got)
-		}
-		if !strings.Contains(got, "...") {
-			t.Fatalf("应包含省略号, got %q", got)
-		}
-		if !strings.HasSuffix(got, "/swallowpaste.app") {
-			t.Fatalf("应保留文件名结尾, got %q", got)
-		}
-		if n := len([]rune(got)); n > 48 {
-			t.Fatalf("长度应 ≤48 runes, got %d: %q", n, got)
+	t.Run("多文件每行一条全路径", func(t *testing.T) {
+		got := fileRowLines([]string{"/tmp/a.svg", "/tmp/b.png"})
+		want := "file:///tmp/a.svg\nfile:///tmp/b.png"
+		if got != want {
+			t.Fatalf("多文件 = %q, 期望 %q", got, want)
 		}
 	})
 
-	t.Run("目录尾斜杠保留", func(t *testing.T) {
-		got := fileURLPreview("/Users/thking/code/codeBuddy/Swallowpaste/dist/swallowpaste-0.1.0-macos_arm64/swallowpaste.app/")
-		if !strings.HasSuffix(got, "swallowpaste.app/") {
-			t.Fatalf("目录尾斜杠应保留, got %q", got)
+	t.Run("长路径不省略", func(t *testing.T) {
+		long := "/Users/thking/code/codeBuddy/Swallowpaste/dist/swallowpaste-0.1.0-macos_arm64/swallowpaste.app"
+		got := fileRowLines([]string{long})
+		if got != "file://"+long {
+			t.Fatalf("全路径不得省略, got %q", got)
 		}
 	})
 
-	t.Run("空路径返回空", func(t *testing.T) {
-		if got := fileURLPreview(""); got != "" {
-			t.Fatalf("空路径应返回空, got %q", got)
+	t.Run("空路径列表返回空", func(t *testing.T) {
+		if got := fileRowLines(nil); got != "" {
+			t.Fatalf("空列表应返回空, got %q", got)
 		}
 	})
 }

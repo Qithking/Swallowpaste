@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,7 +30,8 @@ type Item struct {
 	ImageData  []byte // for KindImage (PNG bytes)
 	ImageW     int
 	ImageH     int
-	FilePath   string // for KindFile
+	FilePath   string // for KindFile（多文件时的首个路径）
+	Files      []string // for KindFile：全部文件路径（单文件为 [FilePath]；第十轮问题2）
 	FileSize   int64  // for KindFile
 	Preview    string // display title (truncated text or file name)
 	Hash       string // content hash for dedup
@@ -40,6 +42,18 @@ type Item struct {
 	SourceName string // display name of source app
 	CreatedAt  int64  // unix millis
 	UpdatedAt  int64  // unix millis
+}
+
+// Paths 返回文件条目的全部本地路径（第十轮问题2：多文件全集）。
+// 多文件取 Files；单文件或旧数据回退 [FilePath]。
+func (it Item) Paths() []string {
+	if len(it.Files) > 0 {
+		return it.Files
+	}
+	if it.FilePath == "" {
+		return nil
+	}
+	return []string{it.FilePath}
 }
 
 // Store is a thread-safe SQLite-backed history store.
@@ -92,6 +106,10 @@ func (s *Store) migrate() {
 	if !s.hasColumn("items", "pin_key") {
 		s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`)
 	}
+	// 迁移（第十轮问题2）：旧库无 file_paths 列时补上（多文件路径，\n 分隔）
+	if !s.hasColumn("items", "file_paths") {
+		s.db.Exec(`ALTER TABLE items ADD COLUMN file_paths TEXT`)
+	}
 	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`)
 }
 
@@ -120,6 +138,17 @@ func (s *Store) hasColumn(table, column string) bool {
 // now returns current unix milliseconds.
 func now() int64 { return time.Now().UnixMilli() }
 
+// joinPaths 把文件路径列表序列化为入库文本（\n 分隔，第十轮问题2）。
+func joinPaths(paths []string) string { return strings.Join(paths, "\n") }
+
+// splitPaths 把入库文本反序列化为路径列表（空值返回 nil）。
+func splitPaths(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
 // Record inserts a new item or updates an existing one (dedup by hash).
 func (s *Store) Record(it *Item) (int64, error) {
 	s.mu.Lock()
@@ -135,14 +164,14 @@ func (s *Store) Record(it *Item) (int64, error) {
 	if ua == 0 {
 		ua = now
 	}
-	res, err := s.db.Exec(`INSERT INTO items (kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)
+	res, err := s.db.Exec(`INSERT INTO items (kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			updated_at = excluded.updated_at,
 			copy_count = copy_count + 1,
 			source_app = excluded.source_app,
 			source_name = excluded.source_name`,
-		it.Kind, it.Text, it.ImageData, it.ImageW, it.ImageH, it.FilePath, it.FileSize,
+		it.Kind, it.Text, it.ImageData, it.ImageW, it.ImageH, it.FilePath, joinPaths(it.Files), it.FileSize,
 		it.Preview, it.Hash, it.SourceApp, it.SourceName, ca, ua)
 	if err != nil {
 		return 0, err
@@ -161,7 +190,7 @@ func (s *Store) List(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
@@ -172,14 +201,15 @@ func (s *Store) List(limit int) []Item {
 	for rows.Next() {
 		var it Item
 		var pinned int
-		var pinKey sql.NullString
+		var pinKey, filePaths sql.NullString
 		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-			&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+			&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 			&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
 		it.Pinned = pinned != 0
 		it.PinKey = pinKey.String
+		it.Files = splitPaths(filePaths.String)
 		items = append(items, it)
 	}
 	return items
@@ -192,17 +222,18 @@ func (s *Store) Get(id int64) (Item, bool) {
 
 	var it Item
 	var pinned int
-	var pinKey sql.NullString
-	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+	var pinKey, filePaths sql.NullString
+	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
 		FROM items WHERE id = ?`, id).Scan(
 		&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-		&it.FilePath, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+		&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 		&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt)
 	if err != nil {
 		return Item{}, false
 	}
 	it.Pinned = pinned != 0
 	it.PinKey = pinKey.String
+	it.Files = splitPaths(filePaths.String)
 	return it, true
 }
 

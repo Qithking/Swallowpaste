@@ -1,14 +1,16 @@
-// File URL support for the clipboard poller: recognizing copied file URLs
-// (as text or Finder's public.file-url representation) and recording them
-// as file history items with the decoded local path.
-// 文件 URL 支持：把复制的 file:// 内容识别为文件条目（解码本地路径）。
+// Package clipboard 的文件 URL 支持：识别复制的 file:// 内容（文本或
+// Finder 的 public.file-url 表示）为文件条目，解码本地路径；第十轮问题2
+// 起支持多文件（NSPasteboard 每个 item 一个 public.file-url）。
 package clipboard
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/thking/swallowpaste/internal/history"
 )
@@ -27,10 +29,12 @@ func parseFileURL(text string) (string, bool) {
 }
 
 // buildFileItem 从本地文件路径构建历史条目：文件名做预览，可取得时记录大小。
+// Files 回填单元素全集（第十轮问题2：统一用 Paths() 取全部路径）。
 func buildFileItem(path string) history.Item {
 	it := history.Item{
 		Kind:     history.KindFile,
 		FilePath: path,
+		Files:    []string{path},
 		Preview:  filepath.Base(path),
 		Hash:     contentHash([]byte("file://" + path)),
 	}
@@ -40,6 +44,25 @@ func buildFileItem(path string) history.Item {
 	return it
 }
 
+// buildMultiFileItems 从多个本地文件路径构建一个多文件历史条目（第十轮
+// 问题2）：预览为「N 个文件」，大小为各文件之和，哈希按全路径列表计算。
+func buildMultiFileItems(paths []string) history.Item {
+	var size int64
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			size += fi.Size()
+		}
+	}
+	return history.Item{
+		Kind:     history.KindFile,
+		FilePath: paths[0],
+		Files:    paths,
+		Preview:  fmt.Sprintf("%d 个文件", len(paths)),
+		FileSize: size,
+		Hash:     contentHash([]byte(strings.Join(paths, "\n"))),
+	}
+}
+
 // extractFileURL 从 file:// URL 文本构建条目；不是合法本地文件 URL 时返回 false。
 func extractFileURL(text string) (history.Item, bool) {
 	path, ok := parseFileURL(text)
@@ -47,4 +70,112 @@ func extractFileURL(text string) (history.Item, bool) {
 		return history.Item{}, false
 	}
 	return buildFileItem(path), true
+}
+
+// extractItems 从剪贴板快照提取历史条目（可产出多条，第十一轮需求：
+// 剪贴板同时含普通文本与文件时各记一条，不再「文本优先丢弃文件」）。
+// Finder 复制多个文件时每个文件是一个剪贴板 item（各含 public.file-url），
+// 文本表示为多行 file:// URL。收集全部 item 的文件 URL 与 URL 文本行
+// （去重保序）：普通文本 → KindText 条目；文件路径 ≥1 → KindFile 条目
+// （单文件 Files=[路径]，多文件全集）；全 URL 文本是文件复制的伴随表示，
+// 并入路径不产重复文本条目；两者皆无 → 图片（单元素切片）。
+func extractItems(items []core.ClipboardItem) []history.Item {
+	var text string
+	var pngData, tiffData []byte
+	var paths []string
+	seen := map[string]bool{}
+	addPath := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
+	for _, it := range items {
+		for _, rep := range it.Representations {
+			if len(rep.Data) == 0 {
+				continue // 跳过 presence-only 格式标记
+			}
+			switch rep.Type {
+			case "public.utf8-plain-text", "text/plain", "text/plain;charset=utf-8":
+				if text == "" {
+					text = string(rep.Data)
+				}
+			case "public.file-url":
+				// Finder 复制文件时的 URL 表示；可能是纯字符串，也可能是
+				// 二进制 plist（bplist 开头则 parseFileURL 自然拒绝）
+				if p, ok := parseFileURL(strings.TrimSpace(string(rep.Data))); ok {
+					addPath(p)
+				}
+			case "public.png", "image/png", "PNG":
+				if pngData == nil {
+					pngData = rep.Data
+				}
+			case "public.tiff":
+				if tiffData == nil {
+					tiffData = rep.Data
+				}
+			}
+		}
+	}
+
+	// 全 file:// URL 文本（Finder 复制文件的伴随表示）并入 paths
+	if text != "" {
+		for _, line := range strings.Split(text, "\n") {
+			if p, ok := parseFileURL(strings.TrimSpace(line)); ok {
+				addPath(p)
+			}
+		}
+	}
+	// 混合剪贴板各记一条（第十一轮需求）：普通文本 → 文本条目，
+	// 文件路径 → 文件条目（单文件 Files=[路径]，多文件全集）
+	var out []history.Item
+	if text != "" && !textIsFileURLs(text) {
+		out = append(out, buildItem(text))
+	}
+	if len(paths) > 0 {
+		if len(paths) == 1 {
+			out = append(out, buildFileItem(paths[0]))
+		} else {
+			out = append(out, buildMultiFileItems(paths))
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	data := pngData
+	if data == nil {
+		data = tiffData
+	}
+	if data == nil {
+		return nil
+	}
+	stored, w, h, err := normalizeImage(data)
+	if err != nil {
+		return nil
+	}
+	return []history.Item{{
+		Kind:      history.KindImage,
+		ImageData: stored,
+		ImageW:    w,
+		ImageH:    h,
+		Hash:      contentHash(stored),
+	}}
+}
+
+// textIsFileURLs 报告文本是否每行（非空行）都是合法的 file:// URL。
+func textIsFileURLs(text string) bool {
+	lines := strings.Split(text, "\n")
+	nonEmpty := 0
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		nonEmpty++
+		if _, ok := parseFileURL(line); !ok {
+			return false
+		}
+	}
+	return nonEmpty > 0
 }
