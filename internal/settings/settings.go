@@ -74,7 +74,7 @@ type Settings struct {
 	ShowHexColorSwatch bool `yaml:"show_hex_color_swatch"`
 
 	// ─── §13.3 Storage ───
-// 	SaveFiles 保存文件条目（默认开）。
+	// 	SaveFiles 保存文件条目（默认开）。
 	SaveFiles bool `yaml:"save_files"`
 	// SaveImages 保存图片条目（默认开）。
 	SaveImages bool `yaml:"save_images"`
@@ -84,7 +84,7 @@ type Settings struct {
 	SortBy string `yaml:"sort_by"`
 
 	// ─── §13.5 Advanced ───
-// 	IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关）。
+	// 	IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关）。
 	IgnoreEvents bool `yaml:"ignore_events"`
 	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
@@ -100,7 +100,7 @@ func Default() Settings {
 		HotkeyStr:                "shift+cmd+c",
 		MaxItems:                 200,
 		CheckIntervalMS:          500,
-		PopupWidth:               450,
+		PopupWidth:               350,
 		PopupHeight:              800,
 		SearchMode:               "exact",
 		ShowTitle:                false, // 用户要求：默认不显示应用名称标题
@@ -117,14 +117,14 @@ func Default() Settings {
 		PreviewHotkey:       "ctrl+space",
 
 		// §13.2 Appearance 默认值
-		PopupPosition:       "cursor",
-		PinPosition:         "top",
-		HighlightMatches:    "bold",
-		ShowSpecialSymbols:  true,
-		ShowMenuIcon:        true,
-		ShowSearchField:     true,
-		SearchFieldMode:     "always",
-		ShowHexColorSwatch:  true,
+		PopupPosition:      "cursor",
+		PinPosition:        "top",
+		HighlightMatches:   "bold",
+		ShowSpecialSymbols: true,
+		ShowMenuIcon:       true,
+		ShowSearchField:    true,
+		SearchFieldMode:    "always",
+		ShowHexColorSwatch: true,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,

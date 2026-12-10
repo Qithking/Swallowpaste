@@ -26,8 +26,8 @@ func TestDefault(t *testing.T) {
 	if s.HotkeyStr != "shift+cmd+c" {
 		t.Errorf("expected HotkeyStr=shift+cmd+c, got %q", s.HotkeyStr)
 	}
-	if s.PopupWidth != 450 {
-		t.Errorf("expected PopupWidth=450, got %f", s.PopupWidth)
+	if s.PopupWidth != 350 {
+		t.Errorf("expected PopupWidth=350, got %f", s.PopupWidth)
 	}
 	if s.PopupHeight != 800 {
 		t.Errorf("expected PopupHeight=800, got %f", s.PopupHeight)

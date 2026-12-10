@@ -134,21 +134,41 @@ func (pp *PopupPanel) showAligned() {
 func (p *PopupState) showAligned() {
 	if p.tray != nil {
 		if b, ok := p.tray.ClickBounds(); ok {
-			_ = p.panel.ShowAt(leftAlignedAnchor(b, float64(p.s.PopupWidth)), core.PlaceBottom)
+			panelW, extend := p.panelMetrics()
+			_ = p.panel.ShowAt(leftAlignedAnchor(b, panelW, extend), core.PlaceBottom)
 			return
 		}
 	}
 	_ = p.panel.ShowAt(fallbackAnchorBounds(p.cx.Env().Displays()), core.PlaceBottom)
 }
 
-// leftAlignedAnchor 反推 PlaceBottom 锚点，使面板左缘对齐图标左缘。
+// panelMetrics 面板当前实际宽度与预览左扩偏移：预览关 = 主列宽（面板左缘
+// 对齐图标左缘）；预览开 = 主列宽 + 预览列宽，预览列在主列左侧向左扩展
+// （用户要求：主界面不动）。
+func (p *PopupState) panelMetrics() (panelW, leftExtend float64) {
+	if p.preview.Get() {
+		return float64(p.s.PopupWidth) + previewWidthPt, previewWidthPt
+	}
+	return float64(p.s.PopupWidth), 0
+}
+
+// togglePreview 切换预览面板并按切换后的宽度重摆锚点：窗口适配新尺寸
+// （refit）由平台按 ShowAt 记忆的锚点重摆（driver/services.go「keeping
+// the edge it is placed by」），须先更新锚点，预览列才会向左扩展而主列不动。
+func (p *PopupState) togglePreview() {
+	p.preview.Set(!p.preview.Get())
+	p.showAligned()
+}
+
+// leftAlignedAnchor 反推 PlaceBottom 锚点：预览关时面板左缘对齐图标左缘；
+// 预览开时面板整体比主列宽 leftExtend（预览列在主列左侧），面板左缘需再
+// 左移 leftExtend，使主列左缘保持与图标左缘重合。
 // 平台公式 panel.X = anchor.X + (anchor.W - panelW)/2（沿边居中，
-// internal/driver/geometry.go），令 panel.X = icon.X 反解得锚点平移量：
-// anchor.X = icon.X + (panelW - iconW)/2。面板实际宽度即 PopupWidth
-// （FitContent 上限为 Width，列表 FlexGrow 撑满）。
-func leftAlignedAnchor(icon core.Bounds, panelW float64) core.Bounds {
+// nsgo internal/driver/geometry.go），令 panel.X = icon.X - leftExtend
+// 反解得：anchor.X = icon.X - leftExtend + (panelW - iconW)/2。
+func leftAlignedAnchor(icon core.Bounds, panelW, leftExtend float64) core.Bounds {
 	a := icon
-	a.Origin.X = icon.Origin.X + core.Points((panelW-float64(icon.Size.Width))/2)
+	a.Origin.X = icon.Origin.X - core.Points(leftExtend) + core.Points((panelW-float64(icon.Size.Width))/2)
 	return a
 }
 
@@ -302,7 +322,7 @@ func (p *PopupState) schedulePreviewAuto() {
 	p.previewTimer = p.cx.AfterFunc(time.Duration(delay)*time.Millisecond, func() {
 		p.previewTimer = nil
 		if p.panel != nil && p.panel.Visible() && !p.preview.Get() {
-			p.preview.Set(true)
+			p.togglePreview()
 		}
 	})
 }
@@ -440,8 +460,12 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		return state.buildContent(cx)
 	}
 
+	// Width 是 FitContent 的尺寸上限（core/tree.go fitted 把面板钳到 fit）：
+	// 预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和，否则预览开
+	// 被钳回主列宽、挤压主界面。实际宽度仍由内容 MaxWidth 决定
+	// （预览关 = PopupWidth，预览开 = PopupWidth + previewWidthPt）。
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
-		Width:       core.Points(s.PopupWidth),
+		Width:       core.Points(s.PopupWidth + previewWidthPt),
 		Height:      core.Points(s.PopupHeight),
 		FitContent:  true,
 		Transparent: true,
@@ -510,7 +534,7 @@ func (p *PopupState) bindKeys() {
 
 	// ⌃Space：切换预览侧栏（§12.2 / §7）
 	cx.OnKeyWith("ctrl+space", core.KeyOptions{When: core.KeyAlways}, func() {
-		p.preview.Set(!p.preview.Get())
+		p.togglePreview()
 	})
 
 	// 搜索编辑（§12.5）：Input 聚焦时生效，必须 KeyAlways。
@@ -651,7 +675,8 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 
 		// 预览面板（用户要求，参考图2）：点击展开按钮在主界面左侧展开，
 		// 整体宽度 = 列表列宽 + 预览列宽
-		maxWidth := 450.0
+		// 主界面宽 350（用户要求）；预览开时整体 = 主列 + 预览列
+		maxWidth := 350.0
 		direction := core.Column
 		rootChildren := mainChildren
 		if p.preview.Get() {
@@ -746,7 +771,7 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 	children = append(children, base.Button{
 		TestID:   "previewToggle",
 		Selected: func() bool { return p.preview.Get() },
-		OnPress:  func(core.PressEvent) { p.preview.Set(!p.preview.Get()) },
+		OnPress:  func(core.PressEvent) { p.togglePreview() },
 		Children: []core.Node{core.Icon{
 			SVG:   lucide.PanelLeft(),
 			Label: "预览",
@@ -978,6 +1003,11 @@ func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent)
 // 图形循环内，可直接改信号（同 OnPress/按键回调的既有模式）。
 func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 	return func(core.MouseEvent) {
+		// 同值跳过：SetCursor 无条件 bump version（base/selection.go，同值
+		// 也通知），静止悬停重复 mouseEntered 会全列表重渲染（内容闪动）
+		if p.selector.Cursor() == it.ID {
+			return
+		}
 		p.selector.SetCursor(it.ID)
 	}
 }
@@ -1137,7 +1167,7 @@ func fileURLPreview(path string) string {
 // ─── 预览面板（用户要求，参考图2）───
 
 // previewWidthPt 预览面板列宽。
-const previewWidthPt = 190
+const previewWidthPt = 300
 
 // selectedItem 返回当前高亮条目：优先在过滤列表中找光标，回退第一条。
 func (p *PopupState) selectedItem(filtered []history.Item) *history.Item {

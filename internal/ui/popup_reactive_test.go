@@ -135,7 +135,7 @@ func TestLeftAlignedAnchor(t *testing.T) {
 		Origin: core.Point{X: 1800, Y: 10},
 		Size:   core.Size{Width: 24, Height: 24},
 	}
-	a := leftAlignedAnchor(icon, 450)
+	a := leftAlignedAnchor(icon, 450, 0)
 
 	// 用平台公式反算面板左缘（Points 类型），应落在图标左缘上
 	panelX := a.Origin.X + (a.Size.Width-450)/2
@@ -183,4 +183,74 @@ func TestFallbackAnchorBounds(t *testing.T) {
 
 	// 空列表不 panic
 	fallbackAnchorBounds(nil)
+}
+
+// ─── 第八轮（TDD 红灯）───
+
+// TestHoverSameRowSkipsCursorUpdate 验证（第八轮问题1）：鼠标悬停在当前
+// 高亮行上时不得重复 SetCursor。base.Selection.SetCursor 无条件 bump
+// version（同值也通知），而行选中态/预览内容都是 tracked 读——静止悬停
+// 反复触发 mouseEntered 时全列表重渲染，表现为内容闪动。
+// probe：Dynamic 跟踪读光标 version，重渲染一次计数一次。
+func TestHoverSameRowSkipsCursorUpdate(t *testing.T) {
+	probeCount := 0
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲"),
+			testItem(2, "第二条乙"),
+		})
+		st.s.ShowFooter = false
+		probe := core.Dynamic(func(cx *core.Scope) core.Node {
+			probeCount++
+			st.selector.Cursor() // 跟踪：version 变化（含同值 SetCursor）即重跑
+			return core.View{Style: core.Style{Width: core.Pt(0), Height: core.Pt(0)}}
+		})
+		return core.View{Children: []core.Node{st.buildContent(cx), probe}}
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 模拟打开面板：光标置顶第一行
+	app.Post(func() { st.selector.SetCursor(st.firstItemID()) })
+	app.Settle()
+	base := probeCount
+
+	// 静止悬停同一行：同值悬停不应触发任何重渲染
+	app.Hover("id:row-0")
+	app.Settle()
+
+	if probeCount != base {
+		t.Fatalf("同值悬停不应触发重渲染：基线 %d 次，悬停后 %d 次（问题1：SetCursor 同值 bump version 导致全列表重渲染闪动）", base, probeCount)
+	}
+}
+
+// TestLeftAlignedAnchorPreviewExtend 验证（第八轮问题2）：预览展开时保持
+// 主界面不动、预览列向左扩展。面板实际宽 = 主列宽 + 预览列宽（350+300），
+// 面板左缘应落在 icon.X - 预览列宽，使主列左缘仍与图标左缘重合。
+func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
+	icon := core.Bounds{
+		Origin: core.Point{X: 1800, Y: 10},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	const mainW, previewW = 350.0, 300.0
+	a := leftAlignedAnchor(icon, mainW+previewW, previewW)
+
+	// 平台 PlaceBottom 公式（nsgo internal/driver/geometry.go）反算面板左缘
+	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2
+	if panelX != icon.Origin.X-previewW {
+		t.Fatalf("预览展开时面板左缘应在 %v（图标左缘 - 预览列宽），got %v", icon.Origin.X-previewW, panelX)
+	}
+	// 主列左缘 = 面板左缘 + 预览列宽，应与图标左缘重合（主界面不动）
+	if panelX+previewW != icon.Origin.X {
+		t.Fatalf("预览展开时主列左缘应保持 %v，got %v", icon.Origin.X, panelX+previewW)
+	}
+	if a.Origin.Y != 10 || a.Size.Height != 24 {
+		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	}
+}
+
+// TestPreviewColumnWidth 验证（第八轮问题3）：预览列宽 300。
+func TestPreviewColumnWidth(t *testing.T) {
+	if previewWidthPt != 300 {
+		t.Fatalf("预览面板宽度应为 300，got %v", previewWidthPt)
+	}
 }
