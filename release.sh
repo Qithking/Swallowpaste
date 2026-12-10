@@ -743,18 +743,117 @@ merge_beta_to_main() {
 # 用法：make_macos_dmg <项目根> <二进制路径> <版本(v前缀)> <平台标识>
 make_macos_dmg() {
     local root="$1" bin="$2" version="$3" platform="$4"
-    local staging app dmg_root
+    local staging app dmg_root icon_src
     staging=$(mktemp -d)
     app="$staging/Swallowpaste.app"
     dmg_root="$staging/dmg-root"
-    mkdir -p "$app/Contents/MacOS" "$dmg_root" "$root/dist"
+    icon_src="$root/assets/app-icon.icns"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dmg_root" "$root/dist"
     cp "$bin" "$app/Contents/MacOS/swallowpaste"
     sed "s/__VERSION__/${version#v}/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+    # 复制应用图标到 Resources（Info.plist 中 CFBundleIconFile=app-icon）
+    if [ -f "$icon_src" ]; then
+        cp "$icon_src" "$app/Contents/Resources/app-icon.icns"
+    fi
     cp -R "$app" "$dmg_root/"
     ln -s /Applications "$dmg_root/Applications"
-    hdiutil create -volname Swallowpaste -srcfolder "$dmg_root" -ov -format UDZO \
-        "$root/dist/swallowpaste-${version}-${platform}.dmg" > /dev/null
-    rm -rf "$staging"
+
+    local dmg_path="$root/dist/swallowpaste-${version}-${platform}.dmg"
+    local rw_dmg="$staging/rw.dmg"
+    local mnt="$staging/mnt"
+    mkdir -p "$mnt"
+
+    # 步骤1: 创建可读写 DMG
+    hdiutil create -ov -volname Swallowpaste -fs HFS+ \
+        -srcfolder "$dmg_root" -format UDRW "$rw_dmg" > /dev/null 2>&1
+
+    # 步骤2: 挂载可读写 DMG，写入卷标图标
+    local mounted_dev=""
+    if [ -f "$icon_src" ]; then
+        local attach_out
+        attach_out=$(hdiutil attach "$rw_dmg" -mountpoint "$mnt" -nobrowse 2>&1)
+        # 提取设备节点（可能有前导空格）
+        mounted_dev=$(echo "$attach_out" | grep '^/dev/' | sed 's/^[[:space:]]*//' | awk '{print $1}')
+        if [ -n "$mounted_dev" ]; then
+            # 写入卷标图标
+            cp "$icon_src" "$mnt/.VolumeIcon.icns"
+            # 设置卷的自定义图标属性
+            if command -v SetFile &> /dev/null; then
+                SetFile -a C "$mnt" 2>/dev/null || true
+                SetFile -a V "$mnt/.VolumeIcon.icns" 2>/dev/null || true
+            fi
+        fi
+    fi
+
+    # 步骤3: 卸载（确保完全弹出后才转换）
+    if [ -n "$mounted_dev" ]; then
+        hdiutil detach "$mounted_dev" -force -quiet 2>/dev/null || true
+    fi
+    # 再次确保卸载
+    hdiutil detach "$mnt" -force -quiet 2>/dev/null || true
+    # 等待设备释放
+    sleep 1
+
+    # 步骤4: 转换为压缩只读 DMG
+    hdiutil convert "$rw_dmg" -ov -format UDZO -o "$dmg_path" > /dev/null 2>&1
+
+    # 步骤5: 为最终 DMG 文件本身设置自定义图标属性
+    if [ -f "$icon_src" ] && command -v SetFile &> /dev/null; then
+        SetFile -a C "$dmg_path" 2>/dev/null || true
+    fi
+
+    rm -rf "$staging" 2>/dev/null || true
+}
+
+# ─── 为已有 DMG 文件设置自定义图标属性 ───
+# 用法：set_dmg_icon <dmg路径> <icns路径>
+# nsgo build 生成的 DMG 内部已包含 .VolumeIcon.icns（卷标图标），
+# 但 DMG 文件本身在 Finder 中仍显示为白色磁盘。
+# 此函数挂载可读写镜像→写入卷标属性→重新压缩→设置文件属性。
+set_dmg_icon() {
+    local dmg="$1" icon="$2"
+    [ -f "$dmg" ] || return 1
+    [ -f "$icon" ] || return 1
+    command -v SetFile &> /dev/null || return 1
+
+    local tmpdir rw_dmg mnt
+    tmpdir=$(mktemp -d)
+    rw_dmg="$tmpdir/rw.dmg"
+    mnt="$tmpdir/mnt"
+    mkdir -p "$mnt"
+
+    # 步骤1: 转换为可读写格式
+    if ! hdiutil convert "$dmg" -ov -format UDRW -o "$rw_dmg" > /dev/null 2>&1; then
+        rm -rf "$tmpdir"
+        return 1
+    fi
+
+    # 步骤2: 挂载可读写 DMG
+    local attach_out dev_node
+    attach_out=$(hdiutil attach "$rw_dmg" -mountpoint "$mnt" -nobrowse 2>&1)
+    dev_node=$(echo "$attach_out" | grep '^/dev/' | sed 's/^[[:space:]]*//' | awk '{print $1}')
+    if [ -z "$dev_node" ]; then
+        rm -rf "$tmpdir"
+        return 1
+    fi
+
+    # 步骤3: 写入卷标图标并设置属性
+    cp "$icon" "$mnt/.VolumeIcon.icns"
+    SetFile -a C "$mnt" 2>/dev/null || true
+    SetFile -a V "$mnt/.VolumeIcon.icns" 2>/dev/null || true
+
+    # 步骤4: 卸载（强制弹出）
+    hdiutil detach "$dev_node" -force -quiet 2>/dev/null || true
+    # 如果仍有残留挂载，再次尝试卸载
+    hdiutil detach "$mnt" -force -quiet 2>/dev/null || true
+
+    # 步骤5: 重新压缩回 UDZO（覆盖原文件）
+    hdiutil convert "$rw_dmg" -ov -format UDZO -o "$dmg" > /dev/null 2>&1 || true
+
+    # 步骤6: 设置 DMG 文件本身的自定义图标属性
+    SetFile -a C "$dmg" 2>/dev/null || true
+
+    rm -rf "$tmpdir" 2>/dev/null || true
 }
 
 # ─── 本地构建发布产物 ───
@@ -774,6 +873,7 @@ build_local() {
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local version
     version="v$(get_app_version)"
+    local icon_src="$root/assets/app-icon.icns"
 
     local platform
     case $sub_choice in
@@ -785,20 +885,33 @@ build_local() {
                 echo_error "nsgo build 失败"
                 return 1
             fi
-            local bin_path
-            bin_path=$(find "$root/dist" -name "swallowpaste" -type f 2>/dev/null | head -1)
-            if [ -z "$bin_path" ]; then
-                bin_path=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
+            # nsgo build 已经生成 DMG，查找并设置自定义图标
+            local nsgo_dmg
+            nsgo_dmg=$(find "$root/dist" -name "*.dmg" -path "*/releases/*" -type f 2>/dev/null | head -1)
+            if [ -z "$nsgo_dmg" ]; then
+                nsgo_dmg=$(find "$root/dist" -name "*.dmg" -type f 2>/dev/null | head -1)
             fi
-            if [ -z "$bin_path" ]; then
-                echo_error "未找到构建产物，dist/ 目录内容:"
-                find "$root/dist" -type f 2>/dev/null | head -10
-                return 1
-            fi
-            if [ "$(uname)" = "Darwin" ]; then
-                make_macos_dmg "$root" "$bin_path" "$version" "$platform"
-            else
-                cp "$bin_path" "$root/dist/swallowpaste-${version}-${platform}"
+            if [ -n "$nsgo_dmg" ] && [ -f "$icon_src" ]; then
+                echo_info "为 DMG 设置自定义图标: $(basename "$nsgo_dmg")"
+                set_dmg_icon "$nsgo_dmg" "$icon_src"
+                echo_success "DMG 图标已设置: $nsgo_dmg"
+            elif [ -z "$nsgo_dmg" ]; then
+                # 回退：查找二进制文件手动打包
+                local bin_path
+                bin_path=$(find "$root/dist" -name "swallowpaste" -type f 2>/dev/null | head -1)
+                if [ -z "$bin_path" ]; then
+                    bin_path=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
+                fi
+                if [ -z "$bin_path" ]; then
+                    echo_error "未找到构建产物"
+                    find "$root/dist" -type f 2>/dev/null | head -10
+                    return 1
+                fi
+                if [ "$(uname)" = "Darwin" ]; then
+                    make_macos_dmg "$root" "$bin_path" "$version" "$platform"
+                else
+                    cp "$bin_path" "$root/dist/swallowpaste-${version}-${platform}"
+                fi
             fi
             ;;
         2)
@@ -809,41 +922,61 @@ build_local() {
             platform="macos_universal"
             echo_info "构建 macOS universal（nsgo build arm64 + x64, lipo 合并）..."
 
+            # 清理旧产物，避免 find 取到错误架构的二进制
+            rm -rf "$root/dist/swallowpaste-"*"-macos_arm64" "$root/dist/swallowpaste-"*"-macos_x64"
+
             echo_info "构建 arm64..."
             if ! (cd "$root" && nsgo build --target macos_arm64 2>&1); then
                 echo_error "arm64 构建失败"
                 return 1
             fi
+            # 精确匹配 arm64 目录下的二进制（不依赖 find 排序）
             local arm64_bin
-            arm64_bin=$(find "$root/dist" -name "swallowpaste" -type f 2>/dev/null | head -1)
+            arm64_bin=$(find "$root/dist" -path "*macos_arm64*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
             if [ -z "$arm64_bin" ]; then
-                arm64_bin=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
+                arm64_bin=$(find "$root/dist" -path "*macos_arm64*" -name "swallowpaste" -type f 2>/dev/null | head -1)
             fi
             if [ -z "$arm64_bin" ]; then
                 echo_error "未找到 arm64 构建产物"
+                find "$root/dist" -type f -name "swallowpaste" 2>/dev/null | head -5
                 return 1
             fi
+            echo_info "arm64 二进制: $arm64_bin"
+            file "$arm64_bin"
             cp "$arm64_bin" /tmp/swallowpaste-arm64
 
             echo_info "构建 x64..."
             if ! (cd "$root" && nsgo build --target macos_x64 2>&1); then
                 echo_error "x64 构建失败"
+                rm -f /tmp/swallowpaste-arm64
                 return 1
             fi
+            # 精确匹配 x64 目录下的二进制
             local amd64_bin
-            amd64_bin=$(find "$root/dist" -name "swallowpaste" -type f 2>/dev/null | head -1)
+            amd64_bin=$(find "$root/dist" -path "*macos_x64*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
             if [ -z "$amd64_bin" ]; then
-                amd64_bin=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
+                amd64_bin=$(find "$root/dist" -path "*macos_x64*" -name "swallowpaste" -type f 2>/dev/null | head -1)
             fi
             if [ -z "$amd64_bin" ]; then
                 echo_error "未找到 x64 构建产物"
+                find "$root/dist" -type f -name "swallowpaste" 2>/dev/null | head -5
+                rm -f /tmp/swallowpaste-arm64
                 return 1
             fi
+            echo_info "x64 二进制: $amd64_bin"
+            file "$amd64_bin"
 
             local fat_bin
             fat_bin=$(mktemp -t swallowpaste-universal)
-            lipo -create /tmp/swallowpaste-arm64 "$amd64_bin" -output "$fat_bin"
+            echo_info "lipo 合并 arm64 + x64..."
+            if ! lipo -create /tmp/swallowpaste-arm64 "$amd64_bin" -output "$fat_bin"; then
+                echo_error "lipo 合并失败"
+                rm -f /tmp/swallowpaste-arm64 "$fat_bin"
+                return 1
+            fi
             rm -f /tmp/swallowpaste-arm64
+            echo_info "universal 二进制架构:"
+            lipo -archs "$fat_bin"
 
             make_macos_dmg "$root" "$fat_bin" "$version" "$platform"
             rm -f "$fat_bin"

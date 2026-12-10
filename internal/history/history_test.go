@@ -1,0 +1,335 @@
+package history
+
+import (
+	"database/sql"
+	"testing"
+
+	_ "modernc.org/sqlite"
+)
+
+func newTestStore(t *testing.T, max int) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", dir+"/test.db")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	s := &Store{db: db, max: max}
+	s.migrate()
+	return s
+}
+
+func TestRecordAndList(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	item := &Item{
+		Kind:    KindText,
+		Text:    "hello world",
+		Preview: "hello world",
+		Hash:    "hash1",
+	}
+	id, err := s.Record(item)
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if id == 0 {
+		t.Fatal("expected non-zero ID")
+	}
+
+	items := s.List(200)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	if items[0].Text != "hello world" {
+		t.Errorf("expected 'hello world', got %q", items[0].Text)
+	}
+	if items[0].CopyCount != 1 {
+		t.Errorf("expected copy_count=1, got %d", items[0].CopyCount)
+	}
+}
+
+func TestRecordDedup(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	item := &Item{
+		Kind:    KindText,
+		Text:    "duplicate text",
+		Preview: "duplicate text",
+		Hash:    "same-hash",
+	}
+	s.Record(item)
+	s.Record(item)
+
+	items := s.List(200)
+	if len(items) != 1 {
+		t.Fatalf("dedup: expected 1 item, got %d", len(items))
+	}
+	if items[0].CopyCount != 2 {
+		t.Errorf("dedup: expected copy_count=2, got %d", items[0].CopyCount)
+	}
+}
+
+func TestRecordUpdatesTimestamp(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	item := &Item{
+		Kind:    KindText,
+		Text:    "timestamp test",
+		Preview: "timestamp test",
+		Hash:    "ts-hash",
+	}
+	s.Record(item)
+
+	// Record again after a moment
+	s.Record(item)
+
+	items := s.List(200)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(items))
+	}
+	// updated_at should be >= created_at
+	if items[0].UpdatedAt < items[0].CreatedAt {
+		t.Errorf("updated_at (%d) < created_at (%d)", items[0].UpdatedAt, items[0].CreatedAt)
+	}
+}
+
+func TestListOrdering(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	// Insert items in order, with distinct timestamps
+	for i := 0; i < 5; i++ {
+		s.Record(&Item{
+			Kind:      KindText,
+			Text:      "item",
+			Preview:   "item",
+			Hash:      "hash" + string(rune('A'+i)),
+			CreatedAt: int64(i+1) * 1000,
+			UpdatedAt: int64(i+1) * 1000,
+		})
+	}
+
+	items := s.List(200)
+	if len(items) != 5 {
+		t.Fatalf("expected 5 items, got %d", len(items))
+	}
+	// Most recent first (highest updated_at)
+	if items[0].Hash != "hashE" {
+		t.Errorf("expected first item hash=hashE, got %q", items[0].Hash)
+	}
+	if items[4].Hash != "hashA" {
+		t.Errorf("expected last item hash=hashA, got %q", items[4].Hash)
+	}
+}
+
+func TestListLimit(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	for i := 0; i < 10; i++ {
+		s.Record(&Item{
+			Kind:    KindText,
+			Text:    "item",
+			Preview: "item",
+			Hash:    "hash" + string(rune('A'+i)),
+		})
+	}
+
+	items := s.List(3)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(items))
+	}
+}
+
+func TestDelete(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{
+		Kind:    KindText,
+		Text:    "to delete",
+		Preview: "to delete",
+		Hash:    "del-hash",
+	})
+
+	s.Delete(id)
+
+	items := s.List(200)
+	if len(items) != 0 {
+		t.Fatalf("expected 0 items after delete, got %d", len(items))
+	}
+}
+
+func TestGet(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{
+		Kind:    KindText,
+		Text:    "get me",
+		Preview: "get me",
+		Hash:    "get-hash",
+	})
+
+	it, ok := s.Get(id)
+	if !ok {
+		t.Fatal("expected item to exist")
+	}
+	if it.Text != "get me" {
+		t.Errorf("expected 'get me', got %q", it.Text)
+	}
+
+	_, ok = s.Get(99999)
+	if ok {
+		t.Fatal("expected non-existent item to return false")
+	}
+}
+
+func TestTogglePin(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id, _ := s.Record(&Item{
+		Kind:    KindText,
+		Text:    "pin me",
+		Preview: "pin me",
+		Hash:    "pin-hash",
+	})
+
+	// Pin
+	s.TogglePin(id)
+	it, _ := s.Get(id)
+	if !it.Pinned {
+		t.Fatal("expected item to be pinned")
+	}
+
+	// Unpin
+	s.TogglePin(id)
+	it, _ = s.Get(id)
+	if it.Pinned {
+		t.Fatal("expected item to be unpinned")
+	}
+}
+
+func TestListPinnedFirst(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	// Insert 3 items
+	id1, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
+	s.Record(&Item{Kind: KindText, Text: "b", Preview: "b", Hash: "h2"})
+	s.Record(&Item{Kind: KindText, Text: "c", Preview: "c", Hash: "h3"})
+
+	// Pin the first (oldest) item
+	s.TogglePin(id1)
+
+	items := s.List(200)
+	// Pinned item should be first despite being oldest
+	if items[0].Hash != "h1" {
+		t.Errorf("expected pinned item first, got %q", items[0].Hash)
+	}
+}
+
+func TestClear(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id1, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
+	s.Record(&Item{Kind: KindText, Text: "b", Preview: "b", Hash: "h2"})
+
+	// Pin one
+	s.TogglePin(id1)
+
+	s.Clear()
+
+	items := s.List(200)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 pinned item after clear, got %d", len(items))
+	}
+	if items[0].Hash != "h1" {
+		t.Errorf("expected pinned item to survive clear, got %q", items[0].Hash)
+	}
+}
+
+func TestClearAll(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id1, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
+	s.Record(&Item{Kind: KindText, Text: "b", Preview: "b", Hash: "h2"})
+	s.TogglePin(id1)
+
+	s.ClearAll()
+
+	items := s.List(200)
+	if len(items) != 0 {
+		t.Fatalf("expected 0 items after clear all, got %d", len(items))
+	}
+}
+
+func TestTrimExcess(t *testing.T) {
+	s := newTestStore(t, 3) // only keep 3 unpinned
+	defer s.Close()
+
+	for i := 0; i < 5; i++ {
+		s.Record(&Item{
+			Kind:      KindText,
+			Text:      "item",
+			Preview:   "item",
+			Hash:      "hash" + string(rune('A'+i)),
+			CreatedAt: int64(i+1) * 1000,
+			UpdatedAt: int64(i+1) * 1000,
+		})
+	}
+
+	items := s.List(200)
+	// Should only have 3 (the most recent: C, D, E)
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items after trim, got %d", len(items))
+	}
+	hashes := []string{items[0].Hash, items[1].Hash, items[2].Hash}
+	for _, h := range []string{"hashC", "hashD", "hashE"} {
+		found := false
+		for _, hh := range hashes {
+			if hh == h {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected %q in results, got %v", h, hashes)
+		}
+	}
+}
+
+func TestTrimKeepsPinned(t *testing.T) {
+	s := newTestStore(t, 2) // keep 2 unpinned
+	defer s.Close()
+
+	// Insert and pin first item
+	id1, _ := s.Record(&Item{Kind: KindText, Text: "pinned", Preview: "pinned", Hash: "h1"})
+	s.TogglePin(id1)
+
+	// Insert 4 more (unpinned) — only 2 should survive
+	for i := 0; i < 4; i++ {
+		s.Record(&Item{
+			Kind:    KindText,
+			Text:    "item",
+			Preview: "item",
+			Hash:    "hash" + string(rune('A'+i)),
+		})
+	}
+
+	items := s.List(200)
+	// 1 pinned + 2 unpinned = 3
+	if len(items) != 3 {
+		t.Fatalf("expected 3 items (1 pinned + 2 unpinned), got %d", len(items))
+	}
+	// First should be pinned
+	if !items[0].Pinned {
+		t.Error("expected first item to be pinned")
+	}
+}

@@ -97,7 +97,15 @@ func (s *Store) Record(it *Item) (int64, error) {
 	defer s.mu.Unlock()
 
 	now := now()
-	// Try upsert
+	// Use item's timestamps if set, otherwise use now
+	ca := it.CreatedAt
+	if ca == 0 {
+		ca = now
+	}
+	ua := it.UpdatedAt
+	if ua == 0 {
+		ua = now
+	}
 	res, err := s.db.Exec(`INSERT INTO items (kind, text, image, img_w, img_h, file_path, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
@@ -106,7 +114,7 @@ func (s *Store) Record(it *Item) (int64, error) {
 			source_app = excluded.source_app,
 			source_name = excluded.source_name`,
 		it.Kind, it.Text, it.ImageData, it.ImageW, it.ImageH, it.FilePath, it.FileSize,
-		it.Preview, it.Hash, it.SourceApp, it.SourceName, now, now)
+		it.Preview, it.Hash, it.SourceApp, it.SourceName, ca, ua)
 	if err != nil {
 		return 0, err
 	}

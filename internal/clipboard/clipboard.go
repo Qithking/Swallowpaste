@@ -1,11 +1,14 @@
 // Package clipboard polls the system clipboard for changes and records new
-// items into the history store. It uses NSGo's native ClipboardChangeCount
-// API instead of shelling out to pbpaste, which fails under app sandbox.
+// items into the history store. It uses NSGo's native ReadClipboard API
+// and content hash comparison to detect changes, instead of
+// ClipboardChangeCount which depends on the clipboardItems environment
+// flag (unavailable on some platforms).
 package clipboard
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,65 +18,82 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// StartPoller watches the clipboard via NSGo's native ClipboardChangeCount.
-// onRecord is called on the UI goroutine after each new item is stored,
-// so the UI can refresh its list.
+// StartPoller watches the clipboard by periodically reading its text content
+// and comparing the hash to the last recorded one. onRecord is called on the
+// UI goroutine after each new item is stored, so the UI can refresh its list.
+//
+// This approach avoids ClipboardChangeCount, which returns -1 when the
+// clipboardItems environment flag is false (the default on some platforms).
+// ReadClipboard works regardless of that flag.
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store, onRecord func()) {
 	var mu sync.Mutex
-	lastCount := int64(-1)
-	interval := time.Duration(s.CheckIntervalMS) * time.Millisecond
-	if interval <= 0 {
-		interval = 500 * time.Millisecond
-	}
+	lastHash := ""
+	interval := durationFromMS(s.CheckIntervalMS)
 
-	// check is the polling function; it reads the clipboard change count
-	// and re-schedules itself via AfterFunc.
-	var check func()
-	check = func() {
+	// scheduleNext re-schedules a single check after interval.
+	var scheduleNext func()
+	scheduleNext = func() {
 		if cx.Disposed() {
 			return
 		}
-		cx.ClipboardChangeCount(func(count int64) {
-			if count < 0 {
+		cx.AfterFunc(interval, func() {
+			if cx.Disposed() {
 				return
 			}
-			changed := false
-			mu.Lock()
-			if count != lastCount {
-				lastCount = count
-				changed = true
-			}
-			mu.Unlock()
-
-			if !changed {
-				return
-			}
-
-			// Read the clipboard text on the UI goroutine
+			// Read clipboard text directly; this does not depend on
+			// the clipboardItems environment flag.
 			cx.ReadClipboard(func(text string) {
+				// Always schedule the next tick regardless of result
+				scheduleNext()
+
 				if text == "" {
 					return
 				}
 				hash := contentHash([]byte(text))
-				preview := truncate(text, 80)
-				item := history.Item{
-					Kind:    history.KindText,
-					Text:    text,
-					Preview: preview,
-					Hash:    hash,
+				mu.Lock()
+				if hash == lastHash {
+					mu.Unlock()
+					return
 				}
+				lastHash = hash
+				mu.Unlock()
+
+				// Record the new item
+				item := buildItem(text)
 				store.Record(&item)
 				if onRecord != nil {
 					onRecord()
 				}
 			})
 		})
-		// Re-schedule next poll
-		cx.AfterFunc(interval, check)
 	}
 
-	// Kick off the first check after the interval
-	cx.AfterFunc(interval, check)
+	// Kick off the first check immediately (not after interval)
+	cx.AfterFunc(200*time.Millisecond, func() {
+		scheduleNext()
+	})
+}
+
+// durationFromMS converts milliseconds to a time.Duration, with a minimum
+// of 200ms and default of 500ms when non-positive.
+func durationFromMS(ms int) time.Duration {
+	if ms <= 0 {
+		ms = 500
+	}
+	if ms < 200 {
+		ms = 200
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// buildItem creates a history.Item from clipboard text.
+func buildItem(text string) history.Item {
+	return history.Item{
+		Kind:    history.KindText,
+		Text:    text,
+		Preview: truncate(text, 80),
+		Hash:    contentHash([]byte(text)),
+	}
 }
 
 // contentHash returns a hex SHA-256 hash.
@@ -89,4 +109,39 @@ func truncate(s string, maxChars int) string {
 		return s
 	}
 	return string(runes[:maxChars-1]) + "…"
+}
+
+// FilterItems returns items whose preview contains the query (case-insensitive).
+// When mode is "fuzzy", characters of the query must appear in order.
+func FilterItems(items []history.Item, query, mode string) []history.Item {
+	q := strings.ToLower(query)
+	if q == "" {
+		return items
+	}
+	var result []history.Item
+	for _, it := range items {
+		text := strings.ToLower(it.Preview)
+		if mode == "fuzzy" {
+			if fuzzyMatch(text, q) {
+				result = append(result, it)
+			}
+		} else {
+			if strings.Contains(text, q) {
+				result = append(result, it)
+			}
+		}
+	}
+	return result
+}
+
+// fuzzyMatch checks if all characters of query appear in order in text.
+func fuzzyMatch(text, query string) bool {
+	ti, qi := 0, 0
+	for ti < len(text) && qi < len(query) {
+		if text[ti] == query[qi] {
+			qi++
+		}
+		ti++
+	}
+	return qi == len(query)
 }

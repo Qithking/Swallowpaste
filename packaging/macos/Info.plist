@@ -11,6 +11,8 @@
     <string>dev.thking.swallowpaste</string>
     <key>CFBundleExecutable</key>
     <string>swallowpaste</string>
+    <key>CFBundleIconFile</key>
+    <string>app-icon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

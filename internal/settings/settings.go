@@ -18,7 +18,8 @@ type Settings struct {
 	// CheckIntervalMS is the clipboard poll interval in milliseconds (default 500).
 	CheckIntervalMS int `yaml:"check_interval_ms"`
 	// PopupWidth and PopupHeight are the popup's size in points.
-	PopupWidth, PopupHeight float64 `yaml:"popup_width,popup_height"`
+	PopupWidth  float64 `yaml:"popup_width"`
+	PopupHeight float64 `yaml:"popup_height"`
 	// SearchMode is "exact", "fuzzy", "regex", or "mixed".
 	SearchMode string `yaml:"search_mode"`
 	// PasteAutomatically selects and pastes on activation without modifier.
