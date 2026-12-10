@@ -2,6 +2,11 @@ name: swallowpaste
 id: dev.thking.swallowpaste
 version: 0.1.0
 
+# 应用图标：icns 用于 macOS，png 用于其他平台
+icon:
+  apple: assets/app-icon.icns
+  png: assets/app-icon.png
+
 # 许可证策略：modernc.org/sqlite 是 MPL-2.0 (copyleft)，
 # modernc.org/memory 的 LICENSE-LOGO 无法被自动识别。
 # 将两者加入 allow 列表并设 unknown/copyleft 为 warn。

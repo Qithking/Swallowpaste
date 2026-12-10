@@ -16,8 +16,11 @@ import (
 	"github.com/thking/swallowpaste/internal/ui"
 )
 
-//go:embed assets/tray-icon.png
-var trayIconPNG []byte
+//go:embed assets/tray-icon-light.png
+var trayIconLight []byte
+
+//go:embed assets/tray-icon-dark.png
+var trayIconDark []byte
 
 func main() {
 	// HideDock starts the app out of the Dock (equivalent to LSUIElement=true).
@@ -39,9 +42,15 @@ func main() {
 		// whenever a new item is recorded
 		clipboard.StartPoller(cx, s, store, panel.Refresh)
 
+		// Choose tray icon by system appearance
+		icon := trayIconLight
+		if cx.Dark() {
+			icon = trayIconDark
+		}
+
 		// Create tray icon with custom Swallowpaste PNG icon
 		desktop.NewTray(cx, desktop.TrayOptions{
-			Icon:     trayIconPNG,
+			Icon:     icon,
 			Template: false,
 			Tooltip:  "Swallowpaste — clipboard history",
 			Panel:    panel.Window,
