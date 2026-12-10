@@ -16,8 +16,8 @@ import (
 	"github.com/thking/swallowpaste/internal/ui"
 )
 
-//go:embed assets/clipboard-swallow-icon-small.svg
-var trayIconSVG []byte
+//go:embed assets/tray-icon.png
+var trayIconPNG []byte
 
 func main() {
 	// HideDock starts the app out of the Dock (equivalent to LSUIElement=true).
@@ -39,12 +39,12 @@ func main() {
 		// whenever a new item is recorded
 		clipboard.StartPoller(cx, s, store, panel.Refresh)
 
-		// Create tray icon with a clipboard icon from Lucide
+		// Create tray icon with custom Swallowpaste PNG icon
 		desktop.NewTray(cx, desktop.TrayOptions{
-			View:    trayIconView,
-			Width:   22,
-			Tooltip: "Swallowpaste — clipboard history",
-			Panel:   panel.Window,
+			Icon:     trayIconPNG,
+			Template: false,
+			Tooltip:  "Swallowpaste — clipboard history",
+			Panel:    panel.Window,
 			Menu: func() []desktop.MenuItem {
 				return []desktop.MenuItem{
 					{Label: "About Swallowpaste"},
@@ -63,21 +63,4 @@ func main() {
 			panel.Toggle()
 		})
 	}, nsgo.HideDock())
-}
-
-// trayIconView draws the custom Swallowpaste clipboard icon in the menu bar.
-var trayIconParsed = core.MustParseSVG(trayIconSVG)
-
-func trayIconView(cx *core.Scope) core.Node {
-	return core.View{
-		Class: "flex-row items-center justify-center h-full",
-		Children: []core.Node{
-			core.Icon{
-				SVG: trayIconParsed,
-				StyleFunc: func() core.Style {
-					return core.Style{Width: core.Pt(18), Height: core.Pt(18)}
-				},
-			},
-		},
-	}
 }
