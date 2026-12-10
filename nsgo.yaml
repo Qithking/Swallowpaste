@@ -2,6 +2,18 @@ name: swallowpaste
 id: dev.thking.swallowpaste
 version: 0.1.0
 
+# 许可证策略：modernc.org/sqlite 是 MPL-2.0 (copyleft)，
+# modernc.org/memory 的 LICENSE-LOGO 无法被自动识别。
+# 将两者加入 allow 列表并设 unknown/copyleft 为 warn。
+licenses:
+  unknown: warn
+  copyleft: warn
+  allow:
+    - modernc.org/sqlite
+    - modernc.org/memory
+    - modernc.org/libc
+    - modernc.org/mathutil
+
 dev:
   target: native
   hot_reload: true
