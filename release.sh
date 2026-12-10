@@ -807,7 +807,7 @@ build_local() {
                 return 1
             fi
             platform="macos_universal"
-            echo_info "构建 macOS universal（nsgo build arm64 + amd64, lipo 合并）..."
+            echo_info "构建 macOS universal（nsgo build arm64 + x64, lipo 合并）..."
 
             echo_info "构建 arm64..."
             if ! (cd "$root" && nsgo build --target macos_arm64 2>&1); then
@@ -825,9 +825,9 @@ build_local() {
             fi
             cp "$arm64_bin" /tmp/swallowpaste-arm64
 
-            echo_info "构建 amd64..."
-            if ! (cd "$root" && nsgo build --target macos_amd64 2>&1); then
-                echo_error "amd64 构建失败"
+            echo_info "构建 x64..."
+            if ! (cd "$root" && nsgo build --target macos_x64 2>&1); then
+                echo_error "x64 构建失败"
                 return 1
             fi
             local amd64_bin
@@ -836,7 +836,7 @@ build_local() {
                 amd64_bin=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
             fi
             if [ -z "$amd64_bin" ]; then
-                echo_error "未找到 amd64 构建产物"
+                echo_error "未找到 x64 构建产物"
                 return 1
             fi
 
