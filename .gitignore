@@ -1,28 +1,5 @@
-# Go
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-*.test
-*.out
-go.work
-go.work.sum
-
-# Build
-/dist/
-/build/
-
-# OS
+.nsgo/
+dist/
 .DS_Store
-Thumbs.db
-
-# IDE
-.idea/
-.vscode/
 *.swp
 *.swo
-
-# Secrets
-.env
-.env.local
