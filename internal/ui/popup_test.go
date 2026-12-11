@@ -32,8 +32,8 @@ func TestImageDisplaySize(t *testing.T) {
 	}
 }
 
-// TestFileRowLines 验证文件条目显示文本（第十五轮：前段路径+…+完整文件名
-// 截断，file:// 前缀保留）：每个文件一条，多文件换行分隔。
+// TestFileRowLines 验证文件条目显示文本：每个文件一条完整 file:/// 全路径，
+// 不截断。多文件换行分隔。
 func TestFileRowLines(t *testing.T) {
 	t.Run("单文件短路径原样", func(t *testing.T) {
 		got := fileRowLines([]string{"/Users/t"})
@@ -50,22 +50,12 @@ func TestFileRowLines(t *testing.T) {
 		}
 	})
 
-	t.Run("长路径前后保留中间省略", func(t *testing.T) {
+	t.Run("长路径完整不截断", func(t *testing.T) {
 		long := "/Users/thking/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/l335317965_1e92/msg/file/2026-12/德缘社区计划生育特殊家庭特别扶助政策告知书.docx"
 		got := fileRowLines([]string{long})
-		want := "file://" + truncatePathMiddle(long, fileRowMaxWidth)
+		want := "file://" + long
 		if got != want {
-			t.Fatalf("长路径 = %q, 期望 %q", got, want)
-		}
-		// 该文件名显示宽 47 > 42：走尾部兜底（…+文件名尾段），扩展名可见
-		if !strings.HasPrefix(got, "file://…") {
-			t.Fatalf("超长中文路径应尾部兜底（file://…开头）, got %q", got)
-		}
-		if !strings.HasSuffix(got, ".docx") {
-			t.Fatalf("兜底应保留扩展名, got %q", got)
-		}
-		if w := displayWidth(strings.TrimPrefix(got, "file://")); w > fileRowMaxWidth {
-			t.Fatalf("截断结果显示宽 %d 超上限 %d", w, fileRowMaxWidth)
+			t.Fatalf("长路径应完整不截断 = %q, 期望 %q", got, want)
 		}
 	})
 

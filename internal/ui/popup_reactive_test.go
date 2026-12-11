@@ -518,18 +518,17 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
-// TestMultiFileRowShowsAllPaths 验证（第十五轮）：多文件条目在列表行
-// 每文件一行显示（file:// 前缀保留），短路径完整、长路径按
-// 前段+…+完整文件名截断。
+// TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行
+// 每文件一行显示完整 file:/// 全路径（不截断）。
 func TestMultiFileRowShowsAllPaths(t *testing.T) {
 	item := history.Item{
 		ID:   1,
 		Kind: history.KindFile,
 		FilePath: "/Users/thking/assets/clipboard-swallow-icon.svg",
 		Files: []string{
-			"/Users/thking/assets/clipboard-swallow-icon.svg", // 显示宽 47，截断（第十七轮 maxW 42）
-			"/Users/thking/assets/tray-icon-dark.png",         // 39，原样
-			"/Users/thking/assets/tray-icon-light.png",        // 40，原样
+			"/Users/thking/assets/clipboard-swallow-icon.svg",
+			"/Users/thking/assets/tray-icon-dark.png",
+			"/Users/thking/assets/tray-icon-light.png",
 		},
 		Preview: "3 个文件",
 	}
@@ -539,14 +538,10 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	// 长路径（显示宽 47）：head 预算 = 42 - 26(文件名) - 2(…) = 14
-	if !app.Exists("text:file:///Users/thking/…clipboard-swallow-icon.svg") {
-		t.Fatal("长路径应显示为 前段+…+完整文件名（file:///Users/thking/…clipboard-swallow-icon.svg）")
-	}
-	// 短路径原样
-	for _, p := range item.Files[1:] {
+	// 每个文件路径完整显示（file:/// + 全路径，不截断）
+	for _, p := range item.Files {
 		if !app.Exists("text:file://" + p) {
-			t.Fatalf("短路径应原样显示 file://%s", p)
+			t.Fatalf("路径应完整显示 file://%s", p)
 		}
 	}
 }

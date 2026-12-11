@@ -870,7 +870,13 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			maxWidth += previewWidthPt
 			rootChildren = []core.Node{
 				p.buildPreviewCol(cx, filtered), // 左：预览列（内层 Dynamic，固定 300）
-				mainColumn,                      // 右：主列（固定宽，恒不动）
+				// 预览列与主列之间的竖线分割（第二十轮问题4）
+				core.View{Style: core.Style{
+					Width:        core.Pt(1),
+					AlignSelf:    core.AlignStretch,
+					Background:   p.borderColor(),
+				}},
+				mainColumn, // 右：主列（固定宽，恒不动）
 			}
 		}
 
@@ -1152,9 +1158,10 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
 	children = append(children, core.Text{
 		Content: title,
-		// 第十七轮：每文件一行不折行——多文件经 \n 分行仍正常换行，
-		// 单行超宽由 truncatePathMiddle 截断，此处 MaxLines 为双保险兜底
-		MaxLines: 1,
+		// 每文件一行不折行——多文件经 \n 分行仍正常换行，
+		// 单行超宽由 EllipsizeMiddle 自然截断（前后保留、中间省略）
+		MaxLines:      1,
+		EllipsizeMode: core.EllipsizeMiddle,
 		Style: core.Style{
 			FontSize: 13,
 			FlexGrow: 1,
@@ -1195,7 +1202,15 @@ func (p *PopupState) rowBadge(it history.Item, index int, color core.Color, m mo
 		}, true
 	}
 	if index >= 9 {
-		return nil, false
+		// 超过 9 项无快捷键时返回空白占位徽章：与有徽章行同宽度（Margin 0,8 +
+		// 文字宽估算），使右侧内容列与上方有徽章行对齐
+		return &core.Text{
+			Content: "",
+			Style: core.Style{
+			FontSize: 11,
+			Margin:   core.Symmetric(0, 8),
+			},
+		}, true
 	}
 	return &core.Text{
 		Content: fmt.Sprintf("%s%d", prefix, index+1),
@@ -1214,7 +1229,8 @@ func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent)
 }
 
 // rowViewH 行容器变体：h>0 固定行高；h<=0 行高随内容自适应（多文件全路径
-// 多行显示，第十轮问题2）。
+// 多行显示，第十轮问题2）。h<=0 时加垂直内边距 2pt，使自适应行（文件行）
+// 上下不紧贴相邻行（第二十轮问题2）。
 func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent), h float64) core.View {
 	st := core.Style{
 		Direction:  core.Row,
@@ -1224,6 +1240,8 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 	}
 	if h > 0 {
 		st.Height = core.Pt(core.Points(h))
+	} else {
+		st.Padding = core.Symmetric(2, 4) // 自适应行上下留 2pt 间距
 	}
 	return core.View{
 		OnMouseEnter: onEnter,
@@ -1305,6 +1323,7 @@ func (p *PopupState) sourceIcon(it history.Item) *core.Image {
 
 // buildImageRow 创建图片条目行（参考截图）：
 // 行内缩略图（横图约两行高，Contain 适配，竖图自然更窄），行尾快捷键徽章。
+// 布局与标准行（rowViewH）对齐：水平 padding 4、Gap 6，应用图标左缘一致。
 func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	// 徽章恒用辅助色（第九轮问题1：行内容不读取光标，颜色原生切换）
 	badgeColor := p.textBadge()
@@ -1327,17 +1346,9 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 		children = append(children, *badge)
 	}
 
-	return core.View{
-		TestID:       "row-" + strconv.Itoa(index), // 测试定位：悬停跟随
-		OnMouseEnter: p.hoverFollow(it),
-		Style: core.Style{
-			Direction:  core.Row,
-			AlignItems: core.AlignCenter,
-			Padding:    core.Symmetric(4, 8),
-			Gap:        4,
-		},
-		Children: children,
-	}
+	row := p.rowViewH(children, p.hoverFollow(it), 0)
+	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	return row
 }
 
 // 图片行显示尺寸上限：高按设置值，宽约占面板宽度六成
@@ -1358,13 +1369,13 @@ func imageDisplaySize(w, h int, maxH, maxW float64) (float64, float64) {
 // 第十七轮 40→42：路径单行不折行（MaxLines:1）后「中间省略部分多处理一些」。
 const fileRowMaxWidth = 42
 
-// fileRowLines 返回文件条目行的显示文本（第十五轮）：每个文件一条
-// file:/// 路径，超长按前段+…+完整文件名截断（fileRowMaxWidth），
-// 多文件换行分隔。点击复制仍用条目原始路径（Kind 识别不受显示影响）。
+// fileRowLines 返回文件条目行的显示文本：每个文件一条完整 file:/// 全路径，
+// 不截断。超长由 MaxLines + TextOverflow 自然处理。多文件换行分隔。
+// 点击复制仍用条目原始路径（Kind 识别不受显示影响）。
 func fileRowLines(paths []string) string {
 	lines := make([]string, len(paths))
 	for i, p := range paths {
-		lines[i] = "file://" + truncatePathMiddle(p, fileRowMaxWidth)
+		lines[i] = "file://" + p
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1557,9 +1568,13 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 		} else {
 			p.requestThumb(paths[0])
 		}
-		// 全部文件的完整 file:/// 全路径（每行一条，第十轮问题2）
+		// 全部文件的完整 file:/// 全路径（每行一条，预览不截断显示全路径）
+		fullLines := make([]string, len(paths))
+		for i, p := range paths {
+			fullLines[i] = "file://" + p
+		}
 		children = append(children, core.Text{
-			Content: fileRowLines(paths),
+			Content: strings.Join(fullLines, "\n"),
 			Style:   core.Style{FontSize: 12, Color: p.textPrimary()},
 		})
 		content = core.View{
