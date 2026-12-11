@@ -373,6 +373,60 @@ func TestPreviewPanelStructure(t *testing.T) {
 	}
 }
 
+// ─── 第二十轮回归测试 ───
+
+// TestPreviewTextSelectable 验证（第二十轮问题2）：预览面板中间部分的
+// 文本内容支持用户选择复制——core.Text 设置 Selectable: SelectableOn，
+// 用户可鼠标选择文本并 ⌘C 复制。
+func TestPreviewTextSelectable(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindText, Preview: "摘要", Text: "可复制的全文内容"},
+		})
+		st.s.ShowFooter = false
+		st.preview.Set(true)
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+
+	// 找到预览面板中的文本节点
+	textNode := app.Find("text:可复制的全文内容")
+	if textNode == nil {
+		t.Fatal("预览面板应显示文本内容")
+	}
+	// 验证文本节点可选择（SelectableOn）
+	if textNode.Props.Selectable != core.SelectableOn {
+		t.Fatalf("预览面板文本应可选择（SelectableOn），got %v", textNode.Props.Selectable)
+	}
+}
+
+// TestPanelHeightChangeDoesNotRefireShow 验证（第二十轮问题1）：拖动把手
+// panelH.Set 不应触发 onPanelShown（否则 showAligned 反复重摆面板 → 闪烁）。
+// panelH 只在 StyleFunc（renderEffect）中读取，不触发 buildContent Dynamic
+// 重建，也不会让 watchShown 重新执行。
+func TestPanelHeightChangeDoesNotRefireShow(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 模拟面板已显示（shownFired 置位）
+	app.Post(func() { st.shownFired = true })
+	app.Settle()
+
+	// 模拟拖动：panelH 变化
+	app.Post(func() { st.panelH.Set(600) })
+	app.Settle()
+
+	// panelH 变化不应重置 shownFired（即不应重新触发 onPanelShown）
+	if !st.shownFired {
+		t.Fatal("panelH 变化不应重置 shownFired（否则 onPanelShown 反复触发导致面板闪烁）")
+	}
+}
+
 // ─── 第十三轮回归测试 ───
 
 // TestPreviewToggleNotClosedByWatchShown 验证（第十三轮回归）：面板显示
@@ -685,10 +739,11 @@ func TestDragThrottleFiresOnInterval(t *testing.T) {
 	}
 }
 
-// TestDragPanThrottlesUpdatesButEndsExactly 验证（第十九轮）：把手 OnPan
-// GestureChanged 在节流间隔内不 Set（panelH 保持上一次的值，不累积误差——
-// Set 的是 dragStartH+Translation 绝对值）；间隔到达后放行；GestureEnded
-// 无条件 Set 最终值（拖动最后一段不被节流吞掉）并存盘。
+// TestDragPanThrottlesUpdatesButEndsExactly 验证（第十九轮 + 第二十轮闪动修复）：
+// 把手 OnPan 用 PagePosition.Y（surface 坐标系，相对内容顶边）的增量驱动
+// 高度——避免 Translation 的窗口坐标系原点移动误差（闪动根因）。
+// GestureChanged 在节流间隔内不 Set；间隔到达后放行；GestureEnded 无条件
+// Set 最终值并存盘。
 func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	// GestureEnded 会 settings.Save，HOME 指向临时目录避免碰真实配置
 	t.Setenv("HOME", t.TempDir())
@@ -704,39 +759,131 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatal("把手应配置 OnPan 回调")
 	}
 
-	// 会话首个 Changed：立即生效（Began 重置节流）
-	pan(core.PanEvent{Phase: core.GestureBegan})
-	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 60}})
+	// 会话首个 Changed：立即生效（Began 重置节流，lastPageY 记录起点）
+	pan(core.PanEvent{Phase: core.GestureBegan, PagePosition: core.Point{Y: 0}})
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 60}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
 		t.Fatalf("首个 Changed 应立即 Set：起始 240+60=300，got %v", got)
 	}
 
-	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300。
+	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300，lastPageY 不更新。
 	// （显式拨 last 为当前时刻：Settle 真实耗时不可控可能超过间隔，
 	// 拨回保证本次断言只考察「间隔内拦截」这一行为）
 	st.drag.last = time.Now()
-	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 120}})
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
-		t.Fatalf("节流间隔内的 Changed 不应 Set（保持 300，不累积误差），got %v", got)
+		t.Fatalf("节流间隔内的 Changed 不应 Set（保持 300），got %v", got)
 	}
 
-	// 拨动节流时间到间隔之外：放行
+	// 拨动节流时间到间隔之外：放行。lastPageY 仍为 60（上次放行时），
+	// deltaY = 180-60 = 120，h = 300+120 = 420
 	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
-	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 180}})
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 180}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 420 {
-		t.Fatalf("间隔到达后的 Changed 应放行：240+180=420，got %v", got)
+		t.Fatalf("间隔到达后的 Changed 应放行：300+(180-60)=420，got %v", got)
 	}
 
-	// Ended：无条件落位最终值
-	pan(core.PanEvent{Phase: core.GestureEnded, Translation: core.Point{Y: 240}})
+	// Ended：无条件落位最终值。deltaY = 240-180 = 60，h = 420+60 = 480
+	pan(core.PanEvent{Phase: core.GestureEnded, PagePosition: core.Point{Y: 240}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 480 {
-		t.Fatalf("GestureEnded 应无条件 Set 最终值：240+240=480，got %v", got)
+		t.Fatalf("GestureEnded 应无条件 Set 最终值：420+(240-180)=480，got %v", got)
 	}
 	if st.s.PopupHeight != 480 {
 		t.Fatalf("GestureEnded 应存盘 PopupHeight，got %v", st.s.PopupHeight)
+	}
+}
+
+// ─── 第二十轮回归：PagePosition 增量驱动不振荡 ───
+
+// TestDragPagePositionDeltaNoOscillation 回归（第二十轮闪动根因）：
+// 模拟真实拖动序列——鼠标下移后窗口高度增加，此时 Translation 因窗口
+// 坐标系原点下移而补偿（减小），但 PagePosition（surface 坐标系，相对
+// 内容顶边）不变。用 PagePosition 增量驱动时 panelH 不振荡；用 Translation
+// 绝对值（dragStartH+Translation）会振荡（回到 dragStartH）。
+func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
+		return st.buildResizeHandle()
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	pan := st.buildResizeHandle().(core.View).OnPan
+	if pan == nil {
+		t.Fatal("把手应配置 OnPan 回调")
+	}
+
+	// Began：起点 PagePosition.Y=0，panelH=240
+	pan(core.PanEvent{Phase: core.GestureBegan, PagePosition: core.Point{Y: 0}})
+	app.Settle()
+
+	// 鼠标下移 60：PagePosition.Y=60 → panelH=300
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 60}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("鼠标下移 60 后 panelH 应为 300，got %v", got)
+	}
+
+	// 窗口高度增加 60（PlaceBottom 顶边固定，底边下移）：
+	// Translation.Y 补偿为 0（窗口坐标系原点下移抵消鼠标位移），
+	// 但 PagePosition.Y 不变（相对内容顶边）。
+	// 用 PagePosition 增量驱动：deltaY=0 → panelH 保持 300（不振荡）。
+	// 用 Translation 绝对值会振荡回 240。
+	st.drag.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
+	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 0}, PagePosition: core.Point{Y: 60}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("窗口高度增加后 PagePosition 不变，panelH 应保持 300（不振荡），got %v（振荡根因：Translation 窗口坐标系原点移动）", got)
+	}
+
+	// 鼠标再下移 60：PagePosition.Y=120 → panelH=360
+	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 360 {
+		t.Fatalf("鼠标再下移 60 后 panelH 应为 360，got %v", got)
+	}
+}
+
+// ─── 第二十轮回归：拖动时内容根宽度稳定 ───
+
+// TestPanelHChangeKeepsContentWidth 回归（第二十轮问题3）：连续改变 panelH
+// 时内容根宽度必须恒定（350pt）。若宽度波动，fitPanel 重算 panelOrigin 时
+// X = anchor.X + (anchor.W - size.W)/2 会左右跳，表现为拖动闪动。
+func TestPanelHChangeKeepsContentWidth(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲"),
+			testItem(2, "第二条乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙"),
+			testItem(3, "第三条丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙"),
+		})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	main := app.Find("id:mainColumn")
+	if main == nil {
+		t.Fatal("未找到 mainColumn")
+	}
+	root := main.Parent
+	if root == nil {
+		t.Fatal("mainColumn 无父节点")
+	}
+	wantW := root.Frame.Size.Width
+	for _, h := range []float64{300, 400, 500, 600, 240} {
+		app.Post(func() { st.panelH.Set(h) })
+		app.Settle()
+		if got := root.Frame.Size.Width; got != wantW {
+			t.Fatalf("panelH=%v 内容根宽度波动：%v → %v（闪动根因）", h, wantW, got)
+		}
+		if got := float64(root.Frame.Size.Height); got != h {
+			t.Fatalf("panelH=%v 内容根高度应随动：got %v", h, got)
+		}
 	}
 }

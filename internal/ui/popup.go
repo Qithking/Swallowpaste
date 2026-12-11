@@ -91,6 +91,12 @@ type PopupState struct {
 	// dragStartH 拖动把手会话开始时的高度（GestureBegan 记录，松手存盘用）
 	dragStartH float64
 
+	// lastPageY 把手会话中上一次 GestureChanged/Ended 的 PagePosition.Y
+	// （surface 坐标系，相对内容顶边）。用于把 PanEvent.Translation 的
+	// 窗口坐标系误差替换为 surface 坐标增量——窗口高度变化时窗口坐标系
+	// 原点随底边移动，Translation 反馈振荡（闪动根因，第二十轮）
+	lastPageY float64
+
 	// drag 拖动节流器（第十九轮）：GestureChanged 按 dragThrottleInterval
 	// 间隔放行 Set——每次高度变化触发主线程同步等待引擎+全画布重绘，逐事件
 	// Set 的单轮成本超过帧预算导致拖动掉帧
@@ -318,17 +324,23 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			switch e.Phase {
 			case core.GestureBegan:
 				p.dragStartH = p.panelH.Get()
+				p.lastPageY = float64(e.PagePosition.Y)
 				// 重置节流：新会话首个 Changed 立即生效
 				p.drag.last = time.Time{}
 			case core.GestureChanged:
-				// 向下拖 Translation.Y 为正 → 面板变高。节流放行才 Set
-				// （Set 的是绝对值不累积误差；间隔内的中间值由下次放行
-				// 或 Ended 最终值补上，见第十九轮）
+				// 用 PagePosition.Y（surface 坐标系，相对内容顶边）的增量
+				// 驱动高度：窗口高度变化时窗口坐标系原点随底边移动，
+				// Translation 含原点移动误差会反馈振荡（闪动根因）。
+				// PagePosition 相对内容顶边，不受窗口高度变化影响。
+				// 节流放行才 Set；间隔内的中间值由下次放行或 Ended 补上。
 				if p.drag.fire(time.Now()) {
-					p.panelH.Set(clampPanelH(p.dragStartH + float64(e.Translation.Y)))
+					h := clampPanelH(p.panelH.Get() + float64(e.PagePosition.Y-core.Points(p.lastPageY)))
+					p.lastPageY = float64(e.PagePosition.Y)
+					p.panelH.Set(h)
 				}
 			case core.GestureEnded:
-				h := clampPanelH(p.dragStartH + float64(e.Translation.Y))
+				h := clampPanelH(p.panelH.Get() + float64(e.PagePosition.Y-core.Points(p.lastPageY)))
+				p.lastPageY = float64(e.PagePosition.Y)
 				p.panelH.Set(h)
 				p.s.PopupHeight = h
 				_ = settings.Save(p.s)
@@ -1558,6 +1570,8 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 		content = core.Text{
 			Content: it.Text,
 			Style:   core.Style{FontSize: 13, Color: p.textPrimary()},
+			// 用户可鼠标选择文本并 ⌘C 复制（第二十轮问题2）
+			Selectable: core.SelectableOn,
 		}
 	}
 	return core.Scroll{
