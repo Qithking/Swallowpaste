@@ -20,11 +20,12 @@ get_remote_info() {
 REPO_NAME="${RELEASE_REPO_NAME:-$(get_remote_info || echo "thking/Swallowpaste")}"
 
 # 版本号权威来源：nsgo.yaml 的 version 字段
+# 注意：BSD sed 的 -E 不支持 \s，必须用 [[:space:]]（否则版本号带 "version: " 前缀）
 get_app_version() {
     local yaml
     yaml="$(dirname "${BASH_SOURCE[0]}")/nsgo.yaml"
     grep -m1 '^version:' "$yaml" 2>/dev/null | \
-        sed -E 's/.*:\s*([0-9]+\.[0-9]+\.[0-9]+).*/\1/' || echo "0.1.0"
+        sed -E 's/.*:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/' || echo "0.1.0"
 }
 
 # 颜色输出
@@ -786,8 +787,9 @@ make_macos_dmg() {
     # 等待设备释放
     sleep 1
 
-    # 步骤4: 转换为压缩只读 DMG
-    hdiutil convert "$rw_dmg" -ov -format UDZO -o "$dmg_path" > /dev/null 2>&1
+    # 步骤4: 转换为压缩只读 DMG（ULMO/LZMA：比 UDZO/zlib 小约 25%，
+    # universal dmg 16MB→12MB；需 macOS 10.15+，需用户确认后采用）
+    hdiutil convert "$rw_dmg" -ov -format ULMO -o "$dmg_path" > /dev/null 2>&1
 
     # 步骤5: 为最终 DMG 文件本身设置自定义图标属性
     if [ -f "$icon_src" ] && command -v SetFile &> /dev/null; then
@@ -839,8 +841,8 @@ set_dmg_icon() {
     # 如果仍有残留挂载，再次尝试卸载
     hdiutil detach "$mnt" -force -quiet 2>/dev/null || true
 
-    # 步骤5: 重新压缩回 UDZO（覆盖原文件）
-    hdiutil convert "$rw_dmg" -ov -format UDZO -o "$dmg" > /dev/null 2>&1 || true
+    # 步骤5: 重新压缩回 ULMO（与发布产物格式一致，覆盖原文件）
+    hdiutil convert "$rw_dmg" -ov -format ULMO -o "$dmg" > /dev/null 2>&1 || true
 
     # 步骤6: 设置 DMG 文件本身的自定义图标属性
     SetFile -a C "$dmg" 2>/dev/null || true
