@@ -80,3 +80,32 @@ func TestImageCacheConcurrent(t *testing.T) {
 		t.Errorf("缓存 size = %d, want <= 8", size)
 	}
 }
+
+// TestImageCacheClear 验证（第十六轮内存优化）：面板隐藏时清空缓存——
+// 条目、访问序与失败标记全部清空，之后 get 未命中、可重新加载。
+func TestImageCacheClear(t *testing.T) {
+	c := newImageCache(4)
+	c.put(1, []byte("a"))
+	c.put(2, []byte("b"))
+	c.markFailed(3)
+
+	c.Clear()
+
+	if got := c.size(); got != 0 {
+		t.Errorf("Clear 后 size = %d, want 0", got)
+	}
+	if _, ok := c.get(1); ok {
+		t.Error("Clear 后 get(1) 应未命中")
+	}
+	if _, ok := c.get(2); ok {
+		t.Error("Clear 后 get(2) 应未命中")
+	}
+	if c.hasFailed(3) {
+		t.Error("Clear 后失败标记应清空")
+	}
+	// 清空后可重新写入
+	c.put(4, []byte("d"))
+	if data, ok := c.get(4); !ok || string(data) != "d" {
+		t.Errorf("Clear 后重新 put/get = (%q, %v), want (d, true)", data, ok)
+	}
+}

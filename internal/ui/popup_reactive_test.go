@@ -17,6 +17,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -37,6 +38,9 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
 		s:           s,
 		settingsSig: core.NewSignal(cx, s),
+		// 面板最大高度信号（第十七轮）：buildContent 内容根 MaxHeight 跟踪读，
+		// 测试设置未配 PopupHeight，钳到下限 240（不影响内容布局断言）
+		panelH:      core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		dark:        cx.Dark(),
 		items:       core.NewSignalFunc(cx, items, nil),
 		search:      core.NewSignal(cx, ""),
@@ -369,6 +373,62 @@ func TestPreviewPanelStructure(t *testing.T) {
 	}
 }
 
+// ─── 第十三轮回归测试 ───
+
+// TestPreviewToggleNotClosedByWatchShown 验证（第十三轮回归）：面板显示
+// 期间点击预览按钮，预览必须保持展开。
+//
+// 回归链条：togglePreview → preview.Set(true) 触发外层 buildContent 全量
+// 重建（nsgo mountDynamic 每次 clear+mount），watchShown 哨兵随树重建重新
+// 执行，此时 panel.Visible() 为 true 又误触发 onPanelShown → resetForShow
+// 把刚展开的预览关闭（第十轮给 onPanelShown 加 resetForShow 后引入）。
+// 修复语义：watchShown 只在「隐藏→显示」转变时触发一次，树重建不重复触发。
+func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
+	// onPanelShown → refresh → store.ListMeta 需要真实 store；HOME 指向临时
+	// 目录使 OpenStore 在隔离位置建库（不碰用户真实数据库）
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		st.s.ShowFooter = false
+		st.store = history.OpenStore(20)
+		// nsgotest 不驱动隐藏 panel surface（Show 不生效），用普通窗口
+		// 等价模拟面板：watchShown 只读 Visible()，窗口类型无关；
+		// buildContent（含 watchShown 哨兵）是该窗口的内容，与真实结构一致
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	// nsgotest 环境限制：panel.Hide/Show 不驱动窗口 surface 重算（跨 surface
+	// 信号传播失效），无法用 Hide→Show 模拟「打开面板」。改用 preview.Set(true)
+	// 驱动一次「面板显示状态下的树重建」——等价真实平台 Show 后 visible 信号
+	// 让 watchShown 首次置位 shownFired 并调度 onPanelShown；onPanelShown 的
+	// resetForShow 随即把预览收回（回到初始态，重置语义顺带得到验证）
+	app.Post(func() { st.preview.Set(true) })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("前置：onPanelShown 的重置语义应把预览收回初始态")
+	}
+
+	// 回归场景：面板显示期间点击预览按钮（togglePreview 真实路径）。
+	// 未修复时 preview.Set 触发 buildContent 全量重建 → watchShown 重新执行
+	// （Visible()==true）→ 误调度 onPanelShown → resetForShow 关闭刚展开的预览
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	if !st.preview.Get() {
+		t.Fatal("面板显示期间点击预览按钮，预览应保持展开（第十三轮回归：watchShown 随树重建误触发 onPanelShown → resetForShow 关闭预览）")
+	}
+}
+
 // ─── 第十轮回归测试 ───
 
 // TestResetForShow 验证（第十轮问题1）：面板每次显示时展开状态重置为初始
@@ -404,17 +464,18 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
-// TestMultiFileRowShowsAllPaths 验证（第十轮问题2）：多文件条目在列表行
-// 显示每个文件的完整 file:/// 全路径（每行一条，不省略）。
+// TestMultiFileRowShowsAllPaths 验证（第十五轮）：多文件条目在列表行
+// 每文件一行显示（file:// 前缀保留），短路径完整、长路径按
+// 前段+…+完整文件名截断。
 func TestMultiFileRowShowsAllPaths(t *testing.T) {
 	item := history.Item{
 		ID:   1,
 		Kind: history.KindFile,
 		FilePath: "/Users/thking/assets/clipboard-swallow-icon.svg",
 		Files: []string{
-			"/Users/thking/assets/clipboard-swallow-icon.svg",
-			"/Users/thking/assets/tray-icon-dark.png",
-			"/Users/thking/assets/tray-icon-light.png",
+			"/Users/thking/assets/clipboard-swallow-icon.svg", // 显示宽 47，截断（第十七轮 maxW 42）
+			"/Users/thking/assets/tray-icon-dark.png",         // 39，原样
+			"/Users/thking/assets/tray-icon-light.png",        // 40，原样
 		},
 		Preview: "3 个文件",
 	}
@@ -424,9 +485,14 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	for _, p := range item.Files {
+	// 长路径（显示宽 47）：head 预算 = 42 - 26(文件名) - 2(…) = 14
+	if !app.Exists("text:file:///Users/thking/…clipboard-swallow-icon.svg") {
+		t.Fatal("长路径应显示为 前段+…+完整文件名（file:///Users/thking/…clipboard-swallow-icon.svg）")
+	}
+	// 短路径原样
+	for _, p := range item.Files[1:] {
 		if !app.Exists("text:file://" + p) {
-			t.Fatalf("列表行应显示文件全路径 file://%s（问题2：多文件路径未逐行显示）", p)
+			t.Fatalf("短路径应原样显示 file://%s", p)
 		}
 	}
 }
@@ -472,5 +538,205 @@ func TestClickFileItemCopiesFiles(t *testing.T) {
 
 	if app.Clipboard != "文本条目乙" {
 		t.Fatalf("点击文本条目应复制其文本内容，got %q", app.Clipboard)
+	}
+}
+
+// ─── 第十八轮（TDD 红灯）───
+
+// TestPanelHeightChangeKeepsRowNodes 验证（第十八轮问题1）：拖动把手
+// panelH.Set 只做样式级更新（MaxHeight 经 StyleFunc 在 renderEffect 中读取），
+// 不得重建列表行节点。r17 实现 MaxHeight 在 buildContent Dynamic 内直接读，
+// 每次 GestureChanged 的 Set 触发 mountDynamic 全量 clear+mount（整树重建）
+// ——拖动卡顿的根因。
+func TestPanelHeightChangeKeepsRowNodes(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲"),
+			testItem(2, "第二条乙"),
+		})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	before := app.Find("text:第一条甲")
+	if before == nil {
+		t.Fatal("初始应渲染第一行文字")
+	}
+
+	// 模拟拖动把手：panelH 变化（真实路径为 OnPan GestureChanged 实时 Set）
+	app.Post(func() { st.panelH.Set(600) })
+	app.Settle()
+
+	after := app.Find("text:第一条甲")
+	if after == nil {
+		t.Fatal("panelH 变化后第一行文字应仍存在")
+	}
+	if before.ID != after.ID {
+		t.Fatal("panelH 变化重建了列表行节点（问题1：MaxHeight 在 Dynamic 内直接读导致整树重建，拖动卡顿；应改为 StyleFunc 样式级更新）")
+	}
+}
+
+// TestRowMarginsTightened 验证（第十八轮问题2）：列表边距三层收紧——
+// 列表容器 (6,6)→(4,4)、行 cell (0,5)→(0,2)、行内容 (0,8)→(0,4)，
+// 每侧总边距 19pt→10pt。
+func TestRowMarginsTightened(t *testing.T) {
+	var st *PopupState
+	var list base.List
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
+		list = st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(base.List)
+		return list
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	if list.ListStyle.Padding != core.Symmetric(4, 4) {
+		t.Fatalf("列表容器内边距应为 (4,4)，got %v", list.ListStyle.Padding)
+	}
+	if list.ItemStyleFunc == nil {
+		t.Fatal("列表应配置 ItemStyleFunc")
+	}
+	if got := list.ItemStyleFunc().Padding; got != core.Symmetric(0, 2) {
+		t.Fatalf("行 cell 内边距应为 (0,2)，got %v", got)
+	}
+	row := st.rowView(nil, nil)
+	if row.Style.Padding != core.Symmetric(0, 4) {
+		t.Fatalf("行内容内边距应为 (0,4)，got %v", row.Style.Padding)
+	}
+}
+
+// TestRowHoverShowsAccentBackground 验证（第十八轮问题3）：蓝色选中背景
+// 样式（accentBg）应用在 hover 状态上——鼠标悬停行显示同款蓝背景（用户
+// 澄清：「状态」=蓝色背景样式，改为 hover 时显示）。样式级状态切换，
+// 与 Selected 同机制，不重建行。
+func TestRowHoverShowsAccentBackground(t *testing.T) {
+	var st *PopupState
+	var list base.List
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
+		list = st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(base.List)
+		return list
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	hover := list.ItemStyleFunc().Hover
+	if hover == nil {
+		t.Fatal("行样式应配置 Hover 子样式（蓝色背景改为 hover 时显示）")
+	}
+	if hover.Background != accentBg {
+		t.Fatalf("Hover 背景应为 accentBg（蓝色选中样式），got %v", hover.Background)
+	}
+	if hover.Color != accentText {
+		t.Fatalf("Hover 前景应为 accentText，got %v", hover.Color)
+	}
+}
+
+// TestClickRowCopiesAndCloses 验证（第十八轮问题2）：单击列表行直接复制
+// 该条目内容并清空搜索词（面板关闭逻辑与 activateWith 尾部一致，测试环境
+// panel 为 nil 时跳过 Hide）。base.List 桌面语义单击仅选中，行 View 的
+// OnPress 补上单击复制。
+func TestClickRowCopiesAndCloses(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			testItem(1, "第一条甲"),
+			testItem(2, "第二条乙"),
+		})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 先输入搜索词（模拟使用中状态），再单击第一行
+	app.Post(func() { st.search.Set("甲") })
+	app.Settle()
+
+	app.Press("id:row-0")
+	app.Settle()
+
+	if app.Clipboard != "第一条甲" {
+		t.Fatalf("单击列表行应直接复制该条目内容，got %q（问题2：单击只选中不复制）", app.Clipboard)
+	}
+	if st.search.Get() != "" {
+		t.Fatalf("单击复制后搜索词应清空（与激活动作一致），got %q", st.search.Get())
+	}
+}
+
+// ─── 第十九轮（TDD 红灯）───
+
+// TestDragThrottleFiresOnInterval 验证（第十九轮）：拖动节流器纯逻辑——
+// 间隔内 fire 拦截（吞掉高频手势事件，降低 frame 变化频率：每次面板 frame
+// 变化都触发主线程同步等待引擎 ≤16ms + 全画布毛玻璃重绘 + 系统 hit test，
+// 单轮成本超过帧预算导致拖动掉帧），到达间隔放行并记录时间。
+func TestDragThrottleFiresOnInterval(t *testing.T) {
+	var th dragThrottle
+	if dragThrottleInterval < 20*time.Millisecond {
+		t.Fatalf("节流间隔应 ≥20ms（覆盖单轮 resize 等待+重绘成本），got %v", dragThrottleInterval)
+	}
+
+	base := time.Now()
+	if !th.fire(base) {
+		t.Fatal("零值 last 的首次 fire 应放行（GestureBegan 重置后首个 Changed 立即生效）")
+	}
+	if th.fire(base.Add(dragThrottleInterval - time.Millisecond)) {
+		t.Fatal("间隔内 fire 应拦截（节流降低高度更新频率）")
+	}
+	if !th.fire(base.Add(dragThrottleInterval)) {
+		t.Fatal("到达间隔应放行")
+	}
+}
+
+// TestDragPanThrottlesUpdatesButEndsExactly 验证（第十九轮）：把手 OnPan
+// GestureChanged 在节流间隔内不 Set（panelH 保持上一次的值，不累积误差——
+// Set 的是 dragStartH+Translation 绝对值）；间隔到达后放行；GestureEnded
+// 无条件 Set 最终值（拖动最后一段不被节流吞掉）并存盘。
+func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
+	// GestureEnded 会 settings.Save，HOME 指向临时目录避免碰真实配置
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
+		return st.buildResizeHandle()
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	pan := st.buildResizeHandle().(core.View).OnPan
+	if pan == nil {
+		t.Fatal("把手应配置 OnPan 回调")
+	}
+
+	// 会话首个 Changed：立即生效（Began 重置节流）
+	pan(core.PanEvent{Phase: core.GestureBegan})
+	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 60}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("首个 Changed 应立即 Set：起始 240+60=300，got %v", got)
+	}
+
+	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300。
+	// （显式拨 last 为当前时刻：Settle 真实耗时不可控可能超过间隔，
+	// 拨回保证本次断言只考察「间隔内拦截」这一行为）
+	st.drag.last = time.Now()
+	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 120}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("节流间隔内的 Changed 不应 Set（保持 300，不累积误差），got %v", got)
+	}
+
+	// 拨动节流时间到间隔之外：放行
+	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 180}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 420 {
+		t.Fatalf("间隔到达后的 Changed 应放行：240+180=420，got %v", got)
+	}
+
+	// Ended：无条件落位最终值
+	pan(core.PanEvent{Phase: core.GestureEnded, Translation: core.Point{Y: 240}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 480 {
+		t.Fatalf("GestureEnded 应无条件 Set 最终值：240+240=480，got %v", got)
+	}
+	if st.s.PopupHeight != 480 {
+		t.Fatalf("GestureEnded 应存盘 PopupHeight，got %v", st.s.PopupHeight)
 	}
 }

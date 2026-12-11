@@ -5,8 +5,8 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -83,12 +83,30 @@ type PopupState struct {
 	// 条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
 	imgCache *imageCache
 
+	// panelH 面板最大高度信号（第十七轮）：底部拖动把手实时 Set 驱动内容根
+	// MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取
+	// clamp(s.PopupHeight)
+	panelH *core.Signal[float64]
+
+	// dragStartH 拖动把手会话开始时的高度（GestureBegan 记录，松手存盘用）
+	dragStartH float64
+
+	// drag 拖动节流器（第十九轮）：GestureChanged 按 dragThrottleInterval
+	// 间隔放行 Set——每次高度变化触发主线程同步等待引擎+全画布重绘，逐事件
+	// Set 的单轮成本超过帧预算导致拖动掉帧
+	drag dragThrottle
+
 	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新
 	settingsSig *core.Signal[settings.Settings]
 
 	// cycle 模式状态（规范 §11）
 	cycleActive bool      // 弹窗已打开且修饰键仍按住
 	cycleMods   modifiers // 进入 cycle 时的修饰键状态
+
+	// shownFired 面板显示钩子已触发标记（第十三轮回归修复）：preview/
+	// search/settings 等信号变化会重建整棵面板树并重新执行 watchShown，
+	// 若不去重会把刚展开的预览经 onPanelShown→resetForShow 立即关闭
+	shownFired bool
 
 	// 预览自动展开定时器（规范 §7）：光标停留超过延迟后展开预览
 	previewTimer func() bool
@@ -180,13 +198,30 @@ func leftAlignedAnchor(icon core.Bounds, panelW, leftExtend float64) core.Bounds
 	return a
 }
 
-// watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），面板显示
-// 瞬间经 AfterFunc(0) 调度 onPanelShown。托盘 Panel 直显路径没有 Go 侧
-// 回调（TrayOptions.Panel 由平台托管开合），这是统一三个打开路径的钩子。
+// watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），面板从
+// 隐藏变显示的**转变瞬间**经 AfterFunc(0) 调度 onPanelShown（shownFired
+// 去重，第十三轮回归修复）。托盘 Panel 直显路径没有 Go 侧回调（TrayOptions.
+// Panel 由平台托管开合），这是统一三个打开路径的钩子。
+//
+// 为什么必须去重：preview/search/settings 等任何信号变化都会让外层
+// buildContent Dynamic 全量重建树（nsgo mountDynamic 每次 clear+mount，
+// 无节点复用），本 Dynamic 随之重新执行——面板显示期间重建时 Visible()
+// 恒为 true，不去重会重复触发 onPanelShown，把刚展开的预览立即关闭。
 func (p *PopupState) watchShown() core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		if p.panel != nil && p.panel.Visible() {
+		visible := p.panel != nil && p.panel.Visible()
+		if visible && !p.shownFired {
+			p.shownFired = true
+			// 恢复平台图片缓存预算（第十六轮：隐藏时清零驱逐过），先于
+			// 本帧渲染执行，避免图片解码后即被驱逐
+			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 			cx.AfterFunc(0, p.onPanelShown)
+		} else if !visible {
+			if p.shownFired {
+				// 显示→隐藏的转变（第十六轮）：回落内存到最低常驻
+				cx.AfterFunc(0, p.onPanelHidden)
+			}
+			p.shownFired = false
 		}
 		return core.View{Style: core.Style{Width: core.Pt(0), Height: core.Pt(0)}}
 	})
@@ -211,6 +246,103 @@ func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
 	p.closeEditor()
+}
+
+// onPanelHidden 面板隐藏时回落内存（第十六轮）：清空 Go 侧图片缓存、
+// 驱逐平台侧图片缓存（预算清零立即驱逐全部未固定条目），下一帧再强制
+// GC 归还物理内存（debug.FreeOSMemory），使常驻内存回到最低水平。
+// 经 watchShown 的显示→隐藏转变调度，幂等安全。
+func (p *PopupState) onPanelHidden() {
+	p.imgCache.Clear()
+	p.cx.SetImageCacheLimit(0)
+	p.cx.AfterFunc(0, debug.FreeOSMemory)
+}
+
+// ─── 面板高度拖动（第十七轮）───
+
+// panelMinH/panelMaxH 面板高度可拖动区间（pt）：下限保证搜索框与几行列表
+// 可用；上限与 OpenPanel 的 Height 宽松上限一致。
+const (
+	panelMinH = 240
+	panelMaxH = 1000
+)
+
+// clampPanelH 面板高度钳制到 panelMinH..panelMaxH。
+func clampPanelH(h float64) float64 {
+	if h < panelMinH {
+		return panelMinH
+	}
+	if h > panelMaxH {
+		return panelMaxH
+	}
+	return h
+}
+
+// dragThrottleInterval 拖动把手高度更新节流间隔（第十九轮）：每次面板 frame
+// 变化都让主线程同步等待引擎（≤16ms）+ 全画布毛玻璃重绘 + 系统 hit test，
+// 单轮成本超过 16.7ms 帧预算；节流到 30ms（约 30fps 更新）让单轮成本落入
+// 间隔预算，拖动节奏稳定不掉帧。
+const dragThrottleInterval = 30 * time.Millisecond
+
+// dragThrottle 时间节流器：fire 在间隔内拦截、到达间隔放行并记录时间。
+// 零值可用（间隔取包级常量 dragThrottleInterval，无初始化遗漏风险）。
+type dragThrottle struct {
+	last time.Time
+}
+
+// fire 报告 now 是否放行；零值 last（GestureBegan 重置）必然放行。
+func (d *dragThrottle) fire(now time.Time) bool {
+	if now.Sub(d.last) < dragThrottleInterval {
+		return false
+	}
+	d.last = now
+	return true
+}
+
+// buildResizeHandle 底部拖动把手（第十七轮）：热区高 12pt，居中 36×4pt
+// 圆角条（分隔线色，低调不抢眼）。OnPan 向下拖增高面板（PlaceBottom 顶边
+// 固定、底边向下延伸）：GestureBegan 记起点高度；GestureChanged 实时钳制后
+// Set——panelH 是内容根 MaxHeight 的跟踪读，Set 即驱动 FitContent 面板随动；
+// GestureEnded 存盘（PopupHeight + settings.yaml）。PanActivation 默认
+// 10pt slop，避免误触。
+func (p *PopupState) buildResizeHandle() core.Node {
+	return core.View{
+		TestID: "resizeHandle",
+		Style: core.Style{
+			Direction:      core.Column,
+			Height:         core.Pt(12),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+		},
+		OnPan: func(e core.PanEvent) {
+			switch e.Phase {
+			case core.GestureBegan:
+				p.dragStartH = p.panelH.Get()
+				// 重置节流：新会话首个 Changed 立即生效
+				p.drag.last = time.Time{}
+			case core.GestureChanged:
+				// 向下拖 Translation.Y 为正 → 面板变高。节流放行才 Set
+				// （Set 的是绝对值不累积误差；间隔内的中间值由下次放行
+				// 或 Ended 最终值补上，见第十九轮）
+				if p.drag.fire(time.Now()) {
+					p.panelH.Set(clampPanelH(p.dragStartH + float64(e.Translation.Y)))
+				}
+			case core.GestureEnded:
+				h := clampPanelH(p.dragStartH + float64(e.Translation.Y))
+				p.panelH.Set(h)
+				p.s.PopupHeight = h
+				_ = settings.Save(p.s)
+			}
+		},
+		Children: []core.Node{
+			core.View{Style: core.Style{
+				Width:        core.Pt(36),
+				Height:       core.Pt(4),
+				CornerRadius: 2,
+				Background:   p.borderColor(),
+			}},
+		},
+	}
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形。
@@ -480,18 +612,21 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	// 图片二进制就绪 bump 信号 + LRU 缓存（第十二轮内存优化）
 	state.imgBump = core.NewSignal(cx, 0)
 	state.imgCache = newImageCache(imageCacheMax)
+	// 面板最大高度（第十七轮）：启动取设置值并钳制到可拖动区间
+	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
 
 	content := func(cx *core.Scope) core.Node {
 		return state.buildContent(cx)
 	}
 
-	// Width 是 FitContent 的尺寸上限（core/tree.go fitted 把面板钳到 fit）：
-	// 预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和，否则预览开
-	// 被钳回主列宽、挤压主界面。实际宽度仍由内容 MaxWidth 决定
-	// （预览关 = PopupWidth，预览开 = PopupWidth + previewWidthPt）。
+	// Width/Height 是 FitContent 的尺寸上限（core/tree.go fitted 把面板钳到
+	// fit）：预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和，否则预览开
+	// 被钳回主列宽、挤压主界面。实际宽度仍由内容 MaxWidth 决定。
+	// Height 第十七轮起不再引用 s.PopupHeight（启动快照会钳死拖大后的结果），
+	// 改传 panelMaxH 宽松上限；运行时高度由内容根 MaxHeight（panelH 信号）驱动。
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width:       core.Points(s.PopupWidth + previewWidthPt),
-		Height:      core.Points(s.PopupHeight),
+		Height:      core.Points(panelMaxH),
 		FitContent:  true,
 		Transparent: true,
 		HideOnBlur:  true,
@@ -691,11 +826,13 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			return clipboard.FilterItems(all, q, p.s.SearchMode)
 		}, nil)
 
-		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）
+		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）→ 拖动把手
 		mainChildren := []core.Node{
 			p.buildHeader(cx),
 			p.buildList(cx, filtered),
 			p.buildFooter(cx),
+			// 底部拖动把手（第十七轮）：调整面板最大高度，实时适配
+			p.buildResizeHandle(),
 			// 可见性哨兵（零尺寸，不占布局）：面板每次显示时刷新数据、
 			// 光标置顶并左对齐重摆——覆盖托盘 Panel 直显这条无 Go 回调的路径
 			p.watchShown(),
@@ -739,16 +876,28 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 				Overflow:     core.Hidden,
 				MinWidth:     core.Pt(320),
 				MaxWidth:     core.Pt(core.Points(maxWidth)),
-				MaxHeight:    core.Pt(800),
 				Background:   p.panelTint(), // 衬底压住透出的背景
 				BackdropFilters: []core.Filter{
 					core.Blur(30),
 					core.Saturate(1.2),
 				},
 			},
-			Children: rootChildren,
+			// 面板最大高度（第十八轮问题1）：经 StyleFunc 在 renderEffect 中
+			// 读取 panelH——拖动把手 GestureChanged 实时 Set 只触发本节点
+			// 样式重算+重布局，不重建子树（r17 在 Dynamic 内直接读导致每次
+			// Set 全量重建整树，拖动卡顿）。内容不足最大高度时自动适配。
+			StyleFunc: p.panelMaxHeightStyle,
+			Children:  rootChildren,
 		}
 	})
+}
+
+// panelMaxHeightStyle 面板最大高度样式函数（第十八轮问题1）：StyleFunc 在
+// renderEffect 中执行（tree.go bindStyle），读取的 panelH 信号被跟踪，信号
+// 变化只触发本节点 restyle+markLayout，不重建子树——拖动把手实时 Set 由此
+// 丝滑。dyn 与 base Style 合并时 dyn 优先，此处仅携带 MaxHeight。
+func (p *PopupState) panelMaxHeightStyle() core.Style {
+	return core.Style{MaxHeight: core.Pt(core.Points(p.panelH.Get()))}
 }
 
 // buildPreviewCol 预览列（内层 Dynamic）：预览内容随选中条目/数据变化刷新。
@@ -879,13 +1028,20 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 		ItemStyleFunc: func() core.Style {
 			return core.Style{
 				CornerRadius: accentRadius,
-				Padding:      core.Symmetric(0, 5),
-				Color:        p.textPrimary(),
-				Selected:     &core.Style{Background: accentBg, Color: accentText},
+				// 第十八轮问题2：边距收紧（列表容器 4 + 行 cell 2 + 行内容 4
+				// = 每侧 10pt，原 19pt 两侧太空）
+				Padding:  core.Symmetric(0, 2),
+				Color:    p.textPrimary(),
+				Selected: &core.Style{Background: accentBg, Color: accentText},
+				// 第十八轮问题3：蓝色选中样式同时应用于 hover 状态（用户澄清
+				// 「状态」=蓝色背景样式，改为 hover 时显示）——样式级状态切换
+				// 与 Selected 同机制，鼠标悬停行显示同款蓝背景，不重建行
+				Hover: &core.Style{Background: accentBg, Color: accentText},
 			}
 		},
 		ListStyle: core.Style{
-			Padding: core.Symmetric(6, 6),
+			// 第十八轮问题2：左右边距 6→4（配合行 cell 2、行内容 4 收紧）
+			Padding: core.Symmetric(4, 4),
 		},
 		Empty: core.Text{
 			Content: "暂无历史记录 — 复制点东西试试！",
@@ -904,12 +1060,12 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 	// 图片条目：行内缩略图布局（元数据判断：ListMeta 不含图片二进制，
 	// ImageW/ImageH>0 即有图，数据经 imageData 按需加载）
 	if it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0 {
-		return p.buildImageRow(it, index)
+		return p.withRowCopy(cx, it, p.buildImageRow(it, index))
 	}
 
 	// 文件条目：预览图标/缩略图 + 文件名
 	if it.Kind == history.KindFile {
-		return p.buildFileRow(it, index)
+		return p.withRowCopy(cx, it, p.buildFileRow(it, index))
 	}
 
 	title := it.Preview
@@ -942,13 +1098,38 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 
 	row := p.rowView(children, p.hoverFollow(it))
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	// 单击行直接复制并关闭面板（第十八轮问题2）：base.List 桌面语义单击仅
+	// 选中（双击才 activate），行 View OnPress 补上单击复制。双击序列第一次
+	// 按压即复制关面板，双击自然失效为单击行为。
+	row.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
 	return row
 }
 
-// buildFileRow 创建文件条目行：
-// [来源图标] [Quick Look 缩略图或类型图标] file:/// 全路径（每文件一行） ⌥N
-// 第十轮问题2：显示全部文件的完整 file:/// 全路径（每行一条，不省略），
-// 行高随内容自适应。
+// withRowCopy 给文件行/图片行附加单击复制（第十八轮问题2，与文字行一致）：
+// buildFileRow/buildImageRow 返回的行 View 经此补 OnPress。
+func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node) core.Node {
+	if v, ok := row.(core.View); ok {
+		v.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
+		return v
+	}
+	return row
+}
+
+// rowCopyAction 单击行直接复制该条目内容（第十八轮问题2）：纯复制不粘贴
+// （actionCopy），随后清空搜索词并关闭面板（与激活动作 activateWith 尾部
+// 一致）。测试环境 panel 为 nil 时跳过关闭。
+func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
+	target := it
+	p.performAction(cx, &target, actionCopy)
+	p.search.Set("")
+	if p.panel != nil {
+		p.panel.Hide()
+	}
+}
+
+// buildFileRow 创建文件条目行（第十五轮：移除行首类型图标/缩略图，用户
+// 要求标识不再显示，点击复制仍按 history.Item.Kind 识别复制文件本身）：
+// [来源图标] file:/// 路径（每文件一行，超长按前段+…+完整文件名截断） ⌥N
 func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	title := fileRowLines(it.Paths())
 
@@ -957,8 +1138,11 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 		children = append(children, *icon)
 	}
 	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
-	children = append(children, p.filePreviewNode(it), core.Text{
+	children = append(children, core.Text{
 		Content: title,
+		// 第十七轮：每文件一行不折行——多文件经 \n 分行仍正常换行，
+		// 单行超宽由 truncatePathMiddle 截断，此处 MaxLines 为双保险兜底
+		MaxLines: 1,
 		Style: core.Style{
 			FontSize: 13,
 			FlexGrow: 1,
@@ -968,7 +1152,7 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 		children = append(children, *badge)
 	}
 
-	// 行高自适应（h=0）：全路径可能折行/多文件多行
+	// 行高自适应（h=0）：多文件多行
 	row := p.rowViewH(children, p.hoverFollow(it), 0)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
 	return row
@@ -1023,7 +1207,7 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 	st := core.Style{
 		Direction:  core.Row,
 		AlignItems: core.AlignCenter,
-		Padding:    core.Symmetric(0, 8),
+		Padding:    core.Symmetric(0, 4), // 第十八轮问题2：左右边距 8→4
 		Gap:        6,
 	}
 	if h > 0 {
@@ -1089,56 +1273,6 @@ func (p *PopupState) imageData(it history.Item) []byte {
 		})
 	}()
 	return nil
-}
-
-// filePreviewNode 返回文件条目的行首预览节点：缓存命中显示 Quick Look
-// 缩略图；未命中后台生成，先回退到按扩展名选择的 lucide 类型图标占位。
-// 图标恒用辅助色（第九轮问题1：不按选中态取色，避免行内读取光标）。
-func (p *PopupState) filePreviewNode(it history.Item) core.Node {
-	p.thumbBump.Get() // 跟踪：缩略图就绪时触发本行重渲染补画
-	if data := filepreview.ThumbCached(it.FilePath); len(data) > 0 {
-		return core.Image{
-			Source: core.ImageSource{Data: data},
-			Style: core.Style{
-				Width:        core.Pt(16),
-				Height:       core.Pt(16),
-				CornerRadius: 2,
-			},
-		}
-	}
-	p.requestThumb(it.FilePath) // 未命中：发起后台生成（不阻塞渲染）
-
-	// 类型图标：目录/常见扩展名各配图标，其余用通用文件图标
-	isDir := false
-	if fi, err := os.Stat(it.FilePath); err == nil {
-		isDir = fi.IsDir()
-	}
-	color := p.textSecondary()
-	return core.Icon{
-		SVG:   fileIcon(it.FilePath, isDir),
-		Label: "文件",
-		Style: core.Style{FontSize: 15, Color: color},
-	}
-}
-
-// fileIcon 按扩展名选择文件类型图标。
-func fileIcon(path string, isDir bool) *core.SVG {
-	if isDir {
-		return lucide.Folder()
-	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tiff", ".svg", ".pdf":
-		return lucide.Image()
-	case ".zip", ".tar", ".gz", ".7z", ".rar", ".dmg":
-		return lucide.FileArchive()
-	case ".go", ".js", ".ts", ".py", ".rs", ".c", ".h", ".java",
-		".sh", ".json", ".yaml", ".yml", ".xml", ".html", ".css":
-		return lucide.FileCode()
-	case ".txt", ".md", ".log", ".rtf", ".doc", ".docx":
-		return lucide.FileText()
-	default:
-		return lucide.File()
-	}
 }
 
 // sourceIcon 返回来源应用图标节点（16pt）；设置关闭或无法解析时返回 nil。
@@ -1207,14 +1341,87 @@ func imageDisplaySize(w, h int, maxH, maxW float64) (float64, float64) {
 	return float64(w) * scale, float64(h) * scale
 }
 
-// fileRowLines 返回文件条目行的显示文本（第十轮问题2）：每个文件一条
-// 完整 file:/// 全路径，多文件换行分隔（不省略）。
+// fileRowMaxWidth 文件行路径显示宽度上限（半角单位，中文/全角按 2 计）：
+// 面板宽 350pt，扣除行内边距、来源图标与快捷键徽章后按 13 号字体估算。
+// 第十七轮 40→42：路径单行不折行（MaxLines:1）后「中间省略部分多处理一些」。
+const fileRowMaxWidth = 42
+
+// fileRowLines 返回文件条目行的显示文本（第十五轮）：每个文件一条
+// file:/// 路径，超长按前段+…+完整文件名截断（fileRowMaxWidth），
+// 多文件换行分隔。点击复制仍用条目原始路径（Kind 识别不受显示影响）。
 func fileRowLines(paths []string) string {
 	lines := make([]string, len(paths))
 	for i, p := range paths {
-		lines[i] = "file://" + p
+		lines[i] = "file://" + truncatePathMiddle(p, fileRowMaxWidth)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// ─── 第十五轮：路径显示截断 ───
+
+// truncatePathMiddle 路径显示截断：显示宽不超 maxW 原样返回；超宽时保留
+// 前段路径 + … + 完整文件名；文件名本身超宽时尾部兜底（…+文件名尾段，
+// 扩展名可见），总显示宽不超过 maxW。
+func truncatePathMiddle(path string, maxW int) string {
+	if displayWidth(path) <= maxW {
+		return path
+	}
+	name := filepath.Base(path)
+	ellW := displayWidth("…") // 省略号显示宽（非 ASCII，按 2 计）
+	if dn := displayWidth(name); dn >= maxW-ellW {
+		return "…" + tailByWidth(name, maxW-ellW)
+	}
+	head := headByWidth(path[:len(path)-len(name)], maxW-displayWidth(name)-ellW)
+	return head + "…" + name
+}
+
+// displayWidth 估算字符串显示宽度：ASCII 按 1，其余（中文/全角等）按 2。
+// 仅用于截断预算，不追求精确排版宽度。
+func displayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		if r < 128 {
+			w++
+		} else {
+			w += 2
+		}
+	}
+	return w
+}
+
+// headByWidth 从字符串头部取显示宽不超过 budget 的前缀（rune 对齐）。
+func headByWidth(s string, budget int) string {
+	w := 0
+	for i, r := range s {
+		rw := 1
+		if r >= 128 {
+			rw = 2
+		}
+		if w+rw > budget {
+			return s[:i]
+		}
+		w += rw
+	}
+	return s
+}
+
+// tailByWidth 从字符串尾部取显示宽不超过 budget 的后缀（rune 对齐）。
+func tailByWidth(s string, budget int) string {
+	runes := []rune(s)
+	w := 0
+	start := len(runes)
+	for i := len(runes) - 1; i >= 0; i-- {
+		rw := 1
+		if runes[i] >= 128 {
+			rw = 2
+		}
+		if w+rw > budget {
+			break
+		}
+		w += rw
+		start = i
+	}
+	return string(runes[start:])
 }
 
 // ─── 预览面板（用户要求，参考图2）───

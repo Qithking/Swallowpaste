@@ -241,3 +241,69 @@ func TestExtractItemsTextWithFileRep(t *testing.T) {
 		t.Fatalf("应含单文件条目，got %+v", got)
 	}
 }
+
+// ─── 第十四轮（TDD 红灯）───
+
+// TestResolveInodeAlias 验证（第十四轮需求）：macOS 内核文件引用路径
+// （/.file/id=<inode>，微信等应用写入剪贴板的 file URL 形式）解析为真实
+// 文件系统全路径；非引用路径与解析失败（文件已删除等）原样返回。
+func TestResolveInodeAlias(t *testing.T) {
+	// 非内核引用路径：原样返回（不触碰文件系统）
+	if got := resolveInodeAlias("/tmp/a.txt"); got != "/tmp/a.txt" {
+		t.Fatalf("普通路径应原样返回，got %q", got)
+	}
+
+	// 内核引用路径但文件已不存在：回退原地址（内部地址兜底，用户允许）
+	const missing = "/.file/id=6571367.54231887"
+	if got := resolveInodeAlias(missing); got != missing {
+		t.Fatalf("不可解析的引用路径应回退原地址，got %q", got)
+	}
+
+	// 内核调用链验证：realPathViaFGetpath 对真实存在的文件返回其真实路径
+	// （覆盖 open + fcntl(F_GETPATH) 主路径；/.file/id= 的真实解析由同一
+	// 内核调用完成，真实 inode 别名无法在单测构造，交用户实测微信复制）
+	dir := t.TempDir()
+	path := filepath.Join(dir, "真实文件.docx")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	real, err := realPathViaFGetpath(path)
+	if err != nil {
+		t.Fatalf("fcntl F_GETPATH 不应报错: %v", err)
+	}
+	// F_GETPATH 返回物理路径（/var/folders 是 /private/var/folders 的
+	// 软链），与 EvalSymlinks 的结果语义一致
+	want, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if real != want {
+		t.Fatalf("F_GETPATH 应返回真实路径 %q，got %q", want, real)
+	}
+
+	// open 失败：返回错误
+	if _, err := realPathViaFGetpath(filepath.Join(dir, "nope.txt")); err == nil {
+		t.Fatal("不存在的文件应返回错误")
+	}
+}
+
+// TestExtractItemsInodeAliasFileURL 验证（第十四轮需求）：微信等应用写入
+// 的内核引用 file URL 产出文件条目（解析失败回退原地址，条目语义不变）。
+func TestExtractItemsInodeAliasFileURL(t *testing.T) {
+	got := extractItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///.file/id=6571367.54231887")},
+		},
+	}})
+	if len(got) != 1 {
+		t.Fatalf("应产出 1 条文件条目，got %d", len(got))
+	}
+	item := got[0]
+	if item.Kind != history.KindFile {
+		t.Errorf("Kind = %v, want KindFile", item.Kind)
+	}
+	const want = "/.file/id=6571367.54231887"
+	if item.FilePath != want {
+		t.Errorf("FilePath = %q, want %q（解析失败回退原地址）", item.FilePath, want)
+	}
+}

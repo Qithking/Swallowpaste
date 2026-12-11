@@ -29,8 +29,9 @@ func TestDefault(t *testing.T) {
 	if s.PopupWidth != 350 {
 		t.Errorf("expected PopupWidth=350, got %f", s.PopupWidth)
 	}
-	if s.PopupHeight != 800 {
-		t.Errorf("expected PopupHeight=800, got %f", s.PopupHeight)
+	// 第十七轮：PopupHeight 语义为「面板最大高度」，默认 500（可拖动把手调整）
+	if s.PopupHeight != 500 {
+		t.Errorf("expected PopupHeight=500, got %f", s.PopupHeight)
 	}
 }
 

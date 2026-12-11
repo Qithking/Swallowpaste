@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -85,6 +87,9 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 	var paths []string
 	seen := map[string]bool{}
 	addPath := func(p string) {
+		// 第十四轮：内核文件引用路径（/.file/id=<inode>，微信等应用写入）
+		// 解析为真实全路径（失败回退原地址），显示与点击复制都拿到真路径
+		p = resolveInodeAlias(p)
 		if p != "" && !seen[p] {
 			seen[p] = true
 			paths = append(paths, p)
@@ -178,4 +183,46 @@ func textIsFileURLs(text string) bool {
 		}
 	}
 	return nonEmpty > 0
+}
+
+// ─── 第十四轮：内核文件引用 URL 解析 ───
+
+// fcntlFGetpath 是 macOS fcntl 命令 F_GETPATH：把 fd 关联文件的真实全路径
+// 写入缓冲区（NUL 结尾，PATH_MAX=1024）。darwin 标准库 syscall 未定义该常量。
+const fcntlFGetpath = 50
+
+// resolveInodeAlias 把 macOS 内核文件引用路径（/.file/id=<inode>，微信等
+// 应用写入剪贴板的 file URL 形式）解析为真实文件系统全路径：该路径是内核
+// 提供的按 inode 访问入口，open 后经 fcntl F_GETPATH 取回文件当前真实全
+// 路径。非引用路径原样返回；文件已删除或解析失败时回退原地址（内部地址
+// 兜底，点击复制仍可由内核解析）。
+func resolveInodeAlias(path string) string {
+	if !strings.HasPrefix(path, "/.file/id=") {
+		return path
+	}
+	real, err := realPathViaFGetpath(path)
+	if err != nil || real == "" {
+		return path
+	}
+	return real
+}
+
+// realPathViaFGetpath open 路径后经 fcntl(F_GETPATH) 取真实全路径。
+// F_GETPATH 把 NUL 结尾的路径写入缓冲区，无返回长度，需按 NUL 截断。
+func realPathViaFGetpath(path string) (string, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.Close(fd)
+	var buf [1024]byte
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fcntlFGetpath, uintptr(unsafe.Pointer(&buf[0])))
+	if errno != 0 {
+		return "", errno
+	}
+	end := 0
+	for end < len(buf) && buf[end] != 0 {
+		end++
+	}
+	return string(buf[:end]), nil
 }

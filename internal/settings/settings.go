@@ -18,6 +18,8 @@ type Settings struct {
 	// CheckIntervalMS is the clipboard poll interval in milliseconds (default 500).
 	CheckIntervalMS int `yaml:"check_interval_ms"`
 	// PopupWidth and PopupHeight are the popup's size in points.
+	// PopupHeight 语义为「面板最大高度」（第十七轮）：底部拖动把手可调，
+	// 内容不足最大高度时自动适配（FitContent）。默认 500。
 	PopupWidth  float64 `yaml:"popup_width"`
 	PopupHeight float64 `yaml:"popup_height"`
 	// SearchMode is "exact", "fuzzy", "regex", or "mixed".
@@ -101,7 +103,7 @@ func Default() Settings {
 		MaxItems:                 200,
 		CheckIntervalMS:          500,
 		PopupWidth:               350,
-		PopupHeight:              800,
+		PopupHeight:              500,
 		SearchMode:               "exact",
 		ShowTitle:                false, // 用户要求：默认不显示应用名称标题
 		ShowFooter:               true,

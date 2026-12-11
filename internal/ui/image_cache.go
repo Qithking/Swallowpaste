@@ -80,6 +80,16 @@ func (c *imageCache) size() int {
 	return len(c.entries)
 }
 
+// Clear 清空全部条目与失败标记（第十六轮内存优化）：面板隐藏时调用，
+// 图片二进制不再驻留，下次显示时按需重新加载。
+func (c *imageCache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[int64][]byte)
+	c.order = c.order[:0]
+	c.failed = make(map[int64]struct{})
+}
+
 // touchLocked 把 id 移到访问序尾部（调用方需持有 mu）。
 func (c *imageCache) touchLocked(id int64) {
 	for i, v := range c.order {
