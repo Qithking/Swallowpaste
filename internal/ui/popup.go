@@ -5,7 +5,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -187,17 +186,7 @@ func (p *PopupState) showAligned() {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
-			anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
-			// 诊断日志：确认 Y 锚点计算
-			for _, d := range displays {
-				vf := d.VisibleFrame
-				if float64(b.Origin.X) >= float64(vf.Origin.X) &&
-					float64(b.Origin.X) < float64(vf.Origin.X)+float64(vf.Size.Width) {
-			fmt.Fprintf(os.Stderr, "[DEBUG-r22b] showAligned: icon=%+v vf.Origin.Y=%v anchorY=%v panelY=%v\n",
-					b, vf.Origin.Y, anchor.Origin.Y, float64(anchor.Origin.Y)+float64(anchor.Size.Height)+6)
-					break
-				}
-			}
+		anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
 		} else {
 			p.alignRight = false
 		}
@@ -245,10 +234,10 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 	return float64(p.s.PopupWidth), 0
 }
 
-// togglePreview 切换预览面板并按切换后的宽度重摆锚点：窗口适配新尺寸
-// （refit）由平台按 ShowAt 记忆的锚点重摆（driver/services.go「keeping
-// the edge it is placed by」），须先更新锚点，预览列才会向正确方向扩展
-// 而主列不动。
+// togglePreview 切换预览面板并按切换后的宽度重摆锚点：preview.Set 触发
+// buildContent Dynamic 重建（引擎提交阶段处理→fitPanel 以新宽度 refit），
+// showAligned 同步调用 MoveTo 更新锚点。
+// skipResetForShow 阻止 onPanelShown 误触发 resetForShow 关闭刚展开的预览。
 func (p *PopupState) togglePreview() {
 	p.skipResetForShow = true
 	p.preview.Set(!p.preview.Get())
