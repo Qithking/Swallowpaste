@@ -155,8 +155,8 @@ func TestLeftAlignedAnchor(t *testing.T) {
 		t.Fatalf("面板左缘应与图标左缘对齐 %v，got %v", icon.Origin.X, panelX)
 	}
 	// 锚点纵向与尺寸保持图标原值（沿边放置由 PlaceBottom 决定）
-	if a.Origin.Y != 10 || a.Size.Height != 24 {
-		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	if a.Origin.Y != 10 || a.Size.Height != 0 {
+		t.Fatalf("锚点 Y 应为 icon.Y Height=0，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestRightAlignedAnchor(t *testing.T) {
 		Size:   core.Size{Width: 24, Height: 24},
 	}
 	const panelW = 350.0
-	a := alignedAnchor(icon, panelW, 0, true)
+	a := alignedAnchor(icon, panelW, 0, true, nil)
 
 	// 用平台公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-panelW)/2
@@ -178,8 +178,8 @@ func TestRightAlignedAnchor(t *testing.T) {
 	if panelRight != iconRight {
 		t.Fatalf("面板右缘应与图标右缘对齐 %v，got %v", iconRight, panelRight)
 	}
-	if a.Origin.Y != 10 || a.Size.Height != 24 {
-		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	if a.Origin.Y != 10 || a.Size.Height != 0 {
+		t.Fatalf("锚点 Y 应为 icon.Y Height=0，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
 	}
 }
 
@@ -192,7 +192,7 @@ func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
 	}
 	const mainW, previewW = 350.0, 300.0
 	// 右对齐预览展开：extend=previewW（面板右缘右移）
-	a := alignedAnchor(icon, mainW+previewW, previewW, true)
+	a := alignedAnchor(icon, mainW+previewW, previewW, true, nil)
 
 	// 平台公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width - mainW - previewW) / 2
@@ -305,8 +305,8 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 	if panelX+previewW != icon.Origin.X {
 		t.Fatalf("预览展开时主列左缘应保持 %v，got %v", icon.Origin.X, panelX+previewW)
 	}
-	if a.Origin.Y != 10 || a.Size.Height != 24 {
-		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	if a.Origin.Y != 10 || a.Size.Height != 0 {
+		t.Fatalf("锚点 Y 应为 icon.Y Height=0，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
 	}
 }
 

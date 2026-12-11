@@ -5,6 +5,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -114,6 +115,14 @@ type PopupState struct {
 	// 若不去重会把刚展开的预览经 onPanelShown→resetForShow 立即关闭
 	shownFired bool
 
+	// skipResetForShow 跳过 onPanelShown 的 resetForShow（第二十二轮）：
+	// togglePreview 中 preview.Set 触发 buildContent 全量重建，旧 Dynamic
+	// computation 被 dispose 时 shownFired 被重置为 false，新 Dynamic
+	// 重新执行时 visible=true && !shownFired 误触发 onPanelShown。
+	// 设置此标志位让 onPanelShown 跳过 resetForShow（不关闭刚展开的预览），
+	// AfterFunc(0) 调度执行后自动清除。
+	skipResetForShow bool
+
 	// 预览自动展开定时器（规范 §7）：光标停留超过延迟后展开预览
 	previewTimer func() bool
 
@@ -172,17 +181,34 @@ func (pp *PopupPanel) showAligned() {
 }
 
 func (p *PopupState) showAligned() {
+	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
 	if p.tray != nil {
 		if b, ok := p.tray.ClickBounds(); ok {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
-			_ = p.panel.ShowAt(alignedAnchor(b, panelW, extend, p.alignRight), core.PlaceBottom)
-			return
+			displays := p.cx.Env().Displays()
+			anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
+			// 诊断日志：确认 Y 锚点计算
+			for _, d := range displays {
+				vf := d.VisibleFrame
+				if float64(b.Origin.X) >= float64(vf.Origin.X) &&
+					float64(b.Origin.X) < float64(vf.Origin.X)+float64(vf.Size.Width) {
+			fmt.Fprintf(os.Stderr, "[DEBUG-r22b] showAligned: icon=%+v vf.Origin.Y=%v anchorY=%v panelY=%v\n",
+					b, vf.Origin.Y, anchor.Origin.Y, float64(anchor.Origin.Y)+float64(anchor.Size.Height)+6)
+					break
+				}
+			}
+		} else {
+			p.alignRight = false
 		}
+	} else {
+		p.alignRight = false
 	}
-	// 回退：托盘通常在屏幕右上角，默认左对齐
-	p.alignRight = false
-	_ = p.panel.ShowAt(fallbackAnchorBounds(p.cx.Env().Displays()), core.PlaceBottom)
+	if p.panel != nil && p.panel.Visible() {
+		_ = p.panel.MoveTo(anchor, core.PlaceBottom)
+	} else {
+		_ = p.panel.ShowAt(anchor, core.PlaceBottom)
+	}
 }
 
 // setAlignRight 判断面板对齐方向：优先左对齐（面板左缘对齐图标左缘），
@@ -224,39 +250,47 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 // the edge it is placed by」），须先更新锚点，预览列才会向正确方向扩展
 // 而主列不动。
 func (p *PopupState) togglePreview() {
+	p.skipResetForShow = true
 	p.preview.Set(!p.preview.Get())
 	p.showAligned()
 }
 
-// alignedAnchor 反推 PlaceBottom 锚点使面板与图标边缘对齐（不居中）。
-// alignRight=true 时面板右缘对齐图标右缘（图标在屏幕左半部分）；
-// alignRight=false 时面板左缘对齐图标左缘（图标在屏幕右半部分）。
-// 预览展开时面板向扩展方向变宽，主列保持不动。
+// alignedAnchor 反推 PlaceBottom 锚点使面板与图标边缘水平对齐（不居中），
+// 垂直方向紧贴菜单栏底部下方 6pt（panelGap）。
 //
 // 平台 PlaceBottom 公式（nsgo internal/driver/geometry.go）：
 //   panel.X = anchor.X + (anchor.W - panelW) / 2
+//   panel.Y = anchor.Y + anchor.H + panelGap(6)
+//
+// Y 间距问题：nsgo PlaceBottom 硬编码 panelGap=6pt，面板顶部 =
+// anchorY + 0 + 6。要让面板顶部紧贴菜单栏底部（gap=0），需把锚点 Y
+// 设为 vf.Origin.Y - 6，抵消 panelGap。
 //
 // 左对齐（alignRight=false）：面板左缘 = icon.X - leftExtend
-//	（预览展开时 leftExtend=previewW，面板左缘左移；预览关时 leftExtend=0）
 //	反解得 anchor.X = icon.X - leftExtend + (panelW - iconW) / 2
 //
 // 右对齐（alignRight=true）：面板右缘 = icon.X + iconW + rightExtend
-//	（预览展开时 rightExtend=previewW，面板右缘右移；预览关时 rightExtend=0）
-//	即 panel.X = icon.X + iconW + rightExtend - panelW
-//	反解得 anchor.X = icon.X + iconW + rightExtend - panelW + (panelW - iconW) / 2
-//	化简：anchor.X = icon.X + iconW/2 + rightExtend - panelW/2
-func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool) core.Bounds {
+//	反解得 anchor.X = icon.X + iconW/2 + rightExtend - panelW/2
+func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) core.Bounds {
 	a := icon
 	iconW := float64(icon.Size.Width)
+	// 锚点 Y = VisibleFrame.Origin.Y - panelGap(6)，Height=0，
+	// 使 panel.Y = (vfOrigin.Y - 6) + 0 + 6 = vfOrigin.Y（紧贴菜单栏底部）
+	const panelGap = 6.0
+	anchorY := icon.Origin.Y
+	for _, d := range displays {
+		vf := d.VisibleFrame
+		if float64(icon.Origin.X) >= float64(vf.Origin.X) &&
+			float64(icon.Origin.X) < float64(vf.Origin.X)+float64(vf.Size.Width) {
+			anchorY = vf.Origin.Y - core.Points(panelGap)
+			break
+		}
+	}
+	a.Origin.Y = anchorY
+	a.Size.Height = core.Points(0)
 	if alignRight {
-		// 右对齐：面板右缘 = icon.X + iconW + extend
-		// panel.X = icon.X + iconW + extend - panelW
-		// anchor.X = panel.X - (iconW - panelW) / 2
-		//         = icon.X + iconW + extend - panelW - (iconW - panelW) / 2
-		//         = icon.X + iconW/2 + extend - panelW/2
 		a.Origin.X = icon.Origin.X + core.Points(iconW/2) + core.Points(extend) - core.Points(panelW/2)
 	} else {
-		// 左对齐：面板左缘 = icon.X - extend
 		a.Origin.X = icon.Origin.X - core.Points(extend) + core.Points((panelW-iconW)/2)
 	}
 	return a
@@ -264,7 +298,7 @@ func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool) co
 
 // leftAlignedAnchor 保持向后兼容（测试引用）。
 func leftAlignedAnchor(icon core.Bounds, panelW, leftExtend float64) core.Bounds {
-	return alignedAnchor(icon, panelW, leftExtend, false)
+	return alignedAnchor(icon, panelW, leftExtend, false, nil)
 }
 
 // watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），面板从
@@ -281,13 +315,10 @@ func (p *PopupState) watchShown() core.Node {
 		visible := p.panel != nil && p.panel.Visible()
 		if visible && !p.shownFired {
 			p.shownFired = true
-			// 恢复平台图片缓存预算（第十六轮：隐藏时清零驱逐过），先于
-			// 本帧渲染执行，避免图片解码后即被驱逐
 			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 			cx.AfterFunc(0, p.onPanelShown)
 		} else if !visible {
 			if p.shownFired {
-				// 显示→隐藏的转变（第十六轮）：回落内存到最低常驻
 				cx.AfterFunc(0, p.onPanelHidden)
 			}
 			p.shownFired = false
@@ -302,6 +333,10 @@ func (p *PopupState) watchShown() core.Node {
 // watchShown 是托盘直显 / Toggle / 快捷键三条打开路径的统一钩子。
 // Toggle/OnHotKey 路径已有同样逻辑，此处幂等重复执行无害。
 func (p *PopupState) onPanelShown() {
+	if p.skipResetForShow {
+		p.skipResetForShow = false
+		return
+	}
 	p.resetForShow()
 	p.refresh()
 	p.selector.SetCursor(p.firstItemID())
