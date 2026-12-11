@@ -1,8 +1,7 @@
 // Package clipboard polls the system clipboard for changes and records new
-// items into the history store. It uses NSGo's native ReadClipboard API
-// and content hash comparison to detect changes, instead of
-// ClipboardChangeCount which depends on the clipboardItems environment
-// flag (unavailable on some platforms).
+// items into the history store. 轮询以 ClipboardChangeCount 序列号门控
+// （第十二轮内存优化）：内容未变的 tick 完全不读取表示数据；序列号
+// 不可用（-1）时回退为每 tick 读取并以内容哈希判重。
 package clipboard
 
 import (
@@ -19,21 +18,43 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// StartPoller watches the clipboard by periodically reading its text content
-// and comparing the hash to the last recorded one. onRecord is called on the
-// UI goroutine after each new item is stored, so the UI can refresh its list.
+// countGate 跟踪剪贴板序列号，判断内容是否变化（第十二轮内存优化）。
+// 平台返回 -1（序列号不可用）时恒视为变化，回退全量读取旧逻辑；
+// 首个有效序列号视为变化，用于建立基线。
+type countGate struct {
+	last int64
+	seen bool
+}
+
+// changed 报告本 tick 是否需要完整读取剪贴板；count 有效时记录基线。
+func (g *countGate) changed(count int64) bool {
+	if count < 0 {
+		return true // 序列号不可用：回退全量读取
+	}
+	if g.seen && count == g.last {
+		return false // 内容未变：跳过读取
+	}
+	g.last, g.seen = count, true
+	return true
+}
+
+// StartPoller watches the clipboard by periodically checking its change
+// count and reading its items only when content changed. onRecord is called
+// on the UI goroutine after each new item is stored, so the UI can refresh
+// its list.
 //
 // paused returns true when recording is suspended (§3 ignoreEvents).
 // consumeIgnoreNext returns true once when only the next copy should be
 // skipped (§3 ignoreOnlyNextEvent), then auto-clears.
 //
-// This approach avoids ClipboardChangeCount, which returns -1 when the
-// clipboardItems environment flag is false (the default on some platforms).
-// ReadClipboard works regardless of that flag.
+// 变化检测以 ClipboardChangeCount 序列号门控（第十二轮内存优化）：内容
+// 未变的 tick 不读取任何表示数据——图片剪贴板免每次全量搬运与解码/编码
+// 开销；序列号不可用（-1）时回退为每 tick 全量读取并以内容哈希判重。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
 	lastHash := ""
+	var gate countGate
 	interval := durationFromMS(s.CheckIntervalMS)
 
 	// scheduleNext re-schedules a single check after interval.
@@ -46,54 +67,64 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 			if cx.Disposed() {
 				return
 			}
-			// Read clipboard items directly: text and image representations,
-			// independent of the clipboardItems environment flag.
-			cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
-				// Always schedule the next tick regardless of result
-				scheduleNext()
+			// 序列号门控：内容未变时本 tick 直接结束（不读任何数据）
+			cx.ClipboardChangeCount(func(count int64) {
+				if cx.Disposed() {
+					return
+				}
+				if !gate.changed(count) {
+					scheduleNext()
+					return
+				}
+				// Read clipboard items directly: text and image representations,
+				// independent of the clipboardItems environment flag.
+				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
+					// Always schedule the next tick regardless of result
+					scheduleNext()
 
-				if err != nil || len(items) == 0 {
-					return
-				}
-				// 暂停记录（§3 ignoreEvents）：跳过本次
-				if paused != nil && paused() {
-					return
-				}
-				// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
-				if consumeIgnoreNext != nil && consumeIgnoreNext() {
-					return
-				}
-				// 提取条目（可多条）：遍历全部剪贴板 item（第十轮问题2：多
-				// 文件复制时每个文件是一个 item；第十一轮：混合文本+文件各记一条）
-				got := extractItems(items)
-				if len(got) == 0 {
-					return
-				}
-				// 记录复制时的前端应用（bundle id + 名称），用于来源图标；
-				// 多条目 hash 串用于剪贴板内容未变时整体跳过
-				hash := ""
-				for i := range got {
-					if app := cx.FrontmostApp(); app.ID != "" {
-						got[i].SourceApp = app.ID
-						got[i].SourceName = app.Name
+					if err != nil || len(items) == 0 {
+						return
 					}
-					hash += got[i].Hash
-				}
-				mu.Lock()
-				if hash == lastHash {
+					// 暂停记录（§3 ignoreEvents）：跳过本次
+					if paused != nil && paused() {
+						return
+					}
+					// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
+					if consumeIgnoreNext != nil && consumeIgnoreNext() {
+						return
+					}
+					// 提取条目（可多条）：遍历全部剪贴板 item（第十轮问题2：多
+					// 文件复制时每个文件是一个 item；第十一轮：混合文本+文件各记一条）
+					got := extractItems(items)
+					if len(got) == 0 {
+						return
+					}
+					// 记录复制时的前端应用（bundle id + 名称），用于来源图标；
+					// 多条目 hash 串用于剪贴板内容未变时整体跳过
+					hash := ""
+					for i := range got {
+						if app := cx.FrontmostApp(); app.ID != "" {
+							got[i].SourceApp = app.ID
+							got[i].SourceName = app.Name
+						}
+						hash += got[i].Hash
+					}
+					mu.Lock()
+					if hash == lastHash {
+						mu.Unlock()
+						return
+					}
+					lastHash = hash
 					mu.Unlock()
-					return
-				}
-				lastHash = hash
-				mu.Unlock()
 
-				// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
-				for i := range got {
-					store.Record(&got[i])
-				}
-				if onRecord != nil {
-					onRecord()
-				}
+					// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
+					for i := range got {
+						store.Record(&got[i])
+					}
+					if onRecord != nil {
+						onRecord()
+					}
+				})
 			})
 		})
 	}

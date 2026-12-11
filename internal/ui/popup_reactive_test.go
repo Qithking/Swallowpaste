@@ -43,6 +43,8 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:     core.NewSignal(cx, false),
 		iconReady:   core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
 		thumbBump:   core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		imgBump:     core.NewSignal(cx, 0),     // imageData 跟踪读取（第十二轮懒加载）
+		imgCache:    newImageCache(imageCacheMax),
 	}
 }
 

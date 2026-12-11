@@ -366,16 +366,8 @@ download_latest() {
     echo_info "下载链接: https://github.com/$REPO_NAME/releases/tag/$latest_version"
 
     echo ""
-    echo "选择下载平台:"
-    echo "  1. macOS Apple Silicon (dmg)"
-    echo "  2. macOS universal（双架构合一 dmg）"
-    read -p "请选择 (1-2): " download_type
-
-    case $download_type in
-        1) platform="macos_arm64"; local_ext="dmg" ;;
-        2) platform="macos_universal"; local_ext="dmg" ;;
-        *) echo_error "无效选择"; exit 1 ;;
-    esac
+    echo_info "下载 macOS universal（双架构合一 dmg，唯一发布产物）"
+    platform="macos_universal"; local_ext="dmg"
 
     asset_file="swallowpaste-${latest_version}-${platform}.${local_ext}"
 
@@ -862,10 +854,11 @@ build_local() {
     echo ""
     echo "=== 本地构建发布产物 (dist/) ==="
     echo ""
-    echo "  1. 当前架构（nsgo build）"
-    if [ "$(uname)" = "Darwin" ]; then
-        echo "  2. macOS universal（arm64 + amd64 lipo 合一）"
+    if [ "$(uname)" != "Darwin" ]; then
+        echo_error "本地构建仅支持 macOS"
+        return 1
     fi
+    echo "  1. macOS universal（arm64 + amd64 lipo 合一，唯一发布产物）"
     echo "  0. 返回"
     read -p "请选择: " sub_choice
 
@@ -873,52 +866,15 @@ build_local() {
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     local version
     version="v$(get_app_version)"
-    local icon_src="$root/assets/app-icon.icns"
 
     local platform
+
+    # 瘦身构建：-ldflags "-s -w" 剥离符号表与 DWARF（单架构省约 10MB），
+    # GOFLAGS=-trimpath 去除二进制内嵌的构建路径信息
+    nsgo_build() { GOFLAGS=-trimpath nsgo build -ldflags "-s -w" "$@"; }
+
     case $sub_choice in
         1)
-            platform="macos_arm64"
-            echo_info "构建当前架构: $platform"
-            echo_info "执行: nsgo build"
-            if ! (cd "$root" && nsgo build 2>&1); then
-                echo_error "nsgo build 失败"
-                return 1
-            fi
-            # nsgo build 已经生成 DMG，查找并设置自定义图标
-            local nsgo_dmg
-            nsgo_dmg=$(find "$root/dist" -name "*.dmg" -path "*/releases/*" -type f 2>/dev/null | head -1)
-            if [ -z "$nsgo_dmg" ]; then
-                nsgo_dmg=$(find "$root/dist" -name "*.dmg" -type f 2>/dev/null | head -1)
-            fi
-            if [ -n "$nsgo_dmg" ] && [ -f "$icon_src" ]; then
-                echo_info "为 DMG 设置自定义图标: $(basename "$nsgo_dmg")"
-                set_dmg_icon "$nsgo_dmg" "$icon_src"
-                echo_success "DMG 图标已设置: $nsgo_dmg"
-            elif [ -z "$nsgo_dmg" ]; then
-                # 回退：查找二进制文件手动打包
-                local bin_path
-                bin_path=$(find "$root/dist" -name "swallowpaste" -type f 2>/dev/null | head -1)
-                if [ -z "$bin_path" ]; then
-                    bin_path=$(find "$root/dist" -path "*/MacOS/swallowpaste" -type f 2>/dev/null | head -1)
-                fi
-                if [ -z "$bin_path" ]; then
-                    echo_error "未找到构建产物"
-                    find "$root/dist" -type f 2>/dev/null | head -10
-                    return 1
-                fi
-                if [ "$(uname)" = "Darwin" ]; then
-                    make_macos_dmg "$root" "$bin_path" "$version" "$platform"
-                else
-                    cp "$bin_path" "$root/dist/swallowpaste-${version}-${platform}"
-                fi
-            fi
-            ;;
-        2)
-            if [ "$(uname)" != "Darwin" ]; then
-                echo_error "无效选择"
-                return 1
-            fi
             platform="macos_universal"
             echo_info "构建 macOS universal（nsgo build arm64 + x64, lipo 合并）..."
 
@@ -926,7 +882,7 @@ build_local() {
             rm -rf "$root/dist/swallowpaste-"*"-macos_arm64" "$root/dist/swallowpaste-"*"-macos_x64"
 
             echo_info "构建 arm64..."
-            if ! (cd "$root" && nsgo build --target macos_arm64 2>&1); then
+            if ! (cd "$root" && nsgo_build --target macos_arm64 2>&1); then
                 echo_error "arm64 构建失败"
                 return 1
             fi
@@ -946,7 +902,7 @@ build_local() {
             cp "$arm64_bin" /tmp/swallowpaste-arm64
 
             echo_info "构建 x64..."
-            if ! (cd "$root" && nsgo build --target macos_x64 2>&1); then
+            if ! (cd "$root" && nsgo_build --target macos_x64 2>&1); then
                 echo_error "x64 构建失败"
                 rm -f /tmp/swallowpaste-arm64
                 return 1

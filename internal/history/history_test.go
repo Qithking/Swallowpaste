@@ -418,8 +418,73 @@ func TestUpdateClearPinKey(t *testing.T) {
 	}
 }
 
-// TestRecordMultiFiles 验证（第十轮问题2）：多文件条目 Files 全集入库，
-// 回读时 Files 与 FilePath（首路径）一致；单文件条目回退 [FilePath]。
+// TestListMetaNoImageData 验证（第十二轮内存优化）：ListMeta 返回条目
+// 含除 image 二进制外的全部元数据（含 img_w/img_h 占位尺寸），列表渲染
+// 不再把最多 200 张图片二进制全部载入内存。
+func TestListMetaNoImageData(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	s.Record(&Item{Kind: KindImage, ImageData: []byte("fake-png-bytes"), ImageW: 512, ImageH: 256, Preview: "img", Hash: "img-hash", UpdatedAt: 1000})
+	s.Record(&Item{Kind: KindText, Text: "t1", Preview: "t1", Hash: "t1-hash", UpdatedAt: 2000})
+
+	items := s.ListMeta(200)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(items))
+	}
+
+	foundImg := false
+	for _, it := range items {
+		if it.Kind == KindImage {
+			foundImg = true
+			if len(it.ImageData) != 0 {
+				t.Errorf("ListMeta 不应包含图片二进制, got %d bytes", len(it.ImageData))
+			}
+			if it.ImageW != 512 || it.ImageH != 256 {
+				t.Errorf("ImageW/H = %d/%d, want 512/256（占位渲染依赖）", it.ImageW, it.ImageH)
+			}
+		}
+		// 列表渲染依赖的元数据仍需完整
+		if it.ID == 0 || it.Hash == "" || it.CreatedAt == 0 || it.UpdatedAt == 0 {
+			t.Errorf("ListMeta 元数据缺失: %+v", it)
+		}
+	}
+	if !foundImg {
+		t.Fatal("expected image item in results")
+	}
+
+	// 排序与 List 一致：最近更新在前
+	if items[0].Hash != "t1-hash" {
+		t.Errorf("expected latest first, got %q", items[0].Hash)
+	}
+}
+
+// TestGetImage 验证（第十二轮内存优化）：GetImage 仅按需加载单条图片二进制。
+func TestGetImage(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	imgID, _ := s.Record(&Item{Kind: KindImage, ImageData: []byte("png-payload"), ImageW: 10, ImageH: 10, Preview: "img", Hash: "img-2"})
+
+	data, ok := s.GetImage(imgID)
+	if !ok {
+		t.Fatal("expected image data for image item")
+	}
+	if string(data) != "png-payload" {
+		t.Errorf("GetImage = %q, want png-payload", data)
+	}
+
+	// 文本条目无图片
+	tID, _ := s.Record(&Item{Kind: KindText, Text: "t", Preview: "t", Hash: "t-2"})
+	if data, ok := s.GetImage(tID); ok || len(data) != 0 {
+		t.Errorf("text item GetImage = (%q, %v), want (empty, false)", data, ok)
+	}
+
+	// 不存在的 ID
+	if _, ok := s.GetImage(99999); ok {
+		t.Error("expected non-existent id to return false")
+	}
+}
 func TestRecordMultiFiles(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()

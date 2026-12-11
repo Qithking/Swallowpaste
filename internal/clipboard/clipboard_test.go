@@ -226,6 +226,43 @@ func TestBuildItemLongText(t *testing.T) {
 	}
 }
 
+// TestCountGate 验证（第十二轮内存优化）：剪贴板序列号门控。
+// 内容未变（同序列号）→ 跳过完整读取；首次/变化 → 读取；
+// -1（平台不支持）→ 恒视为变化，回退每 tick 全量读取的旧逻辑。
+func TestCountGate(t *testing.T) {
+	var g countGate
+
+	// 首次有效序列号：读取一次建立基线
+	if !g.changed(10) {
+		t.Fatal("首次序列号应触发读取")
+	}
+	// 未变：跳过
+	if g.changed(10) {
+		t.Error("同序列号应跳过读取")
+	}
+	// 变化：读取
+	if !g.changed(11) {
+		t.Error("序列号变化应触发读取")
+	}
+	if g.changed(11) {
+		t.Error("同序列号应跳过读取")
+	}
+	// -1（平台不支持）：恒为变化
+	if !g.changed(-1) {
+		t.Error("不支持时应回退为读取")
+	}
+	if !g.changed(-1) {
+		t.Error("持续不支持时应持续回退读取")
+	}
+	// 恢复有效值后继续门控
+	if !g.changed(12) {
+		t.Error("恢复支持后首次应读取")
+	}
+	if g.changed(12) {
+		t.Error("同序列号应跳过读取")
+	}
+}
+
 func TestDurationFromMS(t *testing.T) {
 	tests := []struct {
 		ms   int

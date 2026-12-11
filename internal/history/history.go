@@ -237,6 +237,52 @@ func (s *Store) Get(id int64) (Item, bool) {
 	return it, true
 }
 
+// ListMeta returns up to limit items like List, but without the image blob
+// （第十二轮内存优化）：列表只取元数据（含 img_w/img_h 占位尺寸），
+// 避免最多 200 张图片二进制全部常驻内存；图片按需经 GetImage 加载。
+func (s *Store) ListMeta(limit int) []Item {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+		FROM items ORDER BY pinned DESC, updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	var items []Item
+	for rows.Next() {
+		var it Item
+		var pinned int
+		var pinKey, filePaths sql.NullString
+		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &it.ImageW, &it.ImageH,
+			&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+			&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			continue
+		}
+		it.Pinned = pinned != 0
+		it.PinKey = pinKey.String
+		it.Files = splitPaths(filePaths.String)
+		items = append(items, it)
+	}
+	return items
+}
+
+// GetImage loads only the image blob of one item（第十二轮内存优化）：
+// 列表渲染时按需加载，配合 ui 侧 LRU 缓存避免图片常驻。
+func (s *Store) GetImage(id int64) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var img []byte
+	err := s.db.QueryRow(`SELECT image FROM items WHERE id = ?`, id).Scan(&img)
+	if err != nil || len(img) == 0 {
+		return nil, false
+	}
+	return img, true
+}
+
 // Delete removes an item by ID.
 func (s *Store) Delete(id int64) {
 	s.mu.Lock()

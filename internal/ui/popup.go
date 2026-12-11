@@ -75,6 +75,14 @@ type PopupState struct {
 	// 完成后 +1，触发行/预览重渲染补画缩略图（渲染路径只读缓存不等待）
 	thumbBump *core.Signal[int]
 
+	// imgBump 图片二进制就绪信号（bump 计数，第十二轮内存优化）：
+	// 图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
+	imgBump *core.Signal[int]
+
+	// imgCache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：
+	// 条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
+	imgCache *imageCache
+
 	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新
 	settingsSig *core.Signal[settings.Settings]
 
@@ -452,7 +460,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		selector: base.NewSelection(cx, false),
 		dark:     cx.Dark(),
 	}
-	state.items = core.NewSignalFunc(cx, store.List(s.MaxItems), nil)
+	// 列表只取元数据不含 image 二进制（第十二轮内存优化）：图片经
+	// imageData 按需加载 + imgCache 缓存，避免 200 张图片常驻内存
+	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, s)
@@ -467,6 +477,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	})
 	// 缩略图就绪 bump 信号（ThumbAsync 回调经 cx.Post 回主循环递增）
 	state.thumbBump = core.NewSignal(cx, 0)
+	// 图片二进制就绪 bump 信号 + LRU 缓存（第十二轮内存优化）
+	state.imgBump = core.NewSignal(cx, 0)
+	state.imgCache = newImageCache(imageCacheMax)
 
 	content := func(cx *core.Scope) core.Node {
 		return state.buildContent(cx)
@@ -607,7 +620,7 @@ func (p *PopupState) activatePinKey(cx *core.Scope, key string) {
 
 // refresh reloads items from the store and updates the signal.
 func (p *PopupState) refresh() {
-	p.items.Set(p.store.List(p.s.MaxItems))
+	p.items.Set(p.store.ListMeta(p.s.MaxItems))
 }
 
 // ─── 颜色辅助方法 ───
@@ -888,8 +901,9 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 // buildRow 创建单行条目。
 // 规范 §6.1：[App图标] [缩略图] 标题文本（单行截断） ⌥N
 func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.Node {
-	// 图片条目：行内缩略图布局
-	if it.Kind == history.KindImage && len(it.ImageData) > 0 {
+	// 图片条目：行内缩略图布局（元数据判断：ListMeta 不含图片二进制，
+	// ImageW/ImageH>0 即有图，数据经 imageData 按需加载）
+	if it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0 {
 		return p.buildImageRow(it, index)
 	}
 
@@ -1049,6 +1063,34 @@ func (p *PopupState) requestThumb(path string) {
 	})
 }
 
+// imageData 按需返回条目图片二进制（第十二轮内存优化）。缓存命中直接
+// 返回；未命中异步 store.GetImage 加载，成功后写缓存并递增 imgBump 触发
+// 重渲染补画，本次先返回 nil（占位尺寸由 ImageW/ImageH 元数据保证，与
+// requestThumb 的「先占位后补画」模式一致）。加载失败（无图/已删）只记
+// failed 不 bump：避免「失败→重渲染→再加载」循环。
+func (p *PopupState) imageData(it history.Item) []byte {
+	p.imgBump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
+	if data, ok := p.imgCache.get(it.ID); ok {
+		return data
+	}
+	if p.imgCache.hasFailed(it.ID) {
+		return nil
+	}
+	id := it.ID
+	go func() {
+		data, ok := p.store.GetImage(id)
+		if !ok {
+			p.cx.Post(func() { p.imgCache.markFailed(id) })
+			return
+		}
+		p.cx.Post(func() {
+			p.imgCache.put(id, data)
+			p.imgBump.Set(p.imgBump.Get() + 1)
+		})
+	}()
+	return nil
+}
+
 // filePreviewNode 返回文件条目的行首预览节点：缓存命中显示 Quick Look
 // 缩略图；未命中后台生成，先回退到按扩展名选择的 lucide 类型图标占位。
 // 图标恒用辅助色（第九轮问题1：不按选中态取色，避免行内读取光标）。
@@ -1125,7 +1167,7 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	dw, dh := imageDisplaySize(it.ImageW, it.ImageH, p.s.ImageHeight, imageMaxWidthPt)
 	children := []core.Node{
 		core.Image{
-			Source:     core.ImageSource{Data: it.ImageData},
+			Source:     core.ImageSource{Data: p.imageData(it)},
 			ResizeMode: core.Contain,
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		},
@@ -1270,11 +1312,11 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 func (p *PopupState) previewBody(it *history.Item) core.Node {
 	var content core.Node
 	switch {
-	case it.Kind == history.KindImage && len(it.ImageData) > 0:
+	case it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0:
 		// 大图：适配预览列宽（列宽减去左右内边距），高度上限 400pt 超出滚动
 		dw, dh := imageDisplaySize(it.ImageW, it.ImageH, 400, previewWidthPt-20)
 		content = core.Image{
-			Source:     core.ImageSource{Data: it.ImageData},
+			Source:     core.ImageSource{Data: p.imageData(*it)},
 			ResizeMode: core.Contain,
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		}
