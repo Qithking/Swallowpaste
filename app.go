@@ -53,12 +53,17 @@ func main() {
 			icon = trayIconDark
 		}
 
-		// Create tray icon with custom Swallowpaste PNG icon
+		// Create tray icon with custom Swallowpaste PNG icon.
+		// 不使用 Panel 托管模式（平台 showAt(trayID) 沿图标居中显示面板，
+		// 再经 watchShown→AfterFunc(0) 异步重摆，产生居中→左对齐的跳动）。
+		// 改用 OnClick 手动 Toggle：clicked() 先更新 tray.bounds 再调
+		// OnClick → Toggle → showAligned → ShowAt(alignedAnchor)，面板
+		// 从隐藏直接以正确左/右对齐位置显示，无跳动。
 		tray := desktop.NewTray(cx, desktop.TrayOptions{
 			Icon:     icon,
 			Template: false,
 			Tooltip:  "Swallowpaste — clipboard history",
-			Panel:    panel.Window,
+			OnClick:  func() { panel.Toggle() },
 			Menu: func() []desktop.MenuItem {
 				return panel.TrayMenu()
 			},

@@ -160,6 +160,56 @@ func TestLeftAlignedAnchor(t *testing.T) {
 	}
 }
 
+// TestRightAlignedAnchor 验证右对齐锚点反推：面板右缘对齐图标右缘。
+// 图标在屏幕左半部分时使用右对齐。预览关时 extend=0。
+func TestRightAlignedAnchor(t *testing.T) {
+	icon := core.Bounds{
+		Origin: core.Point{X: 100, Y: 10},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	const panelW = 350.0
+	a := alignedAnchor(icon, panelW, 0, true)
+
+	// 用平台公式反算面板左缘
+	panelX := a.Origin.X + (a.Size.Width-panelW)/2
+	// 面板右缘 = panelX + panelW 应等于图标右缘 icon.X + iconW
+	iconRight := icon.Origin.X + core.Points(icon.Size.Width)
+	panelRight := panelX + core.Points(panelW)
+	if panelRight != iconRight {
+		t.Fatalf("面板右缘应与图标右缘对齐 %v，got %v", iconRight, panelRight)
+	}
+	if a.Origin.Y != 10 || a.Size.Height != 24 {
+		t.Fatalf("锚点应保留图标 Y/高度，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	}
+}
+
+// TestAlignedAnchorPreviewExtendRight 验证右对齐预览展开：预览在主列右侧扩展，
+// 主列右缘保持与图标右缘重合（主界面不动）。面板右缘 = 图标右缘 + 预览列宽。
+func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
+	icon := core.Bounds{
+		Origin: core.Point{X: 100, Y: 10},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	const mainW, previewW = 350.0, 300.0
+	// 右对齐预览展开：extend=previewW（面板右缘右移）
+	a := alignedAnchor(icon, mainW+previewW, previewW, true)
+
+	// 平台公式反算面板左缘
+	panelX := a.Origin.X + (a.Size.Width - mainW - previewW) / 2
+	// 面板右缘 = panelX + mainW + previewW 应等于图标右缘 + previewW
+	iconRight := icon.Origin.X + core.Points(icon.Size.Width)
+	panelRight := panelX + core.Points(mainW + previewW)
+	expectedRight := iconRight + core.Points(previewW)
+	if panelRight != expectedRight {
+		t.Fatalf("预览展开时面板右缘应在 %v（图标右缘 + 预览列宽），got %v", expectedRight, panelRight)
+	}
+	// 主列右缘 = 面板左缘 + 主列宽，应与图标右缘重合（主界面不动）
+	mainRight := panelX + core.Points(mainW)
+	if mainRight != iconRight {
+		t.Fatalf("预览展开时主列右缘应保持 %v，got %v", iconRight, mainRight)
+	}
+}
+
 // TestFallbackAnchorBounds 验证（Bug1）：托盘位置未知时的回退锚点取主显示器
 // 可见区域右上角（贴菜单栏下缘），与菜单栏托盘图标的所在位置一致。
 func TestFallbackAnchorBounds(t *testing.T) {

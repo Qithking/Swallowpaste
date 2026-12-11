@@ -124,8 +124,15 @@ type PopupState struct {
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
 
-	// 托盘图标：面板左对齐其下方（用户要求）
+	// 托盘图标：面板根据其位置左对齐或右对齐（用户要求）
 	tray *desktop.Tray
+
+	// alignRight 面板右对齐标记：优先左对齐（false），仅当左对齐后面板
+	// 左缘会超出屏幕左边界时才设为 true（面板右缘对齐图标右缘）。
+	// buildContent 读取它决定预览列在主列左还是右——preview.Set 与
+	// showAligned 在 togglePreview 中同步连续调用，Dynamic 重建时读到的
+	// 值已是正确的。
+	alignRight bool
 }
 
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
@@ -156,9 +163,10 @@ func (pp *PopupPanel) ConsumeIgnoreNext() bool {
 	return pp.state.ConsumeIgnoreNext()
 }
 
-// showAligned 显示面板：能取到托盘图标边界时**左对齐**其下方（面板左缘
-// 对齐图标左缘，用户要求）；托盘边界（ClickBounds）只在首次原生点击托盘
-// 后可用（core/window.go），之前回退到主显示器可见区域右上角的锚点。
+// showAligned 显示面板：能取到托盘图标边界时优先左对齐（面板左缘对齐
+// 图标左缘），左边空间不够时才右对齐（面板右缘对齐图标右缘）。用户要求
+// 不居中。托盘边界（ClickBounds）只在首次原生点击托盘后可用
+// （core/window.go），之前回退到主显示器可见区域右上角的锚点。
 func (pp *PopupPanel) showAligned() {
 	pp.state.showAligned()
 }
@@ -166,18 +174,45 @@ func (pp *PopupPanel) showAligned() {
 func (p *PopupState) showAligned() {
 	if p.tray != nil {
 		if b, ok := p.tray.ClickBounds(); ok {
+			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
-			_ = p.panel.ShowAt(leftAlignedAnchor(b, panelW, extend), core.PlaceBottom)
+			_ = p.panel.ShowAt(alignedAnchor(b, panelW, extend, p.alignRight), core.PlaceBottom)
 			return
 		}
 	}
+	// 回退：托盘通常在屏幕右上角，默认左对齐
+	p.alignRight = false
 	_ = p.panel.ShowAt(fallbackAnchorBounds(p.cx.Env().Displays()), core.PlaceBottom)
 }
 
-// panelMetrics 面板当前实际宽度与预览左扩偏移：预览关 = 主列宽（面板左缘
-// 对齐图标左缘）；预览开 = 主列宽 + 预览列宽，预览列在主列左侧向左扩展
-// （用户要求：主界面不动）。
-func (p *PopupState) panelMetrics() (panelW, leftExtend float64) {
+// setAlignRight 判断面板对齐方向：优先左对齐（面板左缘对齐图标左缘），
+// 仅当左对齐后面板左缘会超出屏幕左边界时才改为右对齐（面板右缘对齐
+// 图标右缘）。extend 为预览展开时面板左缘需左移的量（预览关时为 0）。
+func (p *PopupState) setAlignRight(icon core.Bounds) {
+	_, extend := p.panelMetrics()
+	displays := p.cx.Env().Displays()
+	iconX := float64(icon.Origin.X)
+	for _, d := range displays {
+		vf := d.VisibleFrame
+		screenLeft := float64(vf.Origin.X)
+		screenRight := float64(vf.Origin.X) + float64(vf.Size.Width)
+		// 图标在此屏幕范围内
+		if iconX >= screenLeft && iconX < screenRight {
+			// 左对齐时面板左缘 = icon.X - extend
+			// 若面板左缘 >= 屏幕左边界，空间足够，左对齐
+			p.alignRight = iconX-extend < screenLeft
+			return
+		}
+	}
+	// 未找到匹配显示器：默认左对齐
+	p.alignRight = false
+}
+
+// panelMetrics 面板当前实际宽度与预览扩展偏移：预览关 = 主列宽；
+// 预览开 = 主列宽 + 预览列宽，预览列在主列的扩展侧（alignRight 时向右
+// 扩展，否则向左扩展）。extend 为面板超出主列的宽度（预览列宽），
+// 用于锚点偏移计算。
+func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 	if p.preview.Get() {
 		return float64(p.s.PopupWidth) + previewWidthPt, previewWidthPt
 	}
@@ -186,22 +221,50 @@ func (p *PopupState) panelMetrics() (panelW, leftExtend float64) {
 
 // togglePreview 切换预览面板并按切换后的宽度重摆锚点：窗口适配新尺寸
 // （refit）由平台按 ShowAt 记忆的锚点重摆（driver/services.go「keeping
-// the edge it is placed by」），须先更新锚点，预览列才会向左扩展而主列不动。
+// the edge it is placed by」），须先更新锚点，预览列才会向正确方向扩展
+// 而主列不动。
 func (p *PopupState) togglePreview() {
 	p.preview.Set(!p.preview.Get())
 	p.showAligned()
 }
 
-// leftAlignedAnchor 反推 PlaceBottom 锚点：预览关时面板左缘对齐图标左缘；
-// 预览开时面板整体比主列宽 leftExtend（预览列在主列左侧），面板左缘需再
-// 左移 leftExtend，使主列左缘保持与图标左缘重合。
-// 平台公式 panel.X = anchor.X + (anchor.W - panelW)/2（沿边居中，
-// nsgo internal/driver/geometry.go），令 panel.X = icon.X - leftExtend
-// 反解得：anchor.X = icon.X - leftExtend + (panelW - iconW)/2。
-func leftAlignedAnchor(icon core.Bounds, panelW, leftExtend float64) core.Bounds {
+// alignedAnchor 反推 PlaceBottom 锚点使面板与图标边缘对齐（不居中）。
+// alignRight=true 时面板右缘对齐图标右缘（图标在屏幕左半部分）；
+// alignRight=false 时面板左缘对齐图标左缘（图标在屏幕右半部分）。
+// 预览展开时面板向扩展方向变宽，主列保持不动。
+//
+// 平台 PlaceBottom 公式（nsgo internal/driver/geometry.go）：
+//   panel.X = anchor.X + (anchor.W - panelW) / 2
+//
+// 左对齐（alignRight=false）：面板左缘 = icon.X - leftExtend
+//	（预览展开时 leftExtend=previewW，面板左缘左移；预览关时 leftExtend=0）
+//	反解得 anchor.X = icon.X - leftExtend + (panelW - iconW) / 2
+//
+// 右对齐（alignRight=true）：面板右缘 = icon.X + iconW + rightExtend
+//	（预览展开时 rightExtend=previewW，面板右缘右移；预览关时 rightExtend=0）
+//	即 panel.X = icon.X + iconW + rightExtend - panelW
+//	反解得 anchor.X = icon.X + iconW + rightExtend - panelW + (panelW - iconW) / 2
+//	化简：anchor.X = icon.X + iconW/2 + rightExtend - panelW/2
+func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool) core.Bounds {
 	a := icon
-	a.Origin.X = icon.Origin.X - core.Points(leftExtend) + core.Points((panelW-float64(icon.Size.Width))/2)
+	iconW := float64(icon.Size.Width)
+	if alignRight {
+		// 右对齐：面板右缘 = icon.X + iconW + extend
+		// panel.X = icon.X + iconW + extend - panelW
+		// anchor.X = panel.X - (iconW - panelW) / 2
+		//         = icon.X + iconW + extend - panelW - (iconW - panelW) / 2
+		//         = icon.X + iconW/2 + extend - panelW/2
+		a.Origin.X = icon.Origin.X + core.Points(iconW/2) + core.Points(extend) - core.Points(panelW/2)
+	} else {
+		// 左对齐：面板左缘 = icon.X - extend
+		a.Origin.X = icon.Origin.X - core.Points(extend) + core.Points((panelW-iconW)/2)
+	}
 	return a
+}
+
+// leftAlignedAnchor 保持向后兼容（测试引用）。
+func leftAlignedAnchor(icon core.Bounds, panelW, leftExtend float64) core.Bounds {
+	return alignedAnchor(icon, panelW, leftExtend, false)
 }
 
 // watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），面板从
@@ -861,22 +924,27 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 			Children: mainChildren,
 		}
-		// 预览开关决定根容器方向与总宽：预览开 = 主列 + 预览列（向左扩展）
+		// 预览开关决定根容器方向与总宽：预览开 = 主列 + 预览列
+		// 预览列方向由 alignRight 决定：右对齐时预览在主列右侧（图标在左半屏），
+		// 左对齐时预览在主列左侧（图标在右半屏）。主列位置不变（用户要求）。
 		direction := core.Column
 		maxWidth := float64(p.s.PopupWidth)
 		rootChildren := []core.Node{mainColumn}
 		if p.preview.Get() {
 			direction = core.Row
 			maxWidth += previewWidthPt
-			rootChildren = []core.Node{
-				p.buildPreviewCol(cx, filtered), // 左：预览列（内层 Dynamic，固定 300）
-				// 预览列与主列之间的竖线分割（第二十轮问题4）
-				core.View{Style: core.Style{
-					Width:        core.Pt(1),
-					AlignSelf:    core.AlignStretch,
-					Background:   p.borderColor(),
-				}},
-				mainColumn, // 右：主列（固定宽，恒不动）
+			divider := core.View{Style: core.Style{
+				Width:      core.Pt(1),
+				AlignSelf:  core.AlignStretch,
+				Background: p.borderColor(),
+			}}
+			previewCol := p.buildPreviewCol(cx, filtered)
+			if p.alignRight {
+				// 右对齐：主列在左，预览列在右
+				rootChildren = []core.Node{mainColumn, divider, previewCol}
+			} else {
+				// 左对齐：预览列在左，主列在右
+				rootChildren = []core.Node{previewCol, divider, mainColumn}
 			}
 		}
 
