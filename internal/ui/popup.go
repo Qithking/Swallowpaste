@@ -1105,9 +1105,9 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 		},
 	}
 
-	// 行首来源应用图标（参考截图）：16pt 彩色小图标
+	// 行首来源应用图标（或默认占位图标，与其他行对齐）：16pt
 	if icon := p.sourceIcon(it); icon != nil {
-		children = append([]core.Node{*icon}, children...)
+		children = append([]core.Node{icon}, children...)
 	}
 
 	if badge, ok := p.rowBadge(it, index, p.textBadge(), p.heldModifiers()); ok {
@@ -1153,7 +1153,7 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 
 	children := []core.Node{}
 	if icon := p.sourceIcon(it); icon != nil {
-		children = append(children, *icon)
+		children = append(children, icon)
 	}
 	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
 	children = append(children, core.Text{
@@ -1171,8 +1171,13 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 		children = append(children, *badge)
 	}
 
-	// 行高自适应（h=0）：多文件多行
-	row := p.rowViewH(children, p.hoverFollow(it), 0)
+	// 单文件行高与文字行一致（26pt）；多文件行高自适应（每文件一行）
+	paths := it.Paths()
+	h := 26.0
+	if len(paths) > 1 {
+		h = 0 // 多文件多行：行高自适应
+	}
+	row := p.rowViewH(children, p.hoverFollow(it), h)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
 	return row
 }
@@ -1305,19 +1310,27 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	return nil
 }
 
-// sourceIcon 返回来源应用图标节点（16pt）；设置关闭或无法解析时返回 nil。
-func (p *PopupState) sourceIcon(it history.Item) *core.Image {
+// sourceIcon 返回来源应用图标节点（16pt）；设置关闭时返回 nil。
+// 有图标数据返回 core.Image；找不到图标数据时返回默认占位 core.Icon，
+// 使无图标的行与有图标的行左缘对齐。
+func (p *PopupState) sourceIcon(it history.Item) core.Node {
 	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画此前缺图的行
-	if !p.s.ShowAppIcons || it.SourceApp == "" {
+	if !p.s.ShowAppIcons {
 		return nil
 	}
-	data, err := appicon.PNG(it.SourceApp)
-	if err != nil || len(data) == 0 {
-		return nil
+	if it.SourceApp != "" {
+		if data, err := appicon.PNG(it.SourceApp); err == nil && len(data) > 0 {
+			return core.Image{
+				Source: core.ImageSource{Data: data},
+				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
+			}
+		}
 	}
-	return &core.Image{
-		Source: core.ImageSource{Data: data},
-		Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
+	// 默认占位图标：与其他行的应用图标尺寸一致（16pt）
+	return core.Icon{
+		SVG:   lucide.AppWindow(),
+		Label: "未知应用",
+		Style: core.Style{FontSize: 16, Color: p.textSecondary()},
 	}
 }
 
@@ -1338,17 +1351,28 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 		},
 		core.View{Style: core.Style{FlexGrow: 1}},
 	}
-	// 行首来源应用图标（参考截图）
+	// 行首来源应用图标（或默认占位图标，与其他行对齐）
 	if icon := p.sourceIcon(it); icon != nil {
-		children = append([]core.Node{*icon}, children...)
+		children = append([]core.Node{icon}, children...)
 	}
 	if badge, ok := p.rowBadge(it, index, badgeColor, p.heldModifiers()); ok {
 		children = append(children, *badge)
 	}
 
-	row := p.rowViewH(children, p.hoverFollow(it), 0)
-	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
-	return row
+	// 图片行垂直间距 6pt：图片缩略图本身高度小（设置上限 40pt），
+	// 2pt（文件行默认）在连续图片行之间只有 4pt 间隙，视觉上过于紧凑。
+	// 6pt 使连续图片行之间有 12pt 间隙，与文字行 26pt 行高的视觉间距一致。
+	return core.View{
+		TestID:       "row-" + strconv.Itoa(index),
+		OnMouseEnter: p.hoverFollow(it),
+		Style: core.Style{
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Padding:    core.Symmetric(6, 4),
+			Gap:        6,
+		},
+		Children: children,
+	}
 }
 
 // 图片行显示尺寸上限：高按设置值，宽约占面板宽度六成
@@ -1598,10 +1622,10 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 // previewMeta 预览底部固定元数据（参考图2）：
 // 应用 / 首次复制时间 / 上次复制时间 / 复制次数。
 func (p *PopupState) previewMeta(it *history.Item) core.Node {
-	metaRow := func(label string, icon *core.Image, value string) core.Node {
+	metaRow := func(label string, icon core.Node, value string) core.Node {
 		valueChildren := []core.Node{}
 		if icon != nil {
-			valueChildren = append(valueChildren, *icon)
+			valueChildren = append(valueChildren, icon)
 		}
 		valueChildren = append(valueChildren, core.Text{
 			Content:  value,
