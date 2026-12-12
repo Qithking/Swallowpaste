@@ -370,10 +370,16 @@ func (p *PopupState) watchShown() core.Node {
 // 显示最近一次复制的数据）、左对齐重摆（覆盖平台默认的沿图标居中）。
 // watchShown 是托盘直显 / Toggle / 快捷键三条打开路径的统一钩子。
 // Toggle/OnHotKey 路径已有同样逻辑，此处幂等重复执行无害。
+//
+// 面板已不可见时直接返回：本钩子经 AfterFunc(0) 异步调度，若期间用户已
+// 关闭面板，继续走 showAligned 会把刚关闭的面板重新显示出来。
 func (p *PopupState) onPanelShown() {
 	if p.skipResetForShow {
 		p.skipResetForShow = false
 		return
+	}
+	if p.panel != nil && !p.panel.Visible() {
+		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
 	}
 	p.resetForShow()
 	p.refresh()
@@ -390,11 +396,30 @@ func (p *PopupState) resetForShow() {
 	p.closeEditor()
 }
 
-// onPanelHidden 面板隐藏时回落内存（第十六轮）：清空 Go 侧图片缓存、
-// 驱逐平台侧图片缓存（预算清零立即驱逐全部未固定条目），下一帧再强制
-// GC 归还物理内存（debug.FreeOSMemory），使常驻内存回到最低水平。
-// 经 watchShown 的显示→隐藏转变调度，幂等安全。
+// onPanelHidden 面板隐藏时：①收起预览面板（第三十轮）；②回落内存（第十六
+// 轮）：清空 Go 侧图片缓存、驱逐平台侧图片缓存（预算清零立即驱逐全部未固定
+// 条目），下一帧再强制 GC 归还物理内存（debug.FreeOSMemory），使常驻内存
+// 回到最低水平。经 watchShown 的显示→隐藏转变调度，幂等安全。
+//
+// ③ 为什么隐藏时就要收起预览（第三十轮）：预览展开状态若跨「关闭→再打开」
+// 保留，再次打开时面板会**先按展开态渲染出预览列**，紧接着 onPanelShown 的
+// resetForShow 才把预览收起 → 用户看到「预览面板闪一下又消失」。在隐藏
+// 这一刻就把预览收起，下次打开即是初始态，无闪烁。
 func (p *PopupState) onPanelHidden() {
+	// 面板此刻仍不可见才收起预览（第三十轮）：本钩子经 AfterFunc(0) 异步
+	// 调度，若期间用户已重新打开面板，不应把刚展开的预览又关掉。
+	if p.panel == nil || !p.panel.Visible() {
+		if p.preview.Get() {
+			p.preview.Set(false)
+		}
+		// 隐藏时清掉待触发的预览自动展开定时器（否则关闭后定时器仍会展开预览）
+		if p.previewTimer != nil {
+			p.previewTimer()
+			p.previewTimer = nil
+		}
+		// 预览切换标记只对「切换后的那次重建」有意义，隐藏即失效
+		p.skipResetForShow = false
+	}
 	p.imgCache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)

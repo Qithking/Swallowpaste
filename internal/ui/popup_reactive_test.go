@@ -575,6 +575,63 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
+// TestPanelHiddenResetsPreview 第三十轮：关闭主界面时预览面板必须自动收起。
+//
+// 回归链条（用户报告的「再次打开时预览面板闪关」）：预览展开状态跨
+// 「关闭→再打开」保留 → 再次打开时面板先按展开态渲染出预览列 → 紧接着
+// onPanelShown 的 resetForShow 才把预览收起 → 用户看到预览闪一下又消失。
+// 修复：面板隐藏（onPanelHidden）时即收起预览，下次打开是初始态。
+func TestPanelHiddenResetsPreview(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 用户展开预览
+	app.Post(func() { st.preview.Set(true) })
+	app.Settle()
+	if !st.preview.Get() {
+		t.Fatal("前置：预览应展开")
+	}
+
+	// 面板关闭 → onPanelHidden：预览应收起
+	app.Post(func() { st.onPanelHidden() })
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("关闭主界面时预览面板应自动收起（否则再次打开会闪关）")
+	}
+}
+
+// TestPanelShownSkipsWhenHidden 第三十轮：面板已关闭时调度到的
+// onPanelShown 不应再执行 showAligned（否则会把刚关闭的面板重新弹出）。
+func TestPanelShownSkipsWhenHidden(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		st.s.ShowFooter = false
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	// 面板处于隐藏状态时调用 onPanelShown：应直接返回（不重置、不重摆）
+	app.Post(func() {
+		st.panel.Hide()
+		st.preview.Set(true)
+		st.onPanelShown()
+	})
+	app.Settle()
+
+	if !st.preview.Get() {
+		t.Fatal("面板已隐藏时 onPanelShown 不应重置状态（否则会把刚展开的预览关掉）")
+	}
+}
+
 // TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行每文件一行显示
 // file:/// 全路径；超长路径中间省略，多行都渲染出来（不只第一行）。
 func TestMultiFileRowShowsAllPaths(t *testing.T) {
