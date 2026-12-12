@@ -19,6 +19,8 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -593,21 +595,19 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	// 每文件一行：显示文本与 fileRowLines 一致（超长中间省略）
-	lines := strings.Split(fileRowLines(item.Files), "\n")
-	if len(lines) != len(item.Files) {
-		t.Fatalf("应每文件一行，got %d 行：%q", len(lines), lines)
+	// 多文件合并成一行（需求4）：路径用「，」连接成一行，整串超长时中间省略
+	line := fileRowLines(item.Files)
+	if strings.Contains(line, "\n") {
+		t.Fatalf("多文件应显示为一行，got %q", line)
 	}
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "file:///") {
-			t.Fatalf("路径应以 file:/// 开头，got %q", line)
-		}
-		if w := displayWidth(line); w > fileRowMaxWidth {
-			t.Fatalf("行宽 %d 超上限 %d：%q", w, fileRowMaxWidth, line)
-		}
-		if !app.Exists("text:" + line) {
-			t.Fatalf("路径行应完整渲染：%q", line)
-		}
+	if !strings.HasPrefix(line, "file:///") {
+		t.Fatalf("路径应以 file:/// 开头，got %q", line)
+	}
+	if w := displayWidth(line); w > fileRowMaxWidth {
+		t.Fatalf("行宽 %d 超上限 %d：%q", w, fileRowMaxWidth, line)
+	}
+	if !app.Exists("text:" + line) {
+		t.Fatalf("路径行应完整渲染：%q", line)
 	}
 }
 
@@ -617,11 +617,21 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 func TestClickFileItemCopiesFiles(t *testing.T) {
 	var st *PopupState
 	var cx *core.Scope
+	// 真实临时文件（需求4：文件不存在则跳过，故需真实存在）
+	dir := t.TempDir()
+	var paths []string
+	for _, name := range []string{"a.svg", "b.png", "c.txt"} {
+		fp := filepath.Join(dir, name)
+		if err := os.WriteFile(fp, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, fp)
+	}
 	fileItem := history.Item{
 		ID:       1,
 		Kind:     history.KindFile,
-		FilePath: "/tmp/swallow-a.svg",
-		Files:    []string{"/tmp/swallow-a.svg", "/tmp/swallow-b.png", "/tmp/swallow-c.txt"},
+		FilePath: paths[0],
+		Files:    paths,
 		Preview:  "3 个文件",
 	}
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
@@ -640,6 +650,22 @@ func TestClickFileItemCopiesFiles(t *testing.T) {
 
 	if len(app.ClipboardFiles) != 3 {
 		t.Fatalf("点击文件条目应复制全部 3 个文件，got %v（问题3：文件条目点击无动作）", app.ClipboardFiles)
+	}
+
+	// 源文件已删除的条目跳过，其余仍复制（需求4）
+	missing := history.Item{
+		ID:       3,
+		Kind:     history.KindFile,
+		FilePath: paths[0],
+		Files:    []string{paths[0], filepath.Join(dir, "gone.svg")},
+		Preview:  "2 个文件",
+	}
+	app.Post(func() {
+		st.performAction(cx, &missing, actionCopy)
+	})
+	app.Settle()
+	if len(app.ClipboardFiles) != 1 {
+		t.Fatalf("已删除的文件应跳过，只复制存在的 1 个，got %v", app.ClipboardFiles)
 	}
 
 	// 点击文本条目：复制文本内容
@@ -1001,7 +1027,7 @@ func TestSkipNextPollRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 5000; i++ {
-			st.skipNextPoll.Store(true)
+			st.skipNextPoll.Store(time.Now().UnixMilli())
 		}
 		close(stop)
 	}()
@@ -1021,35 +1047,146 @@ func TestSkipNextPollRace(t *testing.T) {
 	wg.Wait()
 }
 
-// TestFileClipboardItemsEncoding 第二十轮问题2回归：文件条目复制改为
-// WriteClipboardItems 写 public.file-url 表示（数据 = 标准百分号编码的
-// file URL 纯文本，macOS 该类型数据即明文 URL 字符串）。nsgo 的
-// WriteClipboardFiles（writeObjects: 写 NSURL）数据不对外物化，跨进程
-// 读取为空——本测试锁定 items 结构与编码正确性。
-func TestFileClipboardItemsEncoding(t *testing.T) {
-	got := fileClipboardItems([]string{"/tmp/my file.txt"})
-	if len(got) != 1 {
-		t.Fatalf("单文件应产生 1 个 item，got %d", len(got))
+// TestClickImageFileItemCopiesImage 第二十四轮回归：点击图片文件条目应把
+// 图片内容（public.png 等）写进剪贴板——粘贴到聊天/文档得到图片本身。
+// 之前的实现写 public.file-url 表示：nsgo 把含 '/' 的类型名当 MIME 查
+// UTType，查不到就在 clearContents 之前返回错误，剪贴板原封不动，粘贴
+// 得到的仍是旧内容（本轮问题2「点击复制无法使用」的根因）。
+func TestClickImageFileItemCopiesImage(t *testing.T) {
+	dir := t.TempDir()
+	pngPath := filepath.Join(dir, "shot.png")
+	png := []byte("\x89PNG\r\n\x1a\n0123456789abcdef")
+	if err := os.WriteFile(pngPath, png, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if len(got[0].Representations) != 1 {
-		t.Fatalf("单文件应 1 个表示，got %d", len(got[0].Representations))
+	var st *PopupState
+	var cx *core.Scope
+	item := history.Item{
+		ID:       9,
+		Kind:     history.KindFile,
+		FilePath: pngPath,
+		Files:    []string{pngPath},
+		Preview:  "shot.png",
 	}
-	rep := got[0].Representations[0]
-	if rep.Type != "public.file-url" {
-		t.Errorf("表示类型应为 public.file-url，got %q", rep.Type)
-	}
-	if want := "file:///tmp/my%20file.txt"; string(rep.Data) != want {
-		t.Errorf("空格路径应百分号编码：got %q want %q", string(rep.Data), want)
-	}
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		cx = c
+		st = newTestPopupState(c, []history.Item{item})
+		st.s.ShowFooter = false
+		return st.buildContent(c)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	got = fileClipboardItems([]string{"/tmp/中文.txt", "/tmp/a.txt"})
-	if len(got) != 2 {
-		t.Fatalf("两文件应产生 2 个 item，got %d", len(got))
+	app.Post(func() {
+		st.selector.SetCursor(item.ID)
+		st.performAction(cx, &item, actionCopy)
+	})
+	app.Settle()
+
+	if len(app.ClipboardItems) == 0 {
+		t.Fatal("点击图片文件条目应把图片内容写入剪贴板")
 	}
-	if want := "file:///tmp/%E4%B8%AD%E6%96%87.txt"; string(got[0].Representations[0].Data) != want {
-		t.Errorf("中文路径应百分号编码：got %q want %q", string(got[0].Representations[0].Data), want)
+	found := false
+	for _, it := range app.ClipboardItems {
+		for _, rep := range it.Representations {
+			if strings.Contains(rep.Type, "/") {
+				t.Fatalf("表示类型 %q 含 '/', nsgo 会当 MIME 查 UTType 导致写入整体失败", rep.Type)
+			}
+			if rep.Type == "public.png" && len(rep.Data) == len(png) {
+				found = true
+			}
+		}
 	}
-	if want := "file:///tmp/a.txt"; string(got[1].Representations[0].Data) != want {
-		t.Errorf("普通路径：got %q want %q", string(got[1].Representations[0].Data), want)
+	if !found {
+		t.Fatalf("剪贴板应含 public.png 图片内容，got %+v", app.ClipboardItems)
+	}
+}
+
+// TestClickMixedItemCopiesTextAndFile 第二十八轮：点击「文本 + 文件」混合
+// 条目应把文本与文件**一起**写进剪贴板——一个 item 同时携带
+// public.utf8-plain-text 与 public.file-url，粘贴到文本框得到文本、粘贴到
+// 访达得到文件（后端只存一条数据，复制时再一起取出）。
+func TestClickMixedItemCopiesTextAndFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var st *PopupState
+	var cx *core.Scope
+	item := history.Item{
+		ID:       11,
+		Kind:     history.KindFile,
+		Text:     "项目说明文档",
+		FilePath: path,
+		Files:    []string{path},
+		Preview:  "项目说明文档 note.txt",
+	}
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		cx = c
+		st = newTestPopupState(c, []history.Item{item})
+		st.s.ShowFooter = false
+		return st.buildContent(c)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	app.Post(func() {
+		st.selector.SetCursor(item.ID)
+		st.performAction(cx, &item, actionCopy)
+	})
+	app.Settle()
+
+	if len(app.ClipboardItems) == 0 {
+		t.Fatal("点击混合条目应把文本与文件一起写入剪贴板")
+	}
+	hasText, hasFile := false, false
+	for _, it := range app.ClipboardItems {
+		for _, rep := range it.Representations {
+			if strings.Contains(rep.Type, "/") {
+				t.Fatalf("表示类型 %q 含 '/', nsgo 会当 MIME 查 UTType 导致写入整体失败", rep.Type)
+			}
+			switch rep.Type {
+			case "public.utf8-plain-text":
+				if string(rep.Data) != "项目说明文档" {
+					t.Fatalf("文本内容 = %q", string(rep.Data))
+				}
+				hasText = true
+			case "public.file-url":
+				if !strings.Contains(string(rep.Data), path) {
+					t.Fatalf("文件表示应含路径 %q，got %q", path, string(rep.Data))
+				}
+				hasFile = true
+			}
+		}
+	}
+	if !hasText || !hasFile {
+		t.Fatalf("剪贴板应同时含文本表示与文件表示，got %+v", app.ClipboardItems)
+	}
+}
+
+// TestSkipNextPollWindow 验证「点击复制自写内容」的跳过标记按时间窗口判定：
+// 窗口内生效（poller 跳过本次记录 → 原条目来源保持一致、不产生新条目）；
+// 消费后不重复生效；窗口外失效（写入内容未变化时滞留的标记不会吞掉后续
+// 外部复制）。
+func TestSkipNextPollWindow(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.ignoreNext = core.NewSignal(cx, false)
+		filtered := core.NewMemoFunc(cx, func() []history.Item { return st.items.Get() }, nil)
+		return st.buildList(cx, filtered)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	// 窗口内：标记有效，poller 应跳过本次记录
+	st.skipNextPoll.Store(time.Now().UnixMilli())
+	if !st.ConsumeIgnoreNext() {
+		t.Fatal("窗口内的跳过标记应生效")
+	}
+	// 已消费：后续外部复制必须正常记录
+	if st.ConsumeIgnoreNext() {
+		t.Fatal("标记消费后不应再次生效")
+	}
+	// 窗口外：过期标记失效
+	st.skipNextPoll.Store(time.Now().Add(-2 * skipNextPollWindow).UnixMilli())
+	if st.ConsumeIgnoreNext() {
+		t.Fatal("过期标记不应跳过记录")
 	}
 }

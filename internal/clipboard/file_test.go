@@ -178,9 +178,42 @@ func TestExtractItemsSingleFileText(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMixedTextAndFiles 验证（第十一轮需求）：剪贴板同时含
-// 普通文本与多个文件时各记一条——文本条目记录原文，文件条目收集全部
-// file-url 路径（不再「文本优先丢弃文件」）。
+// TestExtractItemsMultiFileCRSeparatedNames 验证（第二十九轮）：访达复制多个
+// 文件时，剪贴板文本表示是**用回车 \r 分隔**的文件名列表（不是 \n）——
+// 必须被识别为「文件伴随表示」而抑制，否则会误判成「文本 + 文件」混合条目
+// （列表出现文件名行、预览出现 4 行）。
+func TestExtractItemsMultiFileCRSeparatedNames(t *testing.T) {
+	got := extractItems([]core.ClipboardItem{
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///Users/thking/Downloads/a.svg")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///Users/thking/Downloads/b.png")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.utf8-plain-text", Data: []byte("a.svg\rb.png")},
+		}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("多文件复制应只产出 1 条，got %d: %+v", len(got), got)
+	}
+	if got[0].Kind != history.KindFile {
+		t.Fatalf("Kind = %v, want KindFile", got[0].Kind)
+	}
+	if got[0].Text != "" {
+		t.Fatalf("文件名伴随文本应被抑制，Text = %q", got[0].Text)
+	}
+	if got[0].IsMixed() {
+		t.Fatalf("不应是混合条目，got %+v", got[0])
+	}
+	if len(got[0].Files) != 2 {
+		t.Fatalf("应含 2 个路径，got %+v", got[0].Files)
+	}
+}
+
+// TestExtractItemsMixedTextAndFiles 验证（第二十八轮）：一次复制只产生一条
+// 数据——剪贴板同时含独立文本与多个文件时只记**一条**条目：Kind=KindFile，
+// 文本存 Text 字段、文件路径存 Files 字段（后端分开存，复制时再一起取出）。
 func TestExtractItemsMixedTextAndFiles(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{
 		{Representations: []core.ClipboardRepresentation{
@@ -193,30 +226,78 @@ func TestExtractItemsMixedTextAndFiles(t *testing.T) {
 			{Type: "public.file-url", Data: []byte("file:///tmp/report-b.pdf")},
 		}},
 	})
-	if len(got) != 2 {
-		t.Fatalf("混合剪贴板应产出 2 条（文本+文件各一），got %d", len(got))
+	if len(got) != 1 {
+		t.Fatalf("一次复制应只产出 1 条，got %d: %+v", len(got), got)
 	}
-	var textItem, fileItem *history.Item
-	for i := range got {
-		switch got[i].Kind {
-		case history.KindText:
-			textItem = &got[i]
-		case history.KindFile:
-			fileItem = &got[i]
-		}
+	if got[0].Kind != history.KindFile {
+		t.Fatalf("Kind = %v, want KindFile", got[0].Kind)
 	}
-	if textItem == nil || textItem.Text != "项目说明文档" {
-		t.Fatalf("应含文本条目且记录原文，got %+v", got)
+	if len(got[0].Files) != 2 ||
+		got[0].Files[0] != "/tmp/report-a.pdf" || got[0].Files[1] != "/tmp/report-b.pdf" {
+		t.Fatalf("条目应收集全部文件路径，got %+v", got)
 	}
-	if fileItem == nil || len(fileItem.Files) != 2 ||
-		fileItem.Files[0] != "/tmp/report-a.pdf" || fileItem.Files[1] != "/tmp/report-b.pdf" {
-		t.Fatalf("应含文件条目且收集全部文件路径，got %+v", got)
+	// 混合条目：文本与文件同存一条（第二十八轮）
+	if got[0].Text != "项目说明文档" {
+		t.Fatalf("Text = %q, want 独立文本 %q", got[0].Text, "项目说明文档")
+	}
+	if !got[0].IsMixed() {
+		t.Fatal("应为混合条目（IsMixed = true）")
 	}
 }
 
-// TestExtractItemsTextWithFileRep 验证（第十一轮需求，单文件变体）：普通
-// 文本与单个 file-url 同剪贴板时各记一条（原「文本优先丢弃文件」行为已
-// 按用户要求废除）。
+// TestExtractItemsMixedSingleFile 验证（第二十八轮）：文本 + 单文件同样记
+// 一条混合条目（文本存 Text、路径存 Files），不额外记文本条目。
+func TestExtractItemsMixedSingleFile(t *testing.T) {
+	got := extractItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.utf8-plain-text", Data: []byte("会议纪要")},
+			{Type: "public.file-url", Data: []byte("file:///tmp/note.txt")},
+		},
+	}})
+	if len(got) != 1 {
+		t.Fatalf("应只产出 1 条，got %d: %+v", len(got), got)
+	}
+	if got[0].Text != "会议纪要" || len(got[0].Files) != 1 || got[0].Files[0] != "/tmp/note.txt" {
+		t.Fatalf("混合条目应同时含文本与文件路径，got %+v", got[0])
+	}
+	if !got[0].IsMixed() {
+		t.Fatal("应为混合条目（IsMixed = true）")
+	}
+}
+
+// TestExtractItemsMixedStripsFileReps 验证（第二十八轮）：文本里夹带
+// file:// URL 行或与文件路径相同的行时，这些属于「文件表示」应被剔除，
+// 剩下的才是用户复制的独立文本（混合条目的文本部分）。
+func TestExtractItemsMixedStripsFileReps(t *testing.T) {
+	got := extractItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.utf8-plain-text", Data: []byte("file:///tmp/a.txt\n真正的文本")},
+			{Type: "public.file-url", Data: []byte("file:///tmp/a.txt")},
+		},
+	}})
+	if len(got) != 1 {
+		t.Fatalf("应只产出 1 条，got %d: %+v", len(got), got)
+	}
+	if got[0].Text != "真正的文本" {
+		t.Fatalf("Text = %q, want %q（file:// 行属文件表示应剔除）", got[0].Text, "真正的文本")
+	}
+}
+
+// TestExtractItemsPureTextUnchanged 验证（回归）：无文件时仍是纯文本条目。
+func TestExtractItemsPureTextUnchanged(t *testing.T) {
+	got := extractItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.utf8-plain-text", Data: []byte("hello")},
+		},
+	}})
+	if len(got) != 1 || got[0].Kind != history.KindText || got[0].Text != "hello" {
+		t.Fatalf("纯文本应记 1 条文本条目，got %+v", got)
+	}
+}
+
+// TestExtractItemsTextWithFileRep 验证（单文件变体，第二十八轮）：文本与
+// 单个 file-url 同剪贴板时只记**一条**条目（混合条目：文本存 Text、路径存
+// Files）——一次复制只产生一条数据（需求）。
 func TestExtractItemsTextWithFileRep(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -224,23 +305,89 @@ func TestExtractItemsTextWithFileRep(t *testing.T) {
 			{Type: "public.file-url", Data: []byte("file:///tmp/x.txt")},
 		},
 	}})
-	if len(got) != 2 {
-		t.Fatalf("应产出 2 条（文本+文件各一），got %d", len(got))
+	if len(got) != 1 {
+		t.Fatalf("应只产出 1 条，got %d: %+v", len(got), got)
 	}
-	var textItem, fileItem *history.Item
-	for i := range got {
-		switch got[i].Kind {
-		case history.KindText:
-			textItem = &got[i]
-		case history.KindFile:
-			fileItem = &got[i]
-		}
+	if got[0].Kind != history.KindFile {
+		t.Fatalf("Kind = %v, want KindFile", got[0].Kind)
 	}
-	if textItem == nil || textItem.Text != "just plain text" {
-		t.Fatalf("应含文本条目且记录原文，got %+v", got)
+	if len(got[0].Files) != 1 || got[0].Files[0] != "/tmp/x.txt" {
+		t.Fatalf("应为单文件条目（含全路径），got %+v", got)
 	}
-	if fileItem == nil || len(fileItem.Files) != 1 || fileItem.Files[0] != "/tmp/x.txt" {
-		t.Fatalf("应含单文件条目，got %+v", got)
+	if got[0].Text != "just plain text" || !got[0].IsMixed() {
+		t.Fatalf("应为混合条目（文本 + 文件），got %+v", got[0])
+	}
+}
+
+// TestExtractItemsMultiFileNamesConcatText 验证：访达/微信多文件复制时，剪贴板
+// 文本表示是文件名无分隔符拼接（"Maccy.app.zippreview_png.png"），每个 item
+// 也各带自己那份文件名文本——两种形态都只记一条多文件条目（全路径集合），
+// 不额外记文件名文本条目（需求：每次复制只产生一条数据）。
+func TestExtractItemsMultiFileNamesConcatText(t *testing.T) {
+	// 形态1：文本是所有文件名无分隔符拼接
+	got := extractItems([]core.ClipboardItem{
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///Users/thking/Downloads/Maccy.app.zip")},
+			{Type: "public.utf8-plain-text", Data: []byte("Maccy.app.zippreview_png.png")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///Users/thking/Downloads/preview_png.png")},
+		}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("多文件复制应只产出 1 条，got %d: %+v", len(got), got)
+	}
+	if got[0].Kind != history.KindFile || len(got[0].Files) != 2 {
+		t.Fatalf("应为含 2 个路径的文件条目，got %+v", got)
+	}
+
+	// 形态2：每个 item 各带自己那份文件名文本
+	got = extractItems([]core.ClipboardItem{
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/a.zip")},
+			{Type: "public.utf8-plain-text", Data: []byte("a.zip")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/b.png")},
+			{Type: "public.utf8-plain-text", Data: []byte("b.png")},
+		}},
+	})
+	if len(got) != 1 {
+		t.Fatalf("多文件复制应只产出 1 条，got %d: %+v", len(got), got)
+	}
+	if got[0].Kind != history.KindFile || len(got[0].Files) != 2 {
+		t.Fatalf("应为含 2 个路径的文件条目，got %+v", got)
+	}
+}
+
+// TestExtractItemsMultiFileSecondPollNoTextEntry 验证：访达多文件复制可能
+// 分两次写入剪贴板（先文件引用、后附带文件名文本）——第二次轮询不得新增
+// 文件名文本条目，否则一次复制在列表里会出现两条。
+func TestExtractItemsMultiFileSecondPollNoTextEntry(t *testing.T) {
+	// 第一次：只有文件引用
+	first := extractItems([]core.ClipboardItem{
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/a.zip")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/b.png")},
+		}},
+	})
+	if len(first) != 1 || first[0].Kind != history.KindFile {
+		t.Fatalf("第一次应只记 1 条文件条目，got %+v", first)
+	}
+	// 第二次：附带文件名文本（拼接形式）
+	second := extractItems([]core.ClipboardItem{
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/a.zip")},
+			{Type: "public.utf8-plain-text", Data: []byte("a.zipb.png")},
+		}},
+		{Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("file:///tmp/b.png")},
+		}},
+	})
+	if len(second) != 1 || second[0].Kind != history.KindFile {
+		t.Fatalf("第二次轮询仍应只记 1 条文件条目（不新增文件名文本条目），got %+v", second)
 	}
 }
 

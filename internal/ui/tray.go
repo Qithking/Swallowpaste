@@ -7,8 +7,8 @@
 // poller 侧经 PopupPanel 的 Paused/ConsumeIgnoreNext 闭包读取）。
 // 内容清单：
 //   - Paused / IgnoreNextCopy：向 poller 暴露的暂停查询（signal 读取）
-//   - ConsumeIgnoreNext：一次性消费「仅忽略下一次复制」标志（读后即清，
-//     poller 每次变化检测调用；r20 起内部经 atomic skipNextPoll 实现）
+//   - ConsumeIgnoreNext：消费「跳过本次记录」标志（skipNextPoll 时间戳
+//     窗口 + ignoreNext 一次性开关，poller 每次变化检测调用）
 //   - TogglePause / ToggleIgnoreNext：菜单项切换两个状态
 //   - TrayMenu：构建托盘菜单项（打开面板/暂停记录/仅忽略下一次/清空/关于/
 //     偏好设置/退出）
@@ -16,6 +16,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/thking/swallowpaste/internal/settings"
@@ -51,14 +53,20 @@ func (p *PopupState) ToggleIgnoreNext() {
 	_ = settings.Save(s)
 }
 
-// ConsumeIgnoreNext 如果 ignoreNext 或 skipNextPoll 为 true，消费它并返回 true。
+// ConsumeIgnoreNext 如果 ignoreNext 或 skipNextPoll 有效，消费它并返回 true。
 // 在 clipboard poller 记录新条目前调用：返回 true 时跳过本次记录。
-// skipNextPoll 是内存标志（用户从列表点击复制时设置，atomic.Bool——写侧在
-// UI goroutine、本方法在 poller goroutine），不涉及持久化。
+//
+// skipNextPoll 是内存标志（用户从列表点击复制时设置，atomic.Int64 存
+// Unix 毫秒时间戳——写侧在 UI goroutine、本方法在 poller goroutine，原子
+// 操作消除竞态），不涉及持久化。按 skipNextPollWindow 窗口判定：写入内容
+// 与剪贴板当前完全相同（无变化、轮询器不会检测到）时标记不会立即被消费，
+// 窗口过期后自动失效，避免下一次真正的外部复制被误吞。
 func (p *PopupState) ConsumeIgnoreNext() bool {
-	if p.skipNextPoll.Load() {
-		p.skipNextPoll.Store(false)
-		return true
+	if ts := p.skipNextPoll.Swap(0); ts != 0 {
+		if time.Since(time.UnixMilli(ts)) <= skipNextPollWindow {
+			return true
+		}
+		// 窗口已过：标记过期失效，本次变化（外部复制）正常记录
 	}
 	if p.ignoreNext.Get() {
 		p.ignoreNext.Set(false)

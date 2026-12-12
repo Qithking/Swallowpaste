@@ -102,6 +102,60 @@ func TestRecordUpdatesTimestamp(t *testing.T) {
 	}
 }
 
+// TestTouchRefreshesTimeAndCount 验证「重新复制」语义：Touch 刷新
+// updated_at、copy_count 加一，条目按时间排到列表最前，来源字段不变
+// （需求3：点击复制列表中的复制项，等同于再复制一次）。
+func TestTouchRefreshesTimeAndCount(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	first := &Item{
+		Kind:       KindText,
+		Text:       "first",
+		Preview:    "first",
+		Hash:       "touch-hash-1",
+		SourceApp:  "com.example.first",
+		SourceName: "第一个应用",
+		// 显式时间戳：两条记录若落在同一毫秒，排序不稳定（测试不可靠）
+		CreatedAt: 1000,
+		UpdatedAt: 1000,
+	}
+	s.Record(first)
+	s.Record(&Item{
+		Kind:      KindText,
+		Text:      "second",
+		Preview:   "second",
+		Hash:      "touch-hash-2",
+		CreatedAt: 2000,
+		UpdatedAt: 2000,
+	})
+
+	items := s.List(200)
+	if len(items) != 2 {
+		t.Fatalf("应有 2 条，got %d", len(items))
+	}
+	if items[0].Text != "second" {
+		t.Fatalf("最新条目应在最前，got %q", items[0].Text)
+	}
+	target := items[1]
+
+	s.Touch(target.ID)
+
+	items = s.List(200)
+	if items[0].ID != target.ID {
+		t.Fatalf("Touch 后条目应排到最前，got id %d", items[0].ID)
+	}
+	if items[0].CopyCount != target.CopyCount+1 {
+		t.Fatalf("copy_count 应为 %d，got %d", target.CopyCount+1, items[0].CopyCount)
+	}
+	if items[0].UpdatedAt < target.UpdatedAt {
+		t.Fatalf("updated_at 应刷新，got %d < %d", items[0].UpdatedAt, target.UpdatedAt)
+	}
+	if items[0].SourceApp != "com.example.first" || items[0].SourceName != "第一个应用" {
+		t.Fatalf("来源应保持不变，got %q / %q", items[0].SourceApp, items[0].SourceName)
+	}
+}
+
 func TestListOrdering(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()

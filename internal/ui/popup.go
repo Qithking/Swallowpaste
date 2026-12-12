@@ -26,16 +26,18 @@
 //     buildResizeHandle/panelMaxHeightStyle（r18：MaxHeight 走 StyleFunc
 //     样式级更新，拖动不重建行）
 //   - 行为动作：modifiers/actionFor/activateWith/performAction（复制/粘贴/
-//     自动粘贴，skipNextPoll 防自写自记）/fileClipboardItems（r20：文件
-//     复制走 NSPasteboardItem 保对外可见）；deleteSelected/togglePinSelected/
+//     自动粘贴，skipNextPoll 防自写自记）/imageFileClipboardItems（图片
+//     文件复制为图片内容）/readImageFile/imageDataUTI（图片格式识别）；
+//     deleteSelected/togglePinSelected/
 //     clearUnpinned/clearAll/confirmClear
 //   - 纯函数：imageDisplaySize/fileRowLines/truncatePathMiddle/displayWidth/
 //     headByWidth/tailByWidth/formatCopyTime/clampPanelH/dragThrottle
 package ui
 
 import (
+	"bytes"
 	"fmt"
-	"net/url"
+	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -163,14 +165,18 @@ type PopupState struct {
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
 
-	// skipNextPoll 用户从列表点击复制时设为 true，让 poller 跳过下一次
-	// 剪贴板变化检测——因为那是应用自己写入的（performAction），不是外部
-	// 应用复制的。避免 poller 用 Swallowpaste 自己的来源覆盖原条目的
-	// source_app/source_name。内存标志，不持久化。
+	// skipNextPoll 用户从列表点击复制时置位，让 poller 跳过下一次剪贴板
+	// 变化检测——因为那是应用自己写入的（performAction），不是外部应用
+	// 复制的。避免 poller 用 Swallowpaste 自己的来源覆盖原条目的
+	// source_app/source_name（需求：点击复制后来源与原数据来源一致）。
+	// 内存标志，不持久化。
 	// atomic（第二十轮）：UI goroutine 写、poller goroutine 读+清，裸 bool
 	// 无同步——读侧可见旧值导致 poller 记录自己写入的内容（列表出现来源
 	// 错误的新条目）。
-	skipNextPoll atomic.Bool
+	// 存 Unix 毫秒时间戳（0 = 无标记）并按 skipNextPollWindow 窗口判定：
+	// 若写入内容与剪贴板当前完全相同（无变化，轮询器检测不到），一次性标记
+	// 会滞留并吞掉下一次真正的外部复制——加窗口后标记自动过期。
+	skipNextPoll atomic.Int64
 
 	// 托盘图标：面板根据其位置左对齐或右对齐（用户要求）
 	tray *desktop.Tray
@@ -1282,39 +1288,56 @@ func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 
 // buildFileRow 创建文件条目行（第十五轮：移除行首类型图标/缩略图，用户
 // 要求标识不再显示，点击复制仍按 history.Item.Kind 识别复制文件本身）：
-// [来源图标] file:/// 全路径（每文件一行，超长按前段+…+后段截断） ⌥N
+// [来源图标] file:/// 全路径（多文件用「，」连接成一行，超长按前段+...+后段截断） ⌥N
+// 混合条目（文本 + 文件，第二十八轮）：两行——上行伴随文本，下行 file:/// 全路径。
 func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
-	title := fileRowLines(it.Paths())
-
 	children := []core.Node{}
 	if icon := p.sourceIcon(it); icon != nil {
 		children = append(children, icon)
 	}
-	paths := it.Paths()
-	maxLines := len(paths)
-	if maxLines < 1 {
-		maxLines = 1
+	if it.IsMixed() {
+		// 混合条目：伴随文本与文件全路径分两行展示（文本在上、路径在下）
+		// 第二十九轮：文本只显示**部分**（用户要求「直接显示部分文本和文件
+		// 全路径即可，只要让用户知道这个复制内容大概意思是什么」），路径行
+		// 与普通文件条目一致（多文件合并为一个字符串 + 中间省略）。
+		children = append(children, core.View{
+			Style: core.Style{Direction: core.Column, FlexGrow: 1, Gap: 2},
+			Children: []core.Node{
+				core.Text{
+					Content:  truncateTextHead(it.Text, mixedTextMaxChars),
+					MaxLines: 1,
+					Style:    core.Style{FontSize: 13},
+				},
+				core.Text{
+					Content:      fileRowLines(it.Paths()),
+					MaxLines:     1,
+					EllipsizeMode: core.EllipsizeMiddle,
+					Style:        core.Style{FontSize: 12, Color: p.textSecondary()},
+				},
+			},
+		})
+	} else {
+		// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
+		children = append(children, core.Text{
+			Content: fileRowLines(it.Paths()),
+			// 多文件也只显示一行（需求4）：路径用「，」连接成一行，整串超长时
+			// 已在 fileRowLines 中按「前段 + ... + 后段」截断（前后可见）
+			MaxLines:      1,
+			EllipsizeMode: core.EllipsizeMiddle,
+			Style: core.Style{
+				FontSize: 13,
+				FlexGrow: 1,
+			},
+		})
 	}
-	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
-	children = append(children, core.Text{
-		Content: title,
-		// 每文件一行：多文件按行数放开 MaxLines；单行超长已在
-		// fileRowLines 中按「前段 + … + 后段」截断（文件地址前后可见）
-		MaxLines:      maxLines,
-		EllipsizeMode: core.EllipsizeMiddle,
-		Style: core.Style{
-			FontSize: 13,
-			FlexGrow: 1,
-		},
-	})
 	if badge, ok := p.rowBadge(it, index, p.textBadge(), p.heldModifiers()); ok {
 		children = append(children, *badge)
 	}
 
-	// 单文件行高与文字行一致（26pt）；多文件行高自适应（每文件一行）
+	// 行高：普通文件条目固定 26pt；混合条目两行，行高自适应
 	h := 26.0
-	if len(paths) > 1 {
-		h = 0 // 多文件多行：行高自适应
+	if it.IsMixed() {
+		h = 0
 	}
 	row := p.rowViewH(children, p.hoverFollow(it), h)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
@@ -1529,22 +1552,25 @@ func imageDisplaySize(w, h int, maxH, maxW float64) (float64, float64) {
 
 // fileRowMaxWidth 文件行路径显示宽度上限（半角单位，中文/全角按 2 计）：
 // 面板宽 350pt，扣除行内边距、来源图标与快捷键徽章后按 13 号字体估算。
-const fileRowMaxWidth = 42
+// 43 = 前段 15 + 省略号 3 + 后段 25，与需求示例
+// file:///Users/t...1.4.2-macos-universal.dmg 的宽度一致。
+const fileRowMaxWidth = 43
 
-// fileRowLines 返回文件条目行的显示文本：每个文件一条 file:/// 全路径，
-// 超长按「前段 + … + 后段」中间省略（fileRowMaxWidth），多文件换行分隔。
-// 旧历史条目里的内核文件引用地址（/.file/id=...）在显示层解析为真实路径；
-// 解析失败也绝不展示 id 内部地址。点击复制仍用条目原始路径。
+// fileRowLines 返回文件条目行的显示文本：所有文件的 file:/// 路径用「，」
+// 连接成**一行**（多文件不再每文件一行），整串超长时按「前段 + ... + 后段」
+// 中间省略（fileRowMaxWidth）。旧历史条目里的内核文件引用地址
+// （/.file/id=...）在显示层解析为真实路径；解析失败也绝不展示 id 内部地址
+// （改用占位）。点击复制仍用条目原始路径。
 func fileRowLines(paths []string) string {
-	lines := make([]string, len(paths))
+	urls := make([]string, len(paths))
 	for i, p := range paths {
-		lines[i] = truncatePathMiddle(fileDisplayURL(p), fileRowMaxWidth)
+		urls[i] = fileDisplayURL(p)
 	}
-	return strings.Join(lines, "\n")
+	return truncatePathMiddle(strings.Join(urls, "，"), fileRowMaxWidth)
 }
 
 // fileDisplayURL 把本地路径转成列表展示用 file:/// URL：内核文件引用路径
-// 先经 Foundation 解析为真实全路径；无法解析时用 file:///… 占位，避免把
+// 先经 Foundation 解析为真实全路径；无法解析时用 file:///... 占位，避免把
 // file:///.file/id=... 内部地址暴露给用户。
 func fileDisplayURL(path string) string {
 	if path == "" {
@@ -1552,25 +1578,46 @@ func fileDisplayURL(path string) string {
 	}
 	resolved := clipboard.ResolveFileReferencePath(path)
 	if resolved == "" || strings.Contains(resolved, "/.file/id=") {
-		return "file:///…"
+		return "file:///..."
 	}
 	return "file://" + resolved
 }
 
 // ─── 路径显示截断 ───
 
+// mixedTextMaxChars 混合条目（文本 + 文件）在列表里显示的文本最大字符数
+// （第二十九轮）：用户要求「直接显示部分文本和文件全路径即可，只要让用户
+// 知道这个复制内容大概意思是什么就行」——文本不整段铺开。
+const mixedTextMaxChars = 30
+
+// truncateTextHead 取文本前 maxChars 个字符，超长时以省略号结尾（混合条目
+// 的列表显示用：只让用户看出大概意思）。
+func truncateTextHead(s string, maxChars int) string {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	return string(runes[:maxChars]) + "…"
+}
+
 // truncatePathMiddle 文件地址显示截断：显示宽不超 maxW 时原样返回；超宽
-// 时保留前段与后段，中间用 … 省略（前后各占一半预算，尾部保留扩展名）。
+// 时保留「前段 + ... + 后段」——后段占 5/8 预算（保留文件名与扩展名），
+// 前段占 3/8（保留 file:/// 与上级目录），与需求示例
+// file:///Users/t...1.4.2-macos-universal.dmg 的写法一致。
 func truncatePathMiddle(path string, maxW int) string {
 	if displayWidth(path) <= maxW {
 		return path
 	}
-	ell := "…"
+	const ell = "..."
 	budget := maxW - displayWidth(ell)
 	if budget <= 0 {
 		return ell
 	}
-	headW := budget / 2
+	// 前段向上取整到 3/8 预算，保证 file:/// 前缀尽量完整。
+	headW := (budget*3 + 7) / 8
+	if headW < 1 {
+		headW = 1
+	}
 	tailW := budget - headW
 	return headByWidth(path, headW) + ell + tailByWidth(path, tailW)
 }
@@ -1746,6 +1793,8 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 			p.requestThumb(paths[0])
 		}
 		// 全部文件的完整 file:/// 全路径（每行一条，预览不截断显示全路径）
+		// 第二十九轮：预览只显示路径，不显示伴随文本/文件名——用户要求
+		// 「只显示各文件的 file:// 路径」，多余说明一律去掉。
 		fullLines := make([]string, len(paths))
 		for i, p := range paths {
 			fullLines[i] = "file://" + p
@@ -2049,32 +2098,89 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 	}
 }
 
+// skipNextPollWindow 是「点击复制自写内容」的跳过窗口：poller 在窗口内
+// 检测到的第一次剪贴板变化视为应用自写（跳过记录，原条目来源保持一致）。
+// 超过窗口的标记失效——写入内容与剪贴板当前完全相同（无变化、轮询器不会
+// 检测到）时标记不会立即被消费，若无窗口会滞留并吞掉下一次外部复制。
+const skipNextPollWindow = time.Second
+
 // performAction 执行具体动作：复制 / 粘贴 / 无格式粘贴。
-// 内部标识按条目 Kind 分派（第十轮问题3）：文件条目写剪贴板为文件
-// （file:// URL，nsgo WriteClipboardFiles），粘贴到 Finder 即复制文件本身；
-// 文本条目写剪贴板为文本。
+// 内部标识按条目 Kind 分派：文件条目写剪贴板为文件引用（public.file-url，
+// nsgo WriteClipboardItems），粘贴到 Finder 即复制文件本身；图片条目写
+// PNG 表示；文本条目写文本。
+//
+// 需求铁律「点击复制项重新复制到剪贴板，且应用来源与原数据来源一致」：
+// 本函数写入剪贴板的内容来自历史列表，不是外部应用的新复制，因此先置
+// skipNextPoll（原子标志）——轮询器下一次检测到剪贴板变化时消费该标志并
+// 跳过记录，从而不产生「新条目」、也不用 Swallowpaste 自己的来源覆盖原
+// 条目的 source_app/source_name（来源图标与来源应用保持原样）。写入失败
+// 时撤销标志，避免下一次真正的外部复制被误吞。
 //
 // 注意：使用 p.cx（PopupState 持久 scope）而非参数 cx（build 时捕获的
 // Dynamic scope）——Dynamic 重建后旧 scope 可能已 disposed，导致
-// WriteClipboardFiles / SetClipboard 静默失败。p.cx 在 PopupState 生命周期
+// WriteClipboardItems / SetClipboard 静默失败。p.cx 在 PopupState 生命周期
 // 内始终有效。
 func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act action) {
-	// 标记跳过下一次 poller 检测：本函数写入剪贴板的内容来自历史列表，
-	// 不是外部应用新复制的。poller 不应记录这次变化（避免用 Swallowpaste
-	// 自己的来源覆盖原条目的 source_app/source_name）。
-	p.skipNextPoll.Store(true)
+	// 标记跳过下一次 poller 检测（写入前置位：写入完成与轮询检测存在
+	// 延迟，若写入后才置位，轮询可能先把这次自写内容记成新条目）。
+	p.skipNextPoll.Store(time.Now().UnixMilli())
+	// 写入失败时撤销标记：标志只应屏蔽「本次自写」的这一次变化。
+	onWriteErr := func(err error) {
+		if err != nil {
+			p.skipNextPoll.Store(0)
+		}
+	}
 	if target.Kind == history.KindFile {
 		paths := target.Paths()
 		if len(paths) == 0 {
+			p.skipNextPoll.Store(0)
 			return
 		}
-		// 用 p.cx 而非 cx：确保 scope 在 Dynamic 重建后仍有效。
-		// 走 WriteClipboardItems 写 public.file-url 表示（第二十轮）：
-		// WriteClipboardFiles 经 writeObjects: 写 NSURL，数据不对外物化
-		// （进程内可读、跨进程读空）——该路径数据从未离开本进程，目标应用
-		// 粘贴失效。public.file-url 的数据即明文 URL 字符串（本机实测），
-		// NSPasteboardItem + setData:forType: 路径对外可靠（图片同路径已验证）。
-		p.cx.WriteClipboardItems(fileClipboardItems(paths))
+		// 旧条目存内核引用路径（/.file/id=...）：写入前解析为真实全路径，
+		// 否则目标应用无法定位文件；解析失败（源文件已删等）则跳过该路径，
+		// 不写入无效引用。
+		resolved := make([]string, 0, len(paths))
+		for _, pth := range paths {
+			if r := clipboard.ResolveFileReferencePath(pth); r != "" {
+				pth = r
+			} else if strings.Contains(pth, "/.file/id=") {
+				continue
+			}
+			// 源文件已不存在则跳过（需求4：文件不存在了不复制，其余仍可粘贴）
+			if _, err := os.Stat(pth); err != nil {
+				continue
+			}
+			resolved = append(resolved, pth)
+		}
+		paths = resolved
+		if len(paths) == 0 {
+			p.skipNextPoll.Store(0)
+			return
+		}
+		// 混合条目（文本 + 文件，第二十八轮）：把**文本与文件一起**写回剪贴板
+		// —— 一个 item 同时携带 public.utf8-plain-text（文本）与
+		// public.file-url（文件），粘贴到文本框得到文本、粘贴到访达得到文件。
+		// 类型名均不含 '/'，nsgo 原样透传（r25 的类型映射坑）。
+		if target.IsMixed() {
+			p.cx.WriteClipboardItems(mixedClipboardItems(target.Text, paths), onWriteErr)
+			p.markCopied(target.ID)
+			if act == actionPaste || act == actionPasteWithoutFormatting {
+				_ = paste.Paste()
+			}
+			return
+		}
+		// 图片文件：写图片内容表示——粘贴到聊天/文档得到图片本身（需求2）。
+		if items, ok := imageFileClipboardItems(paths); ok {
+			p.cx.WriteClipboardItems(items, onWriteErr)
+		} else {
+			// 普通文件：写 NSURL 文件引用（writeObjects: NSURL，系统标准路径，
+			// 本机实测跨进程可见且被识别为文件）。不用 public.file-url 表示：
+			// nsgo 的 PasteboardTypes 把含 '/' 的类型名当 MIME 查 UTType，查
+			// 不到就在 clearContents 之前返回错误——剪贴板原封不动，粘贴得到
+			// 的仍是旧内容（第二十四轮问题2 的根因）。
+			p.cx.WriteClipboardFiles(paths)
+		}
+		p.markCopied(target.ID)
 		if act == actionPaste || act == actionPasteWithoutFormatting {
 			_ = paste.Paste()
 		}
@@ -2090,6 +2196,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 		} else {
 			data, ok := p.store.GetImage(target.ID)
 			if !ok || len(data) == 0 {
+				p.skipNextPoll.Store(0)
 				return
 			}
 			imgData = data
@@ -2099,7 +2206,8 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 				{Type: "public.png", Data: imgData},
 			},
 		}}
-		p.cx.WriteClipboardItems(items)
+		p.cx.WriteClipboardItems(items, onWriteErr)
+		p.markCopied(target.ID)
 		if act == actionPaste || act == actionPasteWithoutFormatting {
 			_ = paste.Paste()
 		}
@@ -2107,11 +2215,13 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 	}
 
 	if target.Text == "" {
+		p.skipNextPoll.Store(0)
 		return
 	}
 
 	// 无格式粘贴：剥离富文本格式（当前仅纯文本，直接复制）
 	p.cx.SetClipboard(target.Text)
+	p.markCopied(target.ID)
 
 	if act == actionPaste || act == actionPasteWithoutFormatting {
 		// 向之前聚焦的应用发送 ⌘V
@@ -2119,21 +2229,99 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 	}
 }
 
-// fileClipboardItems 把文件路径转为剪贴板 items：每文件一个 item，含一个
-// public.file-url 表示。macOS 该类型的数据即明文 URL 字符串（本机实测
-// file:///tmp 的 11 字节为原始 ASCII），故数据用 net/url 标准百分号编码的
-// file URL——与 parseFileURL 的解码（url.PathUnescape）互为逆操作。
-func fileClipboardItems(paths []string) []core.ClipboardItem {
+// markCopied 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、
+// copy_count 加一，来源应用与来源名称保持不变（需求3：点击复制项等同于再
+// 复制一次，走与正常复制一致的入库逻辑），随后刷新列表。
+func (p *PopupState) markCopied(id int64) {
+	if p.store == nil || id == 0 {
+		return
+	}
+	p.store.Touch(id)
+	p.refresh()
+}
+
+// mixedClipboardItems 混合条目（文本 + 文件）的剪贴板内容：第一个 item 同时
+// 携带**文本表示**（public.utf8-plain-text）与**文件表示**（public.file-url，
+// 数据为 file:// URL 字符串），其余文件各一个 item（仅文件表示）。
+//
+// 依据（第二十八轮本机实测）：同一 NSPasteboardItem 可同时携带
+// public.utf8-plain-text 与 public.file-url 两个表示——跨进程 pbpaste 读到
+// 文本、osascript「the clipboard as «class furl»」读到文件路径，粘贴到访达
+// 得到文件、粘贴到文本框得到文本。两个类型名均不含 '/'，nsgo 原样透传
+// （r25 的类型映射坑）。多文件时按访达习惯每文件一个 item，文本表示放在
+// 第一个 item 上。
+func mixedClipboardItems(text string, paths []string) []core.ClipboardItem {
+	items := make([]core.ClipboardItem, 0, len(paths))
+	for i, path := range paths {
+		reps := []core.ClipboardRepresentation{}
+		if i == 0 && text != "" {
+			reps = append(reps, core.ClipboardRepresentation{
+				Type: "public.utf8-plain-text",
+				Data: []byte(text),
+			})
+		}
+		reps = append(reps, core.ClipboardRepresentation{
+			Type: "public.file-url",
+			Data: []byte(clipboard.FileURL(path)),
+		})
+		items = append(items, core.ClipboardItem{Representations: reps})
+	}
+	return items
+}
+
+// imageFileClipboardItems 图片文件条目的剪贴板内容：按文件头魔数识别格式，
+// 每个图片写一个 item、含一个图片表示（public.png / public.jpeg /
+// public.gif / public.tiff），数据为文件原始字节（无损、格式不变）——
+// 粘贴到聊天/文档得到图片本身。全部路径都是图片时返回 items；有任一非图片
+// 则返回 false（调用方改写文件引用，粘贴到访达得到文件）。
+func imageFileClipboardItems(paths []string) ([]core.ClipboardItem, bool) {
 	items := make([]core.ClipboardItem, 0, len(paths))
 	for _, path := range paths {
-		u := (&url.URL{Scheme: "file", Path: path}).String()
+		data, ok := readImageFile(path)
+		if !ok {
+			return nil, false
+		}
 		items = append(items, core.ClipboardItem{
 			Representations: []core.ClipboardRepresentation{
-				{Type: "public.file-url", Data: []byte(u)},
+				{Type: imageDataUTI(data), Data: data},
 			},
 		})
 	}
-	return items
+	return items, len(items) > 0
+}
+
+// imageFileMaxBytes 读为图片内容写入剪贴板的体积上限：超大文件只写文件
+// 引用（整份图片塞进剪贴板会拖慢写入与粘贴）。
+const imageFileMaxBytes = 32 << 20 // 32MB
+
+// readImageFile 读取文件并按文件头魔数判断是否为图片；非图片、读取失败或
+// 超过体积上限时返回 false（调用方只写文件引用）。
+func readImageFile(path string) ([]byte, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > imageFileMaxBytes {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || imageDataUTI(data) == "" {
+		return nil, false
+	}
+	return data, true
+}
+
+// imageDataUTI 按文件头魔数识别图片格式并返回对应 pasteboard 类型；
+// 非图片返回空串。类型名均不含 '/'，保证 nsgo 原样透传。
+func imageDataUTI(data []byte) string {
+	switch {
+	case len(data) >= 8 && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "public.png"
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "public.jpeg"
+	case len(data) >= 6 && (bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a"))):
+		return "public.gif"
+	case len(data) >= 4 && (bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*"))):
+		return "public.tiff"
+	}
+	return ""
 }
 
 // ─── 条目操作（规范 §12.2 / §12.4）───

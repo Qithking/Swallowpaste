@@ -6,6 +6,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -38,7 +40,7 @@ func TestImageDisplaySize(t *testing.T) {
 }
 
 // TestFileRowLines 验证文件条目显示文本：每个文件一条 file:/// 全路径，
-// 超长按「前段 + … + 后段」中间省略；内核文件引用 id 永不显示。
+// 超长按「前段 + ... + 后段」中间省略；内核文件引用 id 永不显示。
 func TestFileRowLines(t *testing.T) {
 	t.Run("单文件短路径原样", func(t *testing.T) {
 		got := fileRowLines([]string{"/Users/t"})
@@ -47,11 +49,33 @@ func TestFileRowLines(t *testing.T) {
 		}
 	})
 
-	t.Run("多文件每行一条", func(t *testing.T) {
+	t.Run("多文件合并成一行", func(t *testing.T) {
 		got := fileRowLines([]string{"/tmp/a.svg", "/tmp/b.png"})
-		want := "file:///tmp/a.svg\nfile:///tmp/b.png"
+		want := "file:///tmp/a.svg，file:///tmp/b.png"
 		if got != want {
 			t.Fatalf("多文件 = %q, 期望 %q", got, want)
+		}
+		if strings.Contains(got, "\n") {
+			t.Fatalf("多文件应显示为一行，got %q", got)
+		}
+	})
+
+	t.Run("多文件超长时整串中间省略", func(t *testing.T) {
+		got := fileRowLines([]string{
+			"/Users/thking/Downloads/clipboard-swallow-icon-small.svg",
+			"/Users/thking/Downloads/clipboard-swallow-icon-dark.svg",
+		})
+		if strings.Contains(got, "\n") {
+			t.Fatalf("多文件应显示为一行，got %q", got)
+		}
+		if !strings.Contains(got, "...") {
+			t.Fatalf("超长应在中间省略，got %q", got)
+		}
+		if w := displayWidth(got); w > fileRowMaxWidth {
+			t.Fatalf("结果宽 %d 超上限 %d，got %q", w, fileRowMaxWidth, got)
+		}
+		if !strings.HasSuffix(got, "dark.svg") {
+			t.Fatalf("后段应保留末个文件名尾部，got %q", got)
 		}
 	})
 
@@ -61,7 +85,7 @@ func TestFileRowLines(t *testing.T) {
 		if !strings.HasPrefix(got, "file:///") {
 			t.Fatalf("应保留 file:/// 前缀，got %q", got)
 		}
-		if !strings.Contains(got, "…") {
+		if !strings.Contains(got, "...") {
 			t.Fatalf("超长路径应在中间省略，got %q", got)
 		}
 		if w := displayWidth(got); w > fileRowMaxWidth {
@@ -77,7 +101,7 @@ func TestFileRowLines(t *testing.T) {
 		if strings.Contains(got, "id=") || strings.Contains(got, "/.file") {
 			t.Fatalf("不应显示内核 id 地址，got %q", got)
 		}
-		if got != "file:///…" {
+		if got != "file:///..." {
 			t.Fatalf("解析失败应显示占位，got %q", got)
 		}
 	})
@@ -108,28 +132,28 @@ func TestTruncatePathMiddle(t *testing.T) {
 
 	t.Run("超长路径前段+省略号+后段", func(t *testing.T) {
 		p := "file:///Users/thking/Library/Containers/com.tencent.xinWeChat/Data/file.docx"
-		got := truncatePathMiddle(p, 42)
+		got := truncatePathMiddle(p, 43)
 		if !strings.HasPrefix(got, "file:///Users/") {
 			t.Fatalf("应保留前段路径, got %q", got)
 		}
-		if !strings.Contains(got, "…") {
+		if !strings.Contains(got, "...") {
 			t.Fatalf("应中间省略, got %q", got)
 		}
 		if !strings.HasSuffix(got, "file.docx") {
 			t.Fatalf("后段应保留文件名尾部/扩展名, got %q", got)
 		}
-		if w := displayWidth(got); w > 42 {
-			t.Fatalf("结果宽 %d 超上限 42，got %q", w, got)
+		if w := displayWidth(got); w > 43 {
+			t.Fatalf("结果宽 %d 超上限 43，got %q", w, got)
 		}
 	})
 
 	t.Run("中文长路径保留前后段", func(t *testing.T) {
 		p := "file:///Users/thking/Library/Containers/com.tencent.xinWeChat/Data/特别扶助政策告知书.docx"
-		got := truncatePathMiddle(p, 42)
-		if got := displayWidth(got); got > 42 {
-			t.Fatalf("结果宽 %d 超上限 42", got)
+		got := truncatePathMiddle(p, 43)
+		if got := displayWidth(got); got > 43 {
+			t.Fatalf("结果宽 %d 超上限 43", got)
 		}
-		if !strings.HasPrefix(got, "file:///") || !strings.Contains(got, "…") {
+		if !strings.HasPrefix(got, "file:///") || !strings.Contains(got, "...") {
 			t.Fatalf("应为前段+省略号+后段, got %q", got)
 		}
 		if !strings.HasSuffix(got, ".docx") {
@@ -138,8 +162,19 @@ func TestTruncatePathMiddle(t *testing.T) {
 	})
 
 	t.Run("极小上限只留省略号", func(t *testing.T) {
-		if got := truncatePathMiddle("file:///Users/t/a.txt", 2); got != "…" {
+		if got := truncatePathMiddle("file:///Users/t/a.txt", 2); got != "..." {
 			t.Fatalf("预算不足应只返回省略号, got %q", got)
+		}
+	})
+
+	// 需求示例写法：file:///Users/t...1.4.2-macos-universal.dmg
+	// （前段约占 1/3、后段约占 2/3 且保留扩展名）
+	t.Run("与需求示例一致", func(t *testing.T) {
+		p := "file:///Users/thking/Downloads/Popamp-1.4.2-macos-universal.dmg"
+		got := truncatePathMiddle(p, fileRowMaxWidth)
+		want := "file:///Users/t...1.4.2-macos-universal.dmg"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 	})
 }
@@ -165,5 +200,113 @@ func TestClampPanelH(t *testing.T) {
 				t.Fatalf("clampPanelH(%v) = %v, 期望 %v", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+// TestFileDisplayURLNoInternalAlias 验证列表显示规则：文件条目显示
+// file:/// 全路径（前后段超宽时中间省略），且内核内部地址 /.file/id=...
+// 绝不出现——能解析时显示真实全路径，不能解析时显示占位 file:///...。
+func TestFileDisplayURLNoInternalAlias(t *testing.T) {
+	t.Run("普通路径转 file 协议", func(t *testing.T) {
+		got := fileDisplayURL("/Users/thking/Downloads/Popamp.dmg")
+		if got != "file:///Users/thking/Downloads/Popamp.dmg" {
+			t.Fatalf("fileDisplayURL = %q", got)
+		}
+	})
+
+	t.Run("内核引用地址不外泄", func(t *testing.T) {
+		got := fileDisplayURL("/.file/id=999999999.1")
+		if strings.Contains(got, "/.file/id=") {
+			t.Fatalf("显示不应包含内核 id 地址，got %q", got)
+		}
+		if !strings.HasPrefix(got, "file:///") {
+			t.Fatalf("显示应为 file:/// 形式，got %q", got)
+		}
+	})
+}
+
+// TestImageFileClipboardItems 验证图片文件条目的剪贴板内容：按文件头魔数
+// 识别格式，写对应图片表示（数据为文件原始字节）；非图片（含图片与非图片
+// 混合）返回 false，由调用方改写文件引用（粘贴到访达得到文件本身）。
+// 表示类型必须不含 '/'——nsgo 把含 '/' 的类型名当 MIME 查 UTType，查不到
+// 就在 clearContents 之前返回错误，剪贴板原封不动（第二十四轮问题2 根因）。
+func TestImageFileClipboardItems(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	png := write("a.png", []byte("\x89PNG\r\n\x1a\n0123456789abcdef"))
+	jpg := write("b.jpg", []byte("\xff\xd8\xff\xe0123456789"))
+	txt := write("c.txt", []byte("not an image"))
+
+	t.Run("PNG 写 public.png", func(t *testing.T) {
+		items, ok := imageFileClipboardItems([]string{png})
+		if !ok || len(items) != 1 || len(items[0].Representations) != 1 {
+			t.Fatalf("PNG 应产出 1 个 item 含 1 个表示，got %+v ok=%v", items, ok)
+		}
+		rep := items[0].Representations[0]
+		if rep.Type != "public.png" {
+			t.Fatalf("表示类型 = %q, want public.png", rep.Type)
+		}
+		if strings.Contains(rep.Type, "/") {
+			t.Fatalf("表示类型 %q 含 '/', nsgo 会当 MIME 查 UTType 导致写入整体失败", rep.Type)
+		}
+	})
+
+	t.Run("JPEG 写 public.jpeg", func(t *testing.T) {
+		items, ok := imageFileClipboardItems([]string{jpg})
+		if !ok || items[0].Representations[0].Type != "public.jpeg" {
+			t.Fatalf("JPEG 应写 public.jpeg，got %+v", items)
+		}
+	})
+
+	t.Run("非图片返回 false", func(t *testing.T) {
+		if _, ok := imageFileClipboardItems([]string{txt}); ok {
+			t.Fatal("非图片文件不应产出图片 items")
+		}
+	})
+
+	t.Run("图片与非图片混合返回 false", func(t *testing.T) {
+		if _, ok := imageFileClipboardItems([]string{png, txt}); ok {
+			t.Fatal("混合场景应交由文件引用处理")
+		}
+	})
+}
+
+// TestMixedClipboardItems 验证（第二十八轮）：混合条目（文本 + 文件）复制到
+// 剪贴板的内容结构——第一个 item 同时携带文本表示与文件表示，其余文件各一
+// 个 item（仅文件表示）。表示类型必须不含 '/'（nsgo 把含 '/' 的类型名当
+// MIME 查 UTType，查不到就在 clearContents 之前返回错误，剪贴板原封不动）。
+func TestMixedClipboardItems(t *testing.T) {
+	items := mixedClipboardItems("项目说明文档", []string{"/tmp/a.pdf", "/tmp/b.pdf"})
+	if len(items) != 2 {
+		t.Fatalf("每个文件一个 item，got %d", len(items))
+	}
+	// 第一个 item：文本表示 + 文件表示
+	if len(items[0].Representations) != 2 {
+		t.Fatalf("首个 item 应含 2 个表示（文本 + 文件），got %+v", items[0].Representations)
+	}
+	if items[0].Representations[0].Type != "public.utf8-plain-text" ||
+		string(items[0].Representations[0].Data) != "项目说明文档" {
+		t.Fatalf("首个表示应为文本，got %+v", items[0].Representations[0])
+	}
+	if items[0].Representations[1].Type != "public.file-url" ||
+		string(items[0].Representations[1].Data) != "file:///tmp/a.pdf" {
+		t.Fatalf("第二个表示应为文件 URL，got %+v", items[0].Representations[1])
+	}
+	// 第二个 item：仅文件表示（多文件时文本只挂首个 item）
+	if len(items[1].Representations) != 1 || items[1].Representations[0].Type != "public.file-url" {
+		t.Fatalf("其余 item 应仅含文件表示，got %+v", items[1])
+	}
+	for _, it := range items {
+		for _, rep := range it.Representations {
+			if strings.Contains(rep.Type, "/") {
+				t.Fatalf("表示类型 %q 含 '/', nsgo 会当 MIME 查 UTType 导致写入整体失败", rep.Type)
+			}
+		}
 	}
 }

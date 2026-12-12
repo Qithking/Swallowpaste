@@ -46,7 +46,7 @@ const (
 type Item struct {
 	ID         int64
 	Kind       ItemKind
-	Text       string // for KindText
+	Text       string // for KindText；混合条目（KindFile 且 Text 非空）= 伴随文本
 	ImageData  []byte // for KindImage (PNG bytes)
 	ImageW     int
 	ImageH     int
@@ -74,6 +74,13 @@ func (it Item) Paths() []string {
 		return nil
 	}
 	return []string{it.FilePath}
+}
+
+// IsMixed 报告条目是否为「文本 + 文件」混合条目（第二十八轮）：剪贴板同时
+// 含文本与文件时只记**一条**数据，文本存 Text 字段、文件路径存 Files 字段
+// （两者分开存，复制时再一起取出写回剪贴板）。纯文件条目 Text 为空。
+func (it Item) IsMixed() bool {
+	return it.Kind == KindFile && it.Text != "" && len(it.Paths()) > 0
 }
 
 // Store is a thread-safe SQLite-backed history store.
@@ -343,6 +350,15 @@ func (s *Store) Update(id int64, preview, text, pinKey string) {
 	defer s.mu.Unlock()
 	s.db.Exec("UPDATE items SET preview = ?, text = ?, pin_key = ? WHERE id = ?",
 		preview, text, pinKey, id)
+}
+
+// Touch 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、
+// copy_count 加一，来源字段（source_app/source_name）保持不变——列表点击
+// 复制时调用（需求3：点击复制项等同于再复制一次）。
+func (s *Store) Touch(id int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.db.Exec("UPDATE items SET updated_at = ?, copy_count = copy_count + 1 WHERE id = ?", now(), id)
 }
 
 // Close closes the database.
