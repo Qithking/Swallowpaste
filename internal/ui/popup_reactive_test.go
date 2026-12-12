@@ -796,7 +796,7 @@ func TestRowMarginsTightened(t *testing.T) {
 	if got := list.ItemStyleFunc().Padding; got != core.Symmetric(0, 2) {
 		t.Fatalf("行 cell 内边距应为 (0,2)，got %v", got)
 	}
-	row := st.rowView(nil, nil)
+	row := st.rowView(nil, nil, 1)
 	if row.Style.Padding != core.Symmetric(0, 4) {
 		t.Fatalf("行内容内边距应为 (0,4)，got %v", row.Style.Padding)
 	}

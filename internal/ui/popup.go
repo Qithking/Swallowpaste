@@ -37,6 +37,7 @@ package ui
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"runtime/debug"
 	"strconv"
@@ -66,7 +67,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.55) // 面板浅色衬底：压住透出的壁纸，观感更实
+	panelTintLight     = core.RGBA(0xf2f2f4, 0.35) // 面板浅色衬底：压住透出的壁纸（第三十一轮 0.55→0.35，更透）
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -74,7 +75,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.55)
+	panelTintDark     = core.RGBA(0x1e1e20, 0.35) // 第三十一轮 0.55→0.35，更透
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -187,6 +188,15 @@ type PopupState struct {
 	// showAligned 在 togglePreview 中同步连续调用，Dynamic 重建时读到的
 	// 值已是正确的。
 	alignRight bool
+
+	// 鼠标横向推动跟踪（第三十二轮）：以「鼠标进入该行时的位置」为锚点，
+	// 测量此后**净水平位移**——只有明确朝预览方向推动足够距离才展开预览。
+	// 用净位移而非累计位移：来回移动净位移会互相抵消，不会被随机移动触发。
+	// mouseAnchorValid 为 false 表示尚未建立锚点（下一次移动时建立）。
+	mouseAnchorValid bool
+	mouseAnchorX     float64
+	mouseAnchorY     float64
+	mouseAnchorRowID int64
 }
 
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
@@ -239,7 +249,10 @@ func (p *PopupState) showAligned() {
 	} else {
 		p.alignRight = false
 	}
-	if p.panel != nil && p.panel.Visible() {
+	if p.panel == nil {
+		return // 测试环境无面板：只算对齐方向，不做显示/移动
+	}
+	if p.panel.Visible() {
 		_ = p.panel.MoveTo(anchor, core.PlaceBottom)
 	} else {
 		_ = p.panel.ShowAt(anchor, core.PlaceBottom)
@@ -1280,7 +1293,7 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 		children = append(children, *badge)
 	}
 
-	row := p.rowView(children, p.hoverFollow(it))
+	row := p.rowView(children, p.hoverFollow(it), it.ID)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
 	// 单击行直接复制并关闭面板（第十八轮问题2）：base.List 桌面语义单击仅
 	// 选中（双击才 activate），行 View OnPress 补上单击复制。双击序列第一次
@@ -1364,7 +1377,7 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	if it.IsMixed() {
 		h = 0
 	}
-	row := p.rowViewH(children, p.hoverFollow(it), h)
+	row := p.rowViewH(children, p.hoverFollow(it), h, it.ID)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
 	return row
 }
@@ -1416,14 +1429,15 @@ func (p *PopupState) rowBadge(it history.Item, index int, color core.Color, m mo
 
 // rowView 标准行容器：高 26pt、水平排列、内边距 8 与间距 6。
 // onEnter 行悬停回调（可为 nil）：预览跟随悬停行。
-func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent)) core.View {
-	return p.rowViewH(children, onEnter, 26)
+// itemID 条目 ID：用于绑定鼠标推动预览的行（cell 复用时行 ID 会变）。
+func (p *PopupState) rowView(children []core.Node, onEnter func(core.MouseEvent), itemID int64) core.View {
+	return p.rowViewH(children, onEnter, 26, itemID)
 }
 
 // rowViewH 行容器变体：h>0 固定行高；h<=0 行高随内容自适应（多文件全路径
 // 多行显示，第十轮问题2）。h<=0 时加垂直内边距 2pt，使自适应行（文件行）
 // 上下不紧贴相邻行（第二十轮问题2）。
-func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent), h float64) core.View {
+func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent), h float64, itemID int64) core.View {
 	st := core.Style{
 		Direction:  core.Row,
 		AlignItems: core.AlignCenter,
@@ -1437,16 +1451,94 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 	}
 	return core.View{
 		OnMouseEnter: onEnter,
+		OnMouseMove:  p.trackRowMouseMove(history.Item{ID: itemID}),
 		Style:        st,
 		Children:     children,
+	}
+}
+
+// ─── 鼠标横向推动自动展开预览（第三十二轮）───
+
+const (
+	// mouseMoveExpandDistance 触发自动展开预览所需的**净水平位移**（pt）：
+	// 鼠标以进入该行时的位置为基准，朝预览将要出现的一侧推动这么远才展开。
+	// 60pt ≈ 主列宽（350pt）的 1/6，是「明确意图」而非随手晃动的量级。
+	mouseMoveExpandDistance = 60.0
+
+	// mouseMoveVerticalTolerance 允许的垂直偏移（pt）：净水平位移判定期间，
+	// 鼠标上下漂移超过此值说明用户是在**纵向浏览列表**（或滚动），不是
+	// 横向推动预览 → 重新锚定，不再累计。
+	mouseMoveVerticalTolerance = 20.0
+)
+
+// trackRowMouseMove 列表项上的鼠标移动回调（第三十二轮）：鼠标**朝菜单与
+// 主面板对齐方向**（即预览列所在的那一侧）**推动足够距离**时，自动展开
+// 预览面板。
+//
+// 方向规则：预览列在主列的哪一侧由 alignRight 决定——右对齐（alignRight，
+// 图标在屏幕左半区）时预览列在主列**右侧**，鼠标**向右**推动触发；左对齐
+// （图标在屏幕右半区）时预览列在主列**左侧**，鼠标**向左**推动触发。
+// 即「鼠标推向预览将要出现的那一侧」。
+//
+// 位移判定（用**净位移**而非累计位移，随手晃动/来回移动互相抵消，不会
+// 被误判为推动意图）：
+//   - 锚点：鼠标进入该行时的位置（hoverFollow 的 OnMouseEnter 重置），
+//     跨行浏览（纵向移动换行）会重新锚定，不会把浏览动作当成推动
+//   - 水平：净水平位移需达到 mouseMoveExpandDistance 且方向正确
+//   - 垂直：偏移超过 mouseMoveVerticalTolerance 视为纵向浏览 → 重新锚定
+//
+// 预览已展开时不再处理（单向展开，不会误收起）。
+//
+// 返回绑定条目 ID 的闭包：cell 被复用（列表滚动后同一行节点显示别的
+// 条目）时，锚点里的行 ID 不匹配 → 不触发，避免误展开。
+func (p *PopupState) trackRowMouseMove(it history.Item) func(core.MouseEvent) {
+	return func(e core.MouseEvent) {
+		if p.preview.Get() {
+			return // 预览已展开
+		}
+		x := float64(e.PagePosition.X)
+		y := float64(e.PagePosition.Y)
+		if !p.mouseAnchorValid || p.mouseAnchorRowID != it.ID {
+			// 尚无锚点或锚点属于别的行 → 以当前位置为基准
+			p.mouseAnchorValid = true
+			p.mouseAnchorRowID = it.ID
+			p.mouseAnchorX, p.mouseAnchorY = x, y
+			return
+		}
+		dx := x - p.mouseAnchorX
+		dy := y - p.mouseAnchorY
+		if math.Abs(dy) > mouseMoveVerticalTolerance {
+			// 纵向漂移过大 → 用户在纵向浏览列表，不是横向推动：重新锚定
+			p.mouseAnchorX, p.mouseAnchorY = x, y
+			return
+		}
+		// dir = +1 表示需要向右推动触发，-1 表示需要向左推动
+		dir := -1.0
+		if p.alignRight {
+			dir = 1.0
+		}
+		if dx*dir >= mouseMoveExpandDistance {
+			// 触发：清掉锚点（展开后面板宽度变化会让页面坐标跳变，不清会让
+			// 下一次移动被误判成一次大幅位移）
+			p.mouseAnchorValid = false
+			p.togglePreview()
+		}
 	}
 }
 
 // hoverFollow 返回行悬停回调：悬停即把高亮移到该行，预览面板随之显示
 // 对应内容（Maccy 交互语义：悬停 = 高亮，高亮 = 预览）。事件回调运行在
 // 图形循环内，可直接改信号（同 OnPress/按键回调的既有模式）。
+//
+// 同时重置「鼠标推动预览」的锚点：进入新行时以当前位置为基准，这样纵向
+// 浏览列表（换行）不会被当成横向推动。
 func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
-	return func(core.MouseEvent) {
+	return func(e core.MouseEvent) {
+		// 锚点重置（进入该行的位置）
+		p.mouseAnchorValid = true
+		p.mouseAnchorRowID = it.ID
+		p.mouseAnchorX = float64(e.PagePosition.X)
+		p.mouseAnchorY = float64(e.PagePosition.Y)
 		// 同值跳过：SetCursor 无条件 bump version（base/selection.go，同值
 		// 也通知），静止悬停重复 mouseEntered 会全列表重渲染（内容闪动）
 		if p.selector.Cursor() == it.ID {
@@ -1552,6 +1644,7 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	return core.View{
 		TestID:       "row-" + strconv.Itoa(index),
 		OnMouseEnter: p.hoverFollow(it),
+		OnMouseMove:  p.trackRowMouseMove(it),
 		Style: core.Style{
 			Direction:  core.Row,
 			AlignItems: core.AlignCenter,
