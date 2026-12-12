@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,22 +38,22 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 	// 设置保存后整体重建），测试环境无 reloadSettings 写入路径
 	s := settings.Settings{ShowAppIcons: false, PopupWidth: 350}
 	return &PopupState{
-		cx:          cx,
-		selector:    base.NewSelection(cx, false),
+		cx:       cx,
+		selector: base.NewSelection(cx, false),
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
 		s:           s,
 		settingsSig: core.NewSignal(cx, s),
 		// 面板最大高度信号（第十七轮）：buildContent 内容根 MaxHeight 跟踪读，
 		// 测试设置未配 PopupHeight，钳到下限 240（不影响内容布局断言）
-		panelH:      core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-		dark:        cx.Dark(),
-		items:       core.NewSignalFunc(cx, items, nil),
-		search:      core.NewSignal(cx, ""),
-		preview:     core.NewSignal(cx, false),
-		iconReady:   core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump:   core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
-		imgBump:     core.NewSignal(cx, 0),     // imageData 跟踪读取（第十二轮懒加载）
-		imgCache:    newImageCache(imageCacheMax),
+		panelH:    core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		dark:      cx.Dark(),
+		items:     core.NewSignalFunc(cx, items, nil),
+		search:    core.NewSignal(cx, ""),
+		preview:   core.NewSignal(cx, false),
+		iconReady: core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump: core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		imgBump:   core.NewSignal(cx, 0),     // imageData 跟踪读取（第十二轮懒加载）
+		imgCache:  newImageCache(imageCacheMax),
 	}
 }
 
@@ -199,10 +200,10 @@ func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
 	a := alignedAnchor(icon, mainW+previewW, previewW, true, nil)
 
 	// 平台公式反算面板左缘
-	panelX := a.Origin.X + (a.Size.Width - mainW - previewW) / 2
+	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2
 	// 面板右缘 = panelX + mainW + previewW 应等于图标右缘 + previewW
 	iconRight := icon.Origin.X + core.Points(icon.Size.Width)
-	panelRight := panelX + core.Points(mainW + previewW)
+	panelRight := panelX + core.Points(mainW+previewW)
 	expectedRight := iconRight + core.Points(previewW)
 	if panelRight != expectedRight {
 		t.Fatalf("预览展开时面板右缘应在 %v（图标右缘 + 预览列宽），got %v", expectedRight, panelRight)
@@ -572,12 +573,12 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
-// TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行
-// 每文件一行显示完整 file:/// 全路径（不截断）。
+// TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行每文件一行显示
+// file:/// 全路径；超长路径中间省略，多行都渲染出来（不只第一行）。
 func TestMultiFileRowShowsAllPaths(t *testing.T) {
 	item := history.Item{
-		ID:   1,
-		Kind: history.KindFile,
+		ID:       1,
+		Kind:     history.KindFile,
 		FilePath: "/Users/thking/assets/clipboard-swallow-icon.svg",
 		Files: []string{
 			"/Users/thking/assets/clipboard-swallow-icon.svg",
@@ -592,10 +593,20 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	// 每个文件路径完整显示（file:/// + 全路径，不截断）
-	for _, p := range item.Files {
-		if !app.Exists("text:file://" + p) {
-			t.Fatalf("路径应完整显示 file://%s", p)
+	// 每文件一行：显示文本与 fileRowLines 一致（超长中间省略）
+	lines := strings.Split(fileRowLines(item.Files), "\n")
+	if len(lines) != len(item.Files) {
+		t.Fatalf("应每文件一行，got %d 行：%q", len(lines), lines)
+	}
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "file:///") {
+			t.Fatalf("路径应以 file:/// 开头，got %q", line)
+		}
+		if w := displayWidth(line); w > fileRowMaxWidth {
+			t.Fatalf("行宽 %d 超上限 %d：%q", w, fileRowMaxWidth, line)
+		}
+		if !app.Exists("text:" + line) {
+			t.Fatalf("路径行应完整渲染：%q", line)
 		}
 	}
 }

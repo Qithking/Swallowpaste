@@ -1,5 +1,17 @@
 // Image support for the clipboard poller: extracting an image history item
 // from the clipboard's native representations and normalizing it for storage.
+//
+// 本文件职责：图片表示的归一化入库（PNG 或 TIFF → 统一 PNG 存储）。
+// 内容清单：
+//   - maxStoredDim：入库图片最长边上限 512px——列表缩略图只需数百像素，
+//     降采样入库以控制内存与数据库体积
+//   - extractItem：单 item 表示切片的薄委托（测试入口）；完整多条目
+//     逻辑在 file.go 的 extractItems
+//   - normalizeImage：image.Decode 识别格式（空导入注册 TIFF 解码器）→
+//     白底合成 → 长边超限等比降采样（CatmullRom）→ PNG 编码，
+//     返回 PNG 字节与最终尺寸
+//   - flattenWhite：透明像素合成白色不透明底（深色界面上透明会显示为
+//     黑块），返回 NRGBA 图
 package clipboard
 
 import (

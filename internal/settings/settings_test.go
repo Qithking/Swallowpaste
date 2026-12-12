@@ -1,3 +1,6 @@
+// settings.go 存取测试：默认值结构（Default 全字段基线）、YAML 保存与
+// 加载往返、配置文件缺失/损坏时的回退行为（保留默认值不中断）、快捷键
+// 字段、高级项默认值与存取。用临时目录构造 settings.yaml 隔离真实配置。
 package settings
 
 import (

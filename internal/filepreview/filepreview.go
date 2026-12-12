@@ -3,6 +3,18 @@
 // one cannot be produced (the UI falls back to a type icon).
 // 文件条目预览：Quick Look 缩略图（qlmanage 生成，落盘缓存）；
 // 无法生成时返回 nil，由 UI 回退到按扩展名的类型图标。
+//
+// 本文件职责：文件条目的 Quick Look 缩略图生成与缓存。qlmanage 子进程
+// 生成（可预览任意 Quick Look 支持的类型：图片/PDF/文档/视频首帧等），
+// 缓存落盘（~/Library/Caches/dev.thking.swallowpaste/filepreview/<路径哈希>.
+// png）。渲染路径只读缓存不阻塞：ThumbCached 未命中返回 nil，ThumbAsync
+// 后台生成（inflight 去重防重复子进程），完成后回调 UI 的 bump 信号补画。
+// 内容清单：
+//   - Thumb：同步生成或读缓存（预览面板/测试用）
+//   - ThumbCached：仅读缓存不生成（列表行渲染路径用，零阻塞）
+//   - ThumbAsync：异步生成（mu + inflight 表去重，done 回调在完成时触发）
+//   - generate：qlmanage -t 子进程调用（qlTimeout 5 秒超时），产出 PNG
+//   - cacheKey：源路径 SHA-256 哈希 → 缓存文件名（路径变动即缓存失效）
 package filepreview
 
 import (

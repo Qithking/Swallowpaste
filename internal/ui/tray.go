@@ -1,5 +1,18 @@
 // Package ui 的托盘菜单与暂停状态管理（规范 §3）。
 // 由于 nsgo Tray API 不区分修饰键点击，⌥单击 / ⌥⇧单击语义通过菜单项实现。
+//
+// 本文件职责：托盘菜单构建、暂停记录状态机、托盘图标状态切换。
+// 暂停状态存于 PopupState 的 paused/ignoreNext 两个信号（tray 菜单与
+// popup 页脚共用，同时反馈到 settings 的 IgnoreEvents/IgnoreOnlyNextEvent，
+// poller 侧经 PopupPanel 的 Paused/ConsumeIgnoreNext 闭包读取）。
+// 内容清单：
+//   - Paused / IgnoreNextCopy：向 poller 暴露的暂停查询（signal 读取）
+//   - ConsumeIgnoreNext：一次性消费「仅忽略下一次复制」标志（读后即清，
+//     poller 每次变化检测调用；r20 起内部经 atomic skipNextPoll 实现）
+//   - TogglePause / ToggleIgnoreNext：菜单项切换两个状态
+//   - TrayMenu：构建托盘菜单项（打开面板/暂停记录/仅忽略下一次/清空/关于/
+//     偏好设置/退出）
+//   - UpdateTrayIcon：按暂停状态切换托盘图标（禁用态图标）与提示文案
 package ui
 
 import (

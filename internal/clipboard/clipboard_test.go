@@ -1,3 +1,9 @@
+// clipboard.go 纯逻辑单元测试：内容哈希（contentHash）、预览文本截断
+// （truncate，含 Unicode rune 安全）、搜索过滤（FilterItems 四模式：
+// 精确/大小写不敏感/正则/模糊/mixed 降级链）、条目构造（buildItem 长文本
+// 预览截断）、轮询次数门控（countGate 序列号基线与跳过）、轮询间隔解析
+// （durationFromMS 上下限）。不依赖系统剪贴板，全部内存构造输入，
+// 表驱动用例（中文用例名）。
 package clipboard
 
 import (

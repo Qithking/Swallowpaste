@@ -1,5 +1,19 @@
 // Package settings holds the app's user preferences, loaded from and saved to
 // a YAML file in the user's application support directory.
+//
+// 本文件职责：用户偏好的数据模型（Settings）与 YAML 存取。配置文件位于
+// ~/Library/Application Support/swallowpaste/settings.yaml；Load 读失败或
+// 字段缺失时保留 Default 兜底（Unmarshal 错误忽略不中断启动）。
+// 字段分组对应偏好设置窗口五标签页（规范 §13，见 ui/windows.go），
+// 字段注释中的「§x.y」即规范章节号。内容清单：
+//   - Settings：全部偏好字段——常规（快捷键/条目上限/轮询间隔/面板宽高/
+//     搜索模式/自动粘贴/显示开关/预览自动展开）、§13.1 General（登录自启/
+//     功能快捷键）、§13.2 Appearance（弹出位置/置顶区位置/高亮样式/
+//     搜索框模式等）、§13.3 Storage（按类型保存开关/排序依据）、
+//     §13.5 Advanced（暂停记录/仅忽略下一次/退出清史/清史同时清剪贴板）
+//   - Default：默认值（⇧⌘C、200 条、500ms、350×500、exact 等）
+//   - configPath / Load / Save：路径解析与读写
+//   - Hotkey：全局快捷键字符串（desktop.RegisterHotKey 用）
 package settings
 
 import (

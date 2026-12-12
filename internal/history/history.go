@@ -1,4 +1,24 @@
 // Package history stores clipboard history items in a SQLite database.
+//
+// 本文件职责：历史条目数据模型（Item/ItemKind）与 SQLite 存取层（Store）。
+// 数据库文件位于用户配置目录 ~/Library/Application Support/swallowpaste/
+// history.db（打开失败降级内存库）；modernc.org/sqlite 纯 Go 驱动免 CGO。
+// Store 全方法经 mu 互斥，可安全被轮询器与 UI 并发调用。
+// 内容清单：
+//   - Item：条目模型。Kind 三类（文本/图片/文件）；图片仅存 PNG 字节与
+//     宽高；文件支持多路径（Files，\n 序列化入 file_paths 列，Paths()
+//     统一取全集）；Preview 显示标题；Hash 内容哈希（去重键，UNIQUE）；
+//     Pinned/PinKey 置顶与置顶快捷键字母；SourceApp/SourceName 来源应用
+//   - Paths()：文件条目全部路径（多文件取 Files，旧数据回退 FilePath）
+//   - OpenStore / migrate：建库建表；hasColumn 探测旧库缺列并补
+//     （pin_key、file_paths），CREATE INDEX 置顶优先+时间倒序
+//   - Record：插入或按 hash 冲突更新（updated_at 刷新、copy_count+1，
+//     置顶状态保持不变），末尾按 updated_at 裁剪超额未置顶条目
+//   - List / ListMeta / Get / GetImage：列表查询。ListMeta 不取 image
+//     blob（第十二轮内存优化：列表只拿宽高占位，图片按需 GetImage），
+//     List 仍带全量字段（预览面板用）
+//   - Delete / Clear（保留置顶）/ ClearAll（全清）/ TogglePin /
+//     SetPinKey / Update（编辑器保存标题/文本/置顶键）/ Close
 package history
 
 import (

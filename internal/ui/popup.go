@@ -1,12 +1,41 @@
 // Package ui builds the clipboard history popup: a translucent panel with a
 // search field, a scrollable history list with selection, and a footer.
 // UI 规范参考 Maccy UI 交互文档（docs/Maccy_UI交互文档.md）。
+//
+// 本文件是 UI 层核心（最大最复杂），主面板的全部状态、渲染与交互：
+// PopupState（状态与信号）→ buildContent（响应式根节点）→ 三列布局
+// （预览列 / 主列 header+list+footer / 拖动把手），行模板三种
+// （文本 buildRow / 文件 buildFileRow / 图片 buildImageRow）。
+// app.go 通过 PopupPanel（窗口包装）接入：Toggle/OnHotKey/TrayMenu/Refresh。
+// 数据来源：items signal ← poller onRecord；过滤用 clipboard.FilterItems
+// （Memo 派生）；来源图标 appicon.PNG、文件缩略图 filepreview.ThumbAsync、
+// 图片二进制 store.GetImage+imgCache（都异步，bump 信号触发补渲染）。
+// 内容清单（按功能分组）：
+//   - 配色：亮/暗两套常量 + accentBg 选中样式，textPrimary 等方法按 dark 取
+//   - 状态：PopupState（信号 items/search/preview/iconReady/thumbBump/
+//     imgBump/panelH/paused/ignoreNext + cycle/编辑器/拖动等）；PopupPanel
+//   - 显示与对齐：showAligned/setAlignRight/panelMetrics/alignedAnchor/
+//     leftAlignedAnchor/fallbackAnchorBounds（托盘图标左右对齐 + 屏幕边界）
+//   - 显示周期：watchShown（onShown 钩子）/onPanelShown/resetForShow/
+//     onPanelHidden（重置搜索词/预览/光标）；Toggle/OnHotKey/hidePanel
+//   - 键盘交互：bindKeys（全部按键）；光标移动/搜索删除；⌘ 按住循环
+//     cycleNext（§11）；activateIndex/activatePinKey（置顶字母）
+//   - 渲染构建：buildContent/buildHeader/buildList/buildRow/buildFileRow/
+//     buildImageRow/rowBadge/rowView/rowViewH/withRowCopy/rowCopyAction/
+//     buildPreviewCol/buildPreview/previewBody/previewMeta/buildFooter/
+//     buildResizeHandle/panelMaxHeightStyle（r18：MaxHeight 走 StyleFunc
+//     样式级更新，拖动不重建行）
+//   - 行为动作：modifiers/actionFor/activateWith/performAction（复制/粘贴/
+//     自动粘贴，skipNextPoll 防自写自记）/fileClipboardItems（r20：文件
+//     复制走 NSPasteboardItem 保对外可见）；deleteSelected/togglePinSelected/
+//     clearUnpinned/clearAll/confirmClear
+//   - 纯函数：imageDisplaySize/fileRowLines/truncatePathMiddle/displayWidth/
+//     headByWidth/tailByWidth/formatCopyTime/clampPanelH/dragThrottle
 package ui
 
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -197,7 +226,7 @@ func (p *PopupState) showAligned() {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
-		anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
+			anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
 		} else {
 			p.alignRight = false
 		}
@@ -259,17 +288,20 @@ func (p *PopupState) togglePreview() {
 // 垂直方向紧贴菜单栏底部下方 6pt（panelGap）。
 //
 // 平台 PlaceBottom 公式（nsgo internal/driver/geometry.go）：
-//   panel.X = anchor.X + (anchor.W - panelW) / 2
-//   panel.Y = anchor.Y + anchor.H + panelGap(6)
+//
+//	panel.X = anchor.X + (anchor.W - panelW) / 2
+//	panel.Y = anchor.Y + anchor.H + panelGap(6)
 //
 // Y 间距问题：nsgo PlaceBottom 硬编码 panelGap=6pt，面板顶部 =
 // anchorY + 0 + 6。要让面板顶部紧贴菜单栏底部（gap=0），需把锚点 Y
 // 设为 vf.Origin.Y - 6，抵消 panelGap。
 //
 // 左对齐（alignRight=false）：面板左缘 = icon.X - leftExtend
+//
 //	反解得 anchor.X = icon.X - leftExtend + (panelW - iconW) / 2
 //
 // 右对齐（alignRight=true）：面板右缘 = icon.X + iconW + rightExtend
+//
 //	反解得 anchor.X = icon.X + iconW/2 + rightExtend - panelW/2
 func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) core.Bounds {
 	a := icon
@@ -1250,7 +1282,7 @@ func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 
 // buildFileRow 创建文件条目行（第十五轮：移除行首类型图标/缩略图，用户
 // 要求标识不再显示，点击复制仍按 history.Item.Kind 识别复制文件本身）：
-// [来源图标] file:/// 路径（每文件一行，超长按前段+…+完整文件名截断） ⌥N
+// [来源图标] file:/// 全路径（每文件一行，超长按前段+…+后段截断） ⌥N
 func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	title := fileRowLines(it.Paths())
 
@@ -1258,12 +1290,17 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	if icon := p.sourceIcon(it); icon != nil {
 		children = append(children, icon)
 	}
+	paths := it.Paths()
+	maxLines := len(paths)
+	if maxLines < 1 {
+		maxLines = 1
+	}
 	// 文字颜色经继承原生切换（第九轮问题1，见 ItemStyleFunc 注释）
 	children = append(children, core.Text{
 		Content: title,
-		// 每文件一行不折行——多文件经 \n 分行仍正常换行，
-		// 单行超宽由 EllipsizeMiddle 自然截断（前后保留、中间省略）
-		MaxLines:      1,
+		// 每文件一行：多文件按行数放开 MaxLines；单行超长已在
+		// fileRowLines 中按「前段 + … + 后段」截断（文件地址前后可见）
+		MaxLines:      maxLines,
 		EllipsizeMode: core.EllipsizeMiddle,
 		Style: core.Style{
 			FontSize: 13,
@@ -1275,7 +1312,6 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 	}
 
 	// 单文件行高与文字行一致（26pt）；多文件行高自适应（每文件一行）
-	paths := it.Paths()
 	h := 26.0
 	if len(paths) > 1 {
 		h = 0 // 多文件多行：行高自适应
@@ -1315,8 +1351,8 @@ func (p *PopupState) rowBadge(it history.Item, index int, color core.Color, m mo
 		return &core.Text{
 			Content: "",
 			Style: core.Style{
-			FontSize: 11,
-			Margin:   core.Symmetric(0, 8),
+				FontSize: 11,
+				Margin:   core.Symmetric(0, 8),
 			},
 		}, true
 	}
@@ -1493,36 +1529,50 @@ func imageDisplaySize(w, h int, maxH, maxW float64) (float64, float64) {
 
 // fileRowMaxWidth 文件行路径显示宽度上限（半角单位，中文/全角按 2 计）：
 // 面板宽 350pt，扣除行内边距、来源图标与快捷键徽章后按 13 号字体估算。
-// 第十七轮 40→42：路径单行不折行（MaxLines:1）后「中间省略部分多处理一些」。
 const fileRowMaxWidth = 42
 
-// fileRowLines 返回文件条目行的显示文本：每个文件一条完整 file:/// 全路径，
-// 不截断。超长由 MaxLines + TextOverflow 自然处理。多文件换行分隔。
-// 点击复制仍用条目原始路径（Kind 识别不受显示影响）。
+// fileRowLines 返回文件条目行的显示文本：每个文件一条 file:/// 全路径，
+// 超长按「前段 + … + 后段」中间省略（fileRowMaxWidth），多文件换行分隔。
+// 旧历史条目里的内核文件引用地址（/.file/id=...）在显示层解析为真实路径；
+// 解析失败也绝不展示 id 内部地址。点击复制仍用条目原始路径。
 func fileRowLines(paths []string) string {
 	lines := make([]string, len(paths))
 	for i, p := range paths {
-		lines[i] = "file://" + p
+		lines[i] = truncatePathMiddle(fileDisplayURL(p), fileRowMaxWidth)
 	}
 	return strings.Join(lines, "\n")
 }
 
-// ─── 第十五轮：路径显示截断 ───
+// fileDisplayURL 把本地路径转成列表展示用 file:/// URL：内核文件引用路径
+// 先经 Foundation 解析为真实全路径；无法解析时用 file:///… 占位，避免把
+// file:///.file/id=... 内部地址暴露给用户。
+func fileDisplayURL(path string) string {
+	if path == "" {
+		return ""
+	}
+	resolved := clipboard.ResolveFileReferencePath(path)
+	if resolved == "" || strings.Contains(resolved, "/.file/id=") {
+		return "file:///…"
+	}
+	return "file://" + resolved
+}
 
-// truncatePathMiddle 路径显示截断：显示宽不超 maxW 原样返回；超宽时保留
-// 前段路径 + … + 完整文件名；文件名本身超宽时尾部兜底（…+文件名尾段，
-// 扩展名可见），总显示宽不超过 maxW。
+// ─── 路径显示截断 ───
+
+// truncatePathMiddle 文件地址显示截断：显示宽不超 maxW 时原样返回；超宽
+// 时保留前段与后段，中间用 … 省略（前后各占一半预算，尾部保留扩展名）。
 func truncatePathMiddle(path string, maxW int) string {
 	if displayWidth(path) <= maxW {
 		return path
 	}
-	name := filepath.Base(path)
-	ellW := displayWidth("…") // 省略号显示宽（非 ASCII，按 2 计）
-	if dn := displayWidth(name); dn >= maxW-ellW {
-		return "…" + tailByWidth(name, maxW-ellW)
+	ell := "…"
+	budget := maxW - displayWidth(ell)
+	if budget <= 0 {
+		return ell
 	}
-	head := headByWidth(path[:len(path)-len(name)], maxW-displayWidth(name)-ellW)
-	return head + "…" + name
+	headW := budget / 2
+	tailW := budget - headW
+	return headByWidth(path, headW) + ell + tailByWidth(path, tailW)
 }
 
 // displayWidth 估算字符串显示宽度：ASCII 按 1，其余（中文/全角等）按 2。

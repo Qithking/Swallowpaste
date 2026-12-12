@@ -2,6 +2,25 @@
 // identifier, with an on-disk cache. Resolution order: cache → local app
 // directory scan → LaunchServices (osascript "path to application") → largest
 // .icns in Resources → sips → PNG.
+//
+// 本文件职责：来源应用图标解析（列表行首图标）。核心难点：全盘扫描
+// （数百个 plutil 子进程）是秒级操作，绝不能阻塞渲染路径——扫描表异步
+// 构建（table 全局状态），未就绪时调用方拿到空结果，就绪回调触发 UI
+// 重渲染补画。缓存落盘（~/Library/Caches/dev.thking.swallowpaste/appicons/
+// <bundleID>.png），跨启动复用。
+// 内容清单：
+//   - table（全局扫描表：RWMutex 保护的 map + loading 标记 + onReady 回调）
+//   - tableCachePath / saveScanTableTo / loadScanTableFrom / ensureTable：
+//     扫描表 JSON 持久化与就绪保证（有缓存读缓存，无缓存后台 buildScanTable）
+//   - SetReadyCallback / Warmup：初始化入口（app.go 启动时 Warmup 异步预热）
+//   - cachePath / PNG：对外主入口——bundle id 校验（bundleIDPattern 防路径
+//     穿越）→ 磁盘缓存 → locateApp 定位 → findIconFile 取 .icns → sips
+//     转 PNG 写缓存
+//   - locateApp / scanLocateApp：定位 app bundle（osascript → 本地扫描）
+//   - appDirs / listApps / bundleIDOf / buildScanTable：/Applications 等目录
+//     遍历，Info.plist 读 bundle id，构建 bundleID→路径 全表
+//   - parseOSAPath / findIconFile：osascript 输出清洗、Resources 内取
+//     最大的 .icns
 package appicon
 
 import (

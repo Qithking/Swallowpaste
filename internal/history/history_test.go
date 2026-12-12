@@ -1,3 +1,9 @@
+// history.go Store 全功能测试（内存 SQLite，newTestStore 辅助建库）：
+// 记录去重（同 hash 刷新 updated_at、copy_count+1、置顶保持）、列表排序
+// （置顶优先 + 时间倒序）、条数上限与超额裁剪（保留置顶）、列表元数据
+// 不含图片二进制（ListMeta/List 分离）、删除/单条获取/清空（保留置顶）/
+// 全清、条目更新（编辑器保存）与置顶键（分配/清除）、图片二进制按需存取
+// （GetImage）、多文件条目（Files 序列化往返）。
 package history
 
 import (

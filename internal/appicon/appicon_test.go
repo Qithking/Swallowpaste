@@ -1,3 +1,9 @@
+// appicon.go 测试：cachePath 路径安全（bundleIDPattern 拒绝路径穿越）、
+// 合法 bundle id 通过、parseOSAPath 清洗 osascript 输出、findIconFile 在
+// app bundle Resources 内取最大 .icns、scanLocateApp 扫描定位并持久化
+// 扫描表（临时目录）、已有扫描表时跳过全盘扫描、PNG 集成测试（读取真实
+// 已装应用图标，本机专用）。用 setTableForTest/resetTableForTest 操控
+// 全局扫描表，避免测试触发真实扫描。
 package appicon
 
 import (

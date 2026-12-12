@@ -1,5 +1,7 @@
-// 文件 URL 条目的提取测试：file:// 文本与 public.file-url 表示都识别为
-// KindFile 条目，其余文本仍是 KindText。
+// file.go 文件 URL 提取测试：file:// 文本与 public.file-url 表示都识别为
+// KindFile 条目（其余文本仍是 KindText）、路径百分号解码、多行 URL 合并为
+// 多文件条目、混合剪贴板（文本+文件）各记一条、伴随 URL 文本并入文件条目
+// 不产重复文本条目、非法/远程/相对路径拒绝。真实文件用 t.TempDir 构造。
 package clipboard
 
 import (
@@ -254,7 +256,7 @@ func TestResolveInodeAlias(t *testing.T) {
 	}
 
 	// 内核引用路径但文件已不存在：回退原地址（内部地址兜底，用户允许）
-	const missing = "/.file/id=6571367.54231887"
+	const missing = "/.file/id=999999999.999999999"
 	if got := resolveInodeAlias(missing); got != missing {
 		t.Fatalf("不可解析的引用路径应回退原地址，got %q", got)
 	}
@@ -287,12 +289,12 @@ func TestResolveInodeAlias(t *testing.T) {
 	}
 }
 
-// TestExtractItemsInodeAliasFileURL 验证（第十四轮需求）：微信等应用写入
-// 的内核引用 file URL 产出文件条目（解析失败回退原地址，条目语义不变）。
+// TestExtractItemsInodeAliasFileURL 验证（第十四轮需求）：内核引用 file URL
+// 无法解析时仍产出文件条目并保留原地址（显示层负责隐藏内部 id）。
 func TestExtractItemsInodeAliasFileURL(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
-			{Type: "public.file-url", Data: []byte("file:///.file/id=6571367.54231887")},
+			{Type: "public.file-url", Data: []byte("file:///.file/id=999999999.999999999")},
 		},
 	}})
 	if len(got) != 1 {
@@ -302,7 +304,7 @@ func TestExtractItemsInodeAliasFileURL(t *testing.T) {
 	if item.Kind != history.KindFile {
 		t.Errorf("Kind = %v, want KindFile", item.Kind)
 	}
-	const want = "/.file/id=6571367.54231887"
+	const want = "/.file/id=999999999.999999999"
 	if item.FilePath != want {
 		t.Errorf("FilePath = %q, want %q（解析失败回退原地址）", item.FilePath, want)
 	}

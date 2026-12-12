@@ -2,6 +2,24 @@
 // items into the history store. 轮询以 ClipboardChangeCount 序列号门控
 // （第十二轮内存优化）：内容未变的 tick 完全不读取表示数据；序列号
 // 不可用（-1）时回退为每 tick 读取并以内容哈希判重。
+//
+// 本文件职责：轮询主循环与搜索过滤（文件/图片提取在 file.go、image.go）。
+// 调用关系：app.go main 启动 StartPoller（运行在 UI goroutine 的作用域上，
+// 单链 AfterFunc 重排，无独立线程）；提取出的条目写入 history.Store，
+// onRecord 回调通知 UI 刷新列表。
+// 内容清单：
+//   - countGate / changed：序列号门控，内容未变的 tick 零数据读取
+//   - StartPoller：主循环——序列号变化时 ReadClipboardItems 取快照 →
+//     extractItems 提取条目（可多条）→ 逐条补 FrontmostApp 来源（来源
+//     图标用）→ 全量哈希判重（mu 保护的 lastHash，整体跳过）→
+//     store.Record 入库（Record 内还有按 hash 的 SQL 级去重兜底）→
+//     onRecord()；paused / consumeIgnoreNext 由 UI 侧提供（暂停与
+//     「仅忽略下一次复制」，规范 §3）
+//   - durationFromMS：轮询间隔解析（≤0 取默认 500ms，下限 200ms）
+//   - buildItem / contentHash / truncate：文本条目构造、SHA-256 哈希、
+//     预览截断（80 字符加省略号）
+//   - FilterItems / fuzzyMatch：四种搜索模式过滤（exact/fuzzy/regex/
+//     mixed，规范 §6.3），供 UI 搜索框实时调用
 package clipboard
 
 import (

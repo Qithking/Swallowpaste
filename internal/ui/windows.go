@@ -2,6 +2,22 @@
 // 窗口归属应用作用域（p.cx）；重复点击菜单项时前置已有窗口而非新开。
 // 偏好设置窗口采用 5 标签页结构（规范 §13）：
 // General / Appearance / Storage / Ignore / Advanced。
+//
+// 本文件职责：两个附属窗口的完整实现。编辑控件直接绑定 *core.Signal，
+// save 时统一写盘并回调 PopupState.reloadSettings（设置即时生效 + UI
+// 响应式刷新）。
+// 内容清单：
+//   - showFront：前置已有窗口（重复打开不新开）
+//   - openAbout：「关于」窗口（版本号取 debug.ReadBuildInfo）
+//   - prefsState / newPrefsState：偏好设置编辑状态（各字段的编辑信号，
+//     打开窗口时从 settings.Load 装载）
+//   - openPreferences：偏好设置窗口壳（标签栏 + content）
+//   - 表单构建件：labelRow/textInput/toggle/selectItems/selectControl/
+//     saveButton/statusBar
+//   - 五标签页：content/contentInner/generalTab/appearanceTab/storageTab/
+//     ignoreTab（含 ignoreAppsSub/ignoreTypesSub/ignoreRegexSub 三个忽略
+//     子页：应用列表/类型开关/正则）/advancedTab
+//   - save：全部字段写回 settings.Settings → settings.Save → reloadSettings
 package ui
 
 import (

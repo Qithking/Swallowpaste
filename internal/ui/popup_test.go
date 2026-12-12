@@ -1,3 +1,8 @@
+// popup.go 纯函数单元测试（无 UI 构建逻辑，响应式回归在
+// popup_reactive_test.go）：图片显示尺寸计算 imageDisplaySize（等比缩放
+// 适配、不放大小图、异常尺寸回退方形）、文件条目显示文本 fileRowLines
+// （逐行完整 file:/// 路径）、路径中段截断 truncatePathMiddle、面板高度
+// 钳制 clampPanelH。表驱动用例（中文用例名）。
 package ui
 
 import (
@@ -32,8 +37,8 @@ func TestImageDisplaySize(t *testing.T) {
 	}
 }
 
-// TestFileRowLines 验证文件条目显示文本：每个文件一条完整 file:/// 全路径，
-// 不截断。多文件换行分隔。
+// TestFileRowLines 验证文件条目显示文本：每个文件一条 file:/// 全路径，
+// 超长按「前段 + … + 后段」中间省略；内核文件引用 id 永不显示。
 func TestFileRowLines(t *testing.T) {
 	t.Run("单文件短路径原样", func(t *testing.T) {
 		got := fileRowLines([]string{"/Users/t"})
@@ -50,12 +55,30 @@ func TestFileRowLines(t *testing.T) {
 		}
 	})
 
-	t.Run("长路径完整不截断", func(t *testing.T) {
+	t.Run("长路径中间省略保留前后", func(t *testing.T) {
 		long := "/Users/thking/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/l335317965_1e92/msg/file/2026-12/德缘社区计划生育特殊家庭特别扶助政策告知书.docx"
 		got := fileRowLines([]string{long})
-		want := "file://" + long
-		if got != want {
-			t.Fatalf("长路径应完整不截断 = %q, 期望 %q", got, want)
+		if !strings.HasPrefix(got, "file:///") {
+			t.Fatalf("应保留 file:/// 前缀，got %q", got)
+		}
+		if !strings.Contains(got, "…") {
+			t.Fatalf("超长路径应在中间省略，got %q", got)
+		}
+		if w := displayWidth(got); w > fileRowMaxWidth {
+			t.Fatalf("结果宽 %d 超上限 %d，got %q", w, fileRowMaxWidth, got)
+		}
+		if !strings.HasSuffix(got, ".docx") {
+			t.Fatalf("后段应保留扩展名，got %q", got)
+		}
+	})
+
+	t.Run("内核文件引用 id 不显示", func(t *testing.T) {
+		got := fileRowLines([]string{"/.file/id=999999999.999999999"})
+		if strings.Contains(got, "id=") || strings.Contains(got, "/.file") {
+			t.Fatalf("不应显示内核 id 地址，got %q", got)
+		}
+		if got != "file:///…" {
+			t.Fatalf("解析失败应显示占位，got %q", got)
 		}
 	})
 
@@ -66,71 +89,57 @@ func TestFileRowLines(t *testing.T) {
 	})
 }
 
-// TestTruncatePathMiddle 验证路径显示截断（第十五轮）：前段路径 + … +
-// 完整文件名；显示宽按半角 1 / 中文等全角 2 计；文件名本身超宽时尾部
-// 兜底保留扩展名。
+// TestTruncatePathMiddle 验证地址显示截断：前后保留、中间省略；显示宽按
+// 半角 1 / 中文等全角 2 计，后段保留扩展名。
 func TestTruncatePathMiddle(t *testing.T) {
 	t.Run("宽度内原样", func(t *testing.T) {
-		p := "/Users/t/file.docx"
+		p := "file:///Users/t/file.docx"
 		if got := truncatePathMiddle(p, 40); got != p {
 			t.Fatalf("短路径应原样, got %q", got)
 		}
 	})
 
 	t.Run("恰好等于上限原样", func(t *testing.T) {
-		p := "/tmp/abcdefghij" // 显示宽 15
+		p := "file:///tmp/abc" // 显示宽 15
 		if got := truncatePathMiddle(p, 15); got != p {
 			t.Fatalf("恰等于上限应原样, got %q", got)
 		}
 	})
 
-	t.Run("长路径前段+省略号+完整文件名", func(t *testing.T) {
-		p := "/Users/thking/Library/Containers/com.tencent.xinWeChat/Data/file.docx"
+	t.Run("超长路径前段+省略号+后段", func(t *testing.T) {
+		p := "file:///Users/thking/Library/Containers/com.tencent.xinWeChat/Data/file.docx"
 		got := truncatePathMiddle(p, 42)
-		// 第十七轮 maxW 42：head 预算 = 42 - 9(file.docx) - 2(…) = 31
-		want := "/Users/thking/Library/Container" + "…" + "file.docx"
-		if got != want {
-			t.Fatalf("got %q, 期望 %q", got, want)
+		if !strings.HasPrefix(got, "file:///Users/") {
+			t.Fatalf("应保留前段路径, got %q", got)
+		}
+		if !strings.Contains(got, "…") {
+			t.Fatalf("应中间省略, got %q", got)
+		}
+		if !strings.HasSuffix(got, "file.docx") {
+			t.Fatalf("后段应保留文件名尾部/扩展名, got %q", got)
+		}
+		if w := displayWidth(got); w > 42 {
+			t.Fatalf("结果宽 %d 超上限 42，got %q", w, got)
 		}
 	})
 
-	t.Run("中文目录短路径原样", func(t *testing.T) {
-		p := "/tmp/德缘社区.docx" // 显示宽 5+8+5 = 18
-		if got := truncatePathMiddle(p, 40); got != p {
-			t.Fatalf("中文短路径应原样, got %q", got)
-		}
-	})
-
-	t.Run("中文长路径保留完整文件名", func(t *testing.T) {
-		dir := "/Users/thking/Library/Containers/com.tencent.xinWeChat/Data/"
-		name := "特别扶助政策告知书.docx" // 显示宽 21，可完整保留
-		p := dir + name
+	t.Run("中文长路径保留前后段", func(t *testing.T) {
+		p := "file:///Users/thking/Library/Containers/com.tencent.xinWeChat/Data/特别扶助政策告知书.docx"
 		got := truncatePathMiddle(p, 42)
-		if !strings.HasSuffix(got, name) {
-			t.Fatalf("文件名应完整保留, got %q", got)
-		}
 		if got := displayWidth(got); got > 42 {
 			t.Fatalf("结果宽 %d 超上限 42", got)
 		}
-		if !strings.HasPrefix(got, "/Users/") || !strings.Contains(got, "…") {
-			t.Fatalf("应为前段路径+省略号, got %q", got)
+		if !strings.HasPrefix(got, "file:///") || !strings.Contains(got, "…") {
+			t.Fatalf("应为前段+省略号+后段, got %q", got)
+		}
+		if !strings.HasSuffix(got, ".docx") {
+			t.Fatalf("应保留扩展名, got %q", got)
 		}
 	})
 
-	t.Run("文件名本身超宽尾部兜底", func(t *testing.T) {
-		dir := "/Users/thking/Documents/"
-		name := "德缘社区计划生育特殊家庭特别扶助政策告知书.docx" // 显示宽 47 > 42
-		p := dir + name
-		got := truncatePathMiddle(p, 42)
-		// 总显示宽不超过上限，且以 … 开头、保留扩展名尾部
-		if w := displayWidth(got); w > 42 {
-			t.Fatalf("兜底结果宽 %d 超上限 42, got %q", w, got)
-		}
-		if !strings.HasPrefix(got, "…") {
-			t.Fatalf("文件名超宽应尾部兜底（以…开头）, got %q", got)
-		}
-		if !strings.HasSuffix(got, ".docx") {
-			t.Fatalf("兜底应保留扩展名, got %q", got)
+	t.Run("极小上限只留省略号", func(t *testing.T) {
+		if got := truncatePathMiddle("file:///Users/t/a.txt", 2); got != "…" {
+			t.Fatalf("预算不足应只返回省略号, got %q", got)
 		}
 	})
 }

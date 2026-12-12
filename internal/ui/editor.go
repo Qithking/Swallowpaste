@@ -1,6 +1,19 @@
 // Package ui 的条目编辑器（规范 §8）：
 // Sheet 模态表单，编辑标题、内容与置顶快捷键字母。
 // 使用 base.Dialog 在弹窗之上呈现模态层。
+//
+// 本文件职责：条目编辑器的状态、生命周期与模态 UI 构建。编辑对象是
+// 单条历史条目（Preview 标题 / Text 内容 / PinKey 置顶键字母），
+// saveEditor 经 history.Store.Update 写库后 refresh 刷新列表。
+// 内容清单：
+//   - editorState / newEditorState：编辑信号（标题/内容/置顶键），
+//     打开时从条目装载
+//   - availablePinKeys：可分配的置顶键字母（A–Z 减去已被其他置顶条目
+//     占用的；当前条目自己的键始终可选）
+//   - openEditor / closeEditor / editorItemID：打开（记录条目）/关闭
+//     （清状态）/当前编辑的条目 id
+//   - saveEditor：写库（空标题回退原 Preview；空置顶键 = 清除）
+//   - buildEditorDialog：模态表单构建（文本输入 + 置顶键选择 + 保存/取消）
 package ui
 
 import (

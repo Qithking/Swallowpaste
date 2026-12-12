@@ -1,3 +1,7 @@
+// image.go 图片归一化测试：normalizeImage 从剪贴板表示提取 PNG（TIFF 转
+// PNG）、超尺寸降采样到 maxStoredDim、透明像素打白底、PNG 优先于 TIFF、
+// 不支持的格式跳过；extractItem 单 item 薄委托（多条目见 file_test.go）。
+// 全部用内存构造的图片字节（png.Encode/ximage 生成），不依赖系统剪贴板。
 package clipboard
 
 import (
