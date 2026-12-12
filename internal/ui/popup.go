@@ -5,10 +5,12 @@ package ui
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -131,6 +133,15 @@ type PopupState struct {
 	// 暂停状态（规范 §3）：ignoreEvents 开启时图标呈禁用态
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
+
+	// skipNextPoll 用户从列表点击复制时设为 true，让 poller 跳过下一次
+	// 剪贴板变化检测——因为那是应用自己写入的（performAction），不是外部
+	// 应用复制的。避免 poller 用 Swallowpaste 自己的来源覆盖原条目的
+	// source_app/source_name。内存标志，不持久化。
+	// atomic（第二十轮）：UI goroutine 写、poller goroutine 读+清，裸 bool
+	// 无同步——读侧可见旧值导致 poller 记录自己写入的内容（列表出现来源
+	// 错误的新条目）。
+	skipNextPoll atomic.Bool
 
 	// 托盘图标：面板根据其位置左对齐或右对齐（用户要求）
 	tray *desktop.Tray
@@ -1992,13 +2003,53 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 // 内部标识按条目 Kind 分派（第十轮问题3）：文件条目写剪贴板为文件
 // （file:// URL，nsgo WriteClipboardFiles），粘贴到 Finder 即复制文件本身；
 // 文本条目写剪贴板为文本。
+//
+// 注意：使用 p.cx（PopupState 持久 scope）而非参数 cx（build 时捕获的
+// Dynamic scope）——Dynamic 重建后旧 scope 可能已 disposed，导致
+// WriteClipboardFiles / SetClipboard 静默失败。p.cx 在 PopupState 生命周期
+// 内始终有效。
 func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act action) {
+	// 标记跳过下一次 poller 检测：本函数写入剪贴板的内容来自历史列表，
+	// 不是外部应用新复制的。poller 不应记录这次变化（避免用 Swallowpaste
+	// 自己的来源覆盖原条目的 source_app/source_name）。
+	p.skipNextPoll.Store(true)
 	if target.Kind == history.KindFile {
 		paths := target.Paths()
 		if len(paths) == 0 {
 			return
 		}
-		cx.WriteClipboardFiles(paths)
+		// 用 p.cx 而非 cx：确保 scope 在 Dynamic 重建后仍有效。
+		// 走 WriteClipboardItems 写 public.file-url 表示（第二十轮）：
+		// WriteClipboardFiles 经 writeObjects: 写 NSURL，数据不对外物化
+		// （进程内可读、跨进程读空）——该路径数据从未离开本进程，目标应用
+		// 粘贴失效。public.file-url 的数据即明文 URL 字符串（本机实测），
+		// NSPasteboardItem + setData:forType: 路径对外可靠（图片同路径已验证）。
+		p.cx.WriteClipboardItems(fileClipboardItems(paths))
+		if act == actionPaste || act == actionPasteWithoutFormatting {
+			_ = paste.Paste()
+		}
+		return
+	}
+
+	if target.Kind == history.KindImage {
+		// 图片条目：列表用 ListMeta（不含 ImageData），需按需加载。
+		// 缓存命中直接用；未命中同步从 store 加载。
+		var imgData []byte
+		if data, ok := p.imgCache.get(target.ID); ok && len(data) > 0 {
+			imgData = data
+		} else {
+			data, ok := p.store.GetImage(target.ID)
+			if !ok || len(data) == 0 {
+				return
+			}
+			imgData = data
+		}
+		items := []core.ClipboardItem{{
+			Representations: []core.ClipboardRepresentation{
+				{Type: "public.png", Data: imgData},
+			},
+		}}
+		p.cx.WriteClipboardItems(items)
 		if act == actionPaste || act == actionPasteWithoutFormatting {
 			_ = paste.Paste()
 		}
@@ -2010,12 +2061,29 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 	}
 
 	// 无格式粘贴：剥离富文本格式（当前仅纯文本，直接复制）
-	cx.SetClipboard(target.Text)
+	p.cx.SetClipboard(target.Text)
 
 	if act == actionPaste || act == actionPasteWithoutFormatting {
 		// 向之前聚焦的应用发送 ⌘V
 		_ = paste.Paste()
 	}
+}
+
+// fileClipboardItems 把文件路径转为剪贴板 items：每文件一个 item，含一个
+// public.file-url 表示。macOS 该类型的数据即明文 URL 字符串（本机实测
+// file:///tmp 的 11 字节为原始 ASCII），故数据用 net/url 标准百分号编码的
+// file URL——与 parseFileURL 的解码（url.PathUnescape）互为逆操作。
+func fileClipboardItems(paths []string) []core.ClipboardItem {
+	items := make([]core.ClipboardItem, 0, len(paths))
+	for _, path := range paths {
+		u := (&url.URL{Scheme: "file", Path: path}).String()
+		items = append(items, core.ClipboardItem{
+			Representations: []core.ClipboardRepresentation{
+				{Type: "public.file-url", Data: []byte(u)},
+			},
+		})
+	}
+	return items
 }
 
 // ─── 条目操作（规范 §12.2 / §12.4）───

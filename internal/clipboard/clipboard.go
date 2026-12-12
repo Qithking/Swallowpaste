@@ -110,12 +110,12 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 						hash += got[i].Hash
 					}
 					mu.Lock()
-					if hash == lastHash {
-						mu.Unlock()
-						return
-					}
+					same := hash == lastHash
 					lastHash = hash
 					mu.Unlock()
+					if same {
+						return
+					}
 
 					// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
 					for i := range got {

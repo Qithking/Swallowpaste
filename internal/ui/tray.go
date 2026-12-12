@@ -38,9 +38,15 @@ func (p *PopupState) ToggleIgnoreNext() {
 	_ = settings.Save(s)
 }
 
-// ConsumeIgnoreNext 如果 ignoreNext 为 true，消费它（置 false）并返回 true。
+// ConsumeIgnoreNext 如果 ignoreNext 或 skipNextPoll 为 true，消费它并返回 true。
 // 在 clipboard poller 记录新条目前调用：返回 true 时跳过本次记录。
+// skipNextPoll 是内存标志（用户从列表点击复制时设置，atomic.Bool——写侧在
+// UI goroutine、本方法在 poller goroutine），不涉及持久化。
 func (p *PopupState) ConsumeIgnoreNext() bool {
+	if p.skipNextPoll.Load() {
+		p.skipNextPoll.Store(false)
+		return true
+	}
 	if p.ignoreNext.Get() {
 		p.ignoreNext.Set(false)
 		// 持久化

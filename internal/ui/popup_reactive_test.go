@@ -16,6 +16,10 @@ package ui
 // 应回退到主显示器可见区域右上角（贴菜单栏下缘，托盘图标所在侧）。
 
 import (
+	"bytes"
+	"image"
+	"image/png"
+	"sync"
 	"testing"
 	"time"
 
@@ -842,6 +846,38 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 }
 
+// ─── 第二十轮（r20）───
+
+// pngFixture 生成一张最小 PNG，用于图片条目复制测试。
+func pngFixture(t *testing.T) []byte {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// TestClickImageRowCopiesImageData 验证（第二十轮问题 2）：点击图片条目
+// （单击复制）应把图片数据写入剪贴板。用户报告点击复制图片类条目无效。
+func TestClickImageRowCopiesImageData(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	data := pngFixture(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{
+			{ID: 7, Kind: history.KindImage, Preview: "截图.png", ImageW: 2, ImageH: 2},
+		})
+		st.imgCache.put(7, data) // 预热缓存（测试环境无 store）
+		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	app.Press("id:row-0")
+	app.Settle()
+	if len(app.ClipboardImage) == 0 {
+		t.Fatalf("点击图片条目后剪贴板应为图片数据，got text=%q image=%d bytes", app.Clipboard, len(app.ClipboardImage))
+	}
+}
+
 // ─── 第二十轮回归：PagePosition 增量驱动不振荡 ───
 
 // TestDragPagePositionDeltaNoOscillation 回归（第二十轮闪动根因）：
@@ -930,5 +966,79 @@ func TestPanelHChangeKeepsContentWidth(t *testing.T) {
 		if got := float64(root.Frame.Size.Height); got != h {
 			t.Fatalf("panelH=%v 内容根高度应随动：got %v", h, got)
 		}
+	}
+}
+
+// TestSkipNextPollRace 第二十轮问题1回归：skipNextPoll 由 UI goroutine 在
+// performAction 中写入、poller goroutine 经 ConsumeIgnoreNext 读取并清除，
+// 裸 bool 无同步（Go 内存模型下读侧可见旧值 → poller 记录应用自己写入的
+// 内容 → 列表出现来源错误的新条目）。-race 下本测试必须零数据竞争。
+func TestSkipNextPollRace(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		// 真实装配中 ignoreNext 由 app 层初始化；并发消费会走到 Get()，补上
+		st.ignoreNext = core.NewSignal(cx, false)
+		filtered := core.NewMemoFunc(cx, func() []history.Item { return st.items.Get() }, nil)
+		return st.buildList(cx, filtered)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	// 写侧：模拟 performAction（UI goroutine）设置跳过标记
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5000; i++ {
+			st.skipNextPoll.Store(true)
+		}
+		close(stop)
+	}()
+	// 读侧：模拟 poller goroutine 消费标记
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				st.ConsumeIgnoreNext()
+			}
+		}
+	}()
+	wg.Wait()
+}
+
+// TestFileClipboardItemsEncoding 第二十轮问题2回归：文件条目复制改为
+// WriteClipboardItems 写 public.file-url 表示（数据 = 标准百分号编码的
+// file URL 纯文本，macOS 该类型数据即明文 URL 字符串）。nsgo 的
+// WriteClipboardFiles（writeObjects: 写 NSURL）数据不对外物化，跨进程
+// 读取为空——本测试锁定 items 结构与编码正确性。
+func TestFileClipboardItemsEncoding(t *testing.T) {
+	got := fileClipboardItems([]string{"/tmp/my file.txt"})
+	if len(got) != 1 {
+		t.Fatalf("单文件应产生 1 个 item，got %d", len(got))
+	}
+	if len(got[0].Representations) != 1 {
+		t.Fatalf("单文件应 1 个表示，got %d", len(got[0].Representations))
+	}
+	rep := got[0].Representations[0]
+	if rep.Type != "public.file-url" {
+		t.Errorf("表示类型应为 public.file-url，got %q", rep.Type)
+	}
+	if want := "file:///tmp/my%20file.txt"; string(rep.Data) != want {
+		t.Errorf("空格路径应百分号编码：got %q want %q", string(rep.Data), want)
+	}
+
+	got = fileClipboardItems([]string{"/tmp/中文.txt", "/tmp/a.txt"})
+	if len(got) != 2 {
+		t.Fatalf("两文件应产生 2 个 item，got %d", len(got))
+	}
+	if want := "file:///tmp/%E4%B8%AD%E6%96%87.txt"; string(got[0].Representations[0].Data) != want {
+		t.Errorf("中文路径应百分号编码：got %q want %q", string(got[0].Representations[0].Data), want)
+	}
+	if want := "file:///tmp/a.txt"; string(got[1].Representations[0].Data) != want {
+		t.Errorf("普通路径：got %q want %q", string(got[1].Representations[0].Data), want)
 	}
 }

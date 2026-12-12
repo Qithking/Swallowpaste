@@ -168,9 +168,7 @@ func (s *Store) Record(it *Item) (int64, error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			updated_at = excluded.updated_at,
-			copy_count = copy_count + 1,
-			source_app = excluded.source_app,
-			source_name = excluded.source_name`,
+			copy_count = copy_count + 1`,
 		it.Kind, it.Text, it.ImageData, it.ImageW, it.ImageH, it.FilePath, joinPaths(it.Files), it.FileSize,
 		it.Preview, it.Hash, it.SourceApp, it.SourceName, ca, ua)
 	if err != nil {
