@@ -83,6 +83,7 @@ func (r *hotkeyRecorder) Render(cx *core.Scope) core.Node {
 				AlignItems:     core.AlignCenter,
 				JustifyContent: core.JustifyCenter,
 				MinWidth:       core.Pt(140),
+				Cursor:         core.CursorPointer,
 				MinHeight:      core.Pt(28),
 				Padding:        core.Symmetric(0, 12),
 				CornerRadius:   ui.RadiusControl,

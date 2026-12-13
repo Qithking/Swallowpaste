@@ -1,5 +1,5 @@
 // Package ui 的托盘菜单与暂停状态管理（规范 §3）。
-// nsgo Tray 不区分修饰键点击，⌥单击 / ⌥⇧单击语义经菜单项实现；暂停状态存于 paused/ignoreNext 信号（tray 菜单与 popup 页脚共用），poller 侧经 Paused/ConsumeIgnoreNext 闭包读取。
+// 托盘菜单仅设置与退出；⌥单击 / ⌥⇧单击语义的暂停状态存于 paused/ignoreNext 信号（面板页脚入口），poller 侧经 Paused/ConsumeIgnoreNext 闭包读取。
 package ui
 
 import (
@@ -57,38 +57,17 @@ func (p *PopupState) ConsumeIgnoreNext() bool {
 	return false
 }
 
-// TrayMenu 返回托盘菜单项（规范 §3 + §9 页脚对应项）；暂停/仅忽略下一次经菜单项实现。
+// TrayMenu 返回托盘菜单项：仅设置与退出（用户要求精简）；暂停/仅忽略下一次复制入口在面板页脚。
 func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 	st := pp.state
 	cx := st.cx
 
-	// 暂停状态决定菜单文案
-	pauseLabel := "暂停记录"
-	if st.paused.Get() {
-		pauseLabel = "恢复记录"
-	}
-	ignoreNextLabel := "仅忽略下一次复制"
-	if st.ignoreNext.Get() {
-		ignoreNextLabel = "✓ 仅忽略下一次复制"
-	}
-
 	return []desktop.MenuItem{
-		{Label: "About Swallowpaste"},
-		{Separator: true},
-		// §3：暂停记录 / 恢复记录（等价 ⌥单击）
-		{Label: pauseLabel, OnSelect: func() {
-			st.TogglePause()
-		}},
-		// §3：仅忽略下一次复制（等价 ⌥⇧单击）
-		{Label: ignoreNextLabel, OnSelect: func() {
-			st.ToggleIgnoreNext()
-		}},
-		{Separator: true},
-		{Label: "Preferences…", Shortcut: "mod+,", OnSelect: func() {
+		{Label: "偏好设置…", Shortcut: "mod+,", OnSelect: func() {
 			st.openPreferences()
 		}},
 		{Separator: true},
-		{Label: "Quit Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
+		{Label: "退出 Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
 			// 退出前按设置清理历史/系统剪贴板（与 ⌘Q / Footer「退出」一致）
 			st.quitCleanup()
 			desktop.RequestQuit(cx)

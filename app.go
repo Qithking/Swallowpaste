@@ -23,6 +23,9 @@ var trayIconLight []byte
 //go:embed assets/tray-icon-dark.png
 var trayIconDark []byte
 
+//go:embed assets/app-icon.png
+var appIcon []byte
+
 func main() {
 	// GC 目标压半：heap 上限减半换 GC 稍频繁（托盘应用 CPU 富余），
 	// 配合 GODEBUG=madvdontneed=1（Info.plist LSEnvironment）降低常驻内存
@@ -66,6 +69,9 @@ func main() {
 
 		// 面板显示时对齐托盘图标下方
 		panel.SetTray(tray)
+
+		// 应用主图标注入关于窗口
+		panel.SetAboutIcon(appIcon)
 
 		// 应用菜单栏图标设置，并缓存亮暗适配后的应用图标字节供切换回「应用图标」用
 		panel.ApplyMenuIcon(tray, icon)

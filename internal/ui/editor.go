@@ -275,7 +275,7 @@ func (p *PopupState) buildEditorDialog() core.Node {
 						OnPress: func(core.PressEvent) { p.closeEditor() },
 						Style: core.Style{
 							FontSize: 13, Padding: core.Symmetric(4, 12),
-							CornerRadius: core.Points(6),
+							CornerRadius: core.Points(6), Cursor: core.CursorPointer,
 						},
 						Children: []core.Node{core.Text{
 							Content: "取消",
@@ -287,8 +287,8 @@ func (p *PopupState) buildEditorDialog() core.Node {
 						OnPress: func(core.PressEvent) { p.saveEditor() },
 						Style: core.Style{
 							FontSize: 13, Padding: core.Symmetric(4, 12),
-							CornerRadius: core.Points(6),
-							Background:   accentBg,
+							CornerRadius: core.Points(6), Cursor: core.CursorPointer,
+							Background: accentBg,
 						},
 						Children: []core.Node{core.Text{
 							Content: "完成 ⌘⏎",

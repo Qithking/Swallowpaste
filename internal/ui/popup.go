@@ -65,6 +65,12 @@ type PopupState struct {
 	// trayAppIcon 应用图标 PNG 字节缓存：main 包的托盘图标变量 ui 不可导入，经 ApplyMenuIcon 传入，MenuIcon=app 时回填托盘图标
 	trayAppIcon []byte
 
+	// aboutIcon 应用主图标 PNG（app.go embed 注入）：关于窗口顶部展示
+	aboutIcon []byte
+
+	// updResult 检查更新结果（关于窗口响应式展示）：Text 为展示文本，URL 非空时点击打开发布页
+	updResult *core.Signal[updateResult]
+
 	// 附属窗口（关于 / 偏好设置），归属应用作用域
 	aboutWin *core.Window
 	prefsWin *core.Window
@@ -137,6 +143,12 @@ type PopupState struct {
 	mouseAnchorRowID int64
 }
 
+// updateResult 检查更新的展示状态。
+type updateResult struct {
+	Text string
+	URL  string
+}
+
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
 	p.s = settings.Load()
@@ -157,6 +169,11 @@ type PopupPanel struct {
 // SetTray 记录托盘图标，供显示面板时左对齐。
 func (pp *PopupPanel) SetTray(tray *desktop.Tray) {
 	pp.state.tray = tray
+}
+
+// SetAboutIcon 注入应用主图标 PNG（关于窗口展示用）。
+func (pp *PopupPanel) SetAboutIcon(icon []byte) {
+	pp.state.aboutIcon = icon
 }
 
 // Paused 返回是否暂停记录（§3 ignoreEvents）。
@@ -409,6 +426,7 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			Height:         core.Pt(12),
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyCenter,
+			Cursor:         core.CursorGrab, // 拖动把手：抓手指针
 		},
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {
@@ -698,6 +716,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
 	// 图标表就绪信号 + 回调注册：回调可能在后台扫描 goroutine 触发，必须经 cx.Post 回主循环再 Set（Set 仅限主循环调用）
 	state.iconReady = core.NewSignal(cx, false)
+	state.updResult = core.NewSignal(cx, updateResult{})
 	appicon.SetReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
@@ -1038,6 +1057,7 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 		TestID:   "previewToggle",
 		Selected: func() bool { return p.preview.Get() },
 		OnPress:  func(core.PressEvent) { p.togglePreview() },
+		Style:    core.Style{Cursor: core.CursorPointer},
 		Children: []core.Node{core.Icon{
 			SVG:   lucide.PanelLeft(),
 			Label: "预览",
@@ -1180,6 +1200,7 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node) core.Node {
 	if v, ok := row.(core.View); ok {
 		v.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
+		v.Style.Cursor = core.CursorPointer
 		return v
 	}
 	return row
@@ -1297,6 +1318,7 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 		AlignItems: core.AlignCenter,
 		Padding:    core.Symmetric(0, 4), // 左右边距 4
 		Gap:        6,
+		Cursor:     core.CursorPointer, // 行可点击：手型指针
 	}
 	if h > 0 {
 		st.Height = core.Pt(core.Points(h))
@@ -1658,7 +1680,7 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 					base.Button{
 						TestID:  "previewDelete",
 						OnPress: func(core.PressEvent) { p.deleteSelected() },
-						Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+						Style:   core.Style{FontSize: 12, Color: p.textSecondary(), Cursor: core.CursorPointer},
 						Children: []core.Node{core.Icon{
 							SVG:   lucide.Trash(),
 							Label: "删除",
@@ -1787,7 +1809,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 				Label:   label,
 				OnPress: onPress,
 				// 左 Margin 4pt 使 footer 文字与列表行图标左边缘对齐（两边均合计 10pt）
-				Style: core.Style{FlexGrow: 1, Margin: core.Edges{Left: 4}},
+				Style: core.Style{FlexGrow: 1, Margin: core.Edges{Left: 4}, Cursor: core.CursorPointer},
 				Children: []core.Node{core.Text{
 					Content: label,
 					Style:   core.Style{FontSize: 13, Color: labelColor},
