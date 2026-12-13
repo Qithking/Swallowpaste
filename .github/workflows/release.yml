@@ -1,0 +1,173 @@
+# PC 全端发布工作流：推送 v* tag 触发（macOS dmg / Windows / Linux），手动触发仅构建不发布。
+# 工具链：Go（go.mod 锁定版本）+ nsgo CLI（固定 v0.5.0，go install 三平台统一安装）。
+# 产物口径（nsgo build，版本号取 tag 去掉 v 前缀）：
+#   macOS    dist/releases/swallowpaste-{v}-macos-universal.dmg（universal 双架构）
+#   Windows  dist/swallowpaste-{v}-windows_{x64,arm64}.exe（仅裸 exe，按架构重命名）
+#   Linux    dist/swallowpaste-{v}-linux_{x64,arm64}/ 裸二进制目录（含 .desktop/图标）→ zip
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NSGO_VERSION: v0.5.0
+
+jobs:
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install nsgo CLI
+        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9] ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"   # 手动触发：用 nsgo.yaml 默认版本
+          fi
+
+      - name: Run tests
+        run: go test ./... -count=1
+
+      - name: Build macOS universal dmg
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ARGS=""
+          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          nsgo build $ARGS -target macos_universal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/releases/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 + arm64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install nsgo CLI
+        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${env:NSGO_VERSION}
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9] ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Windows binaries
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ARGS=""
+          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          nsgo build $ARGS -skip-installers windows -target windows_x64,windows_arm64
+
+      - name: Rename binaries
+        shell: pwsh
+        run: |
+          # 两架构 exe 同名，按产物目录名（swallowpaste-{版本}-{架构}）重命名区分
+          Get-ChildItem dist -Directory -Filter "swallowpaste-*-windows_*" | ForEach-Object {
+            Copy-Item "$($_.FullName)/swallowpaste.exe" "dist/$($_.Name).exe"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 + arm64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install nsgo CLI
+        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9] ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Linux binaries
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          ARGS=""
+          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          nsgo build $ARGS -skip-installers linux -target linux_x64,linux_arm64
+
+      - name: Zip binaries
+        run: |
+          cd dist
+          for d in swallowpaste-*-linux_*/; do
+            zip -r "${d%/}.zip" "${d%/}"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**
+          prerelease: ${{ contains(github.ref_name, '-beta.') || contains(github.ref_name, '-rc.') }}
+          generate_release_notes: true

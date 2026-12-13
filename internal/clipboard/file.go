@@ -10,8 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
-	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -308,9 +306,6 @@ func containsString(list []string, s string) bool {
 
 // ─── 内核文件引用 URL 解析 ───
 
-// fcntlFGetpath 是 macOS fcntl 命令 F_GETPATH：把 fd 关联文件的真实全路径写入缓冲区（NUL 结尾）；darwin 标准库未定义该常量。
-const fcntlFGetpath = 50
-
 // fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）。
 var fileRefCache sync.Map
 
@@ -348,23 +343,4 @@ func resolveInodeAlias(path string) string {
 		return real
 	}
 	return path
-}
-
-// realPathViaFGetpath open 路径后经 fcntl(F_GETPATH) 取真实全路径（无返回长度，按 NUL 截断）。
-func realPathViaFGetpath(path string) (string, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY, 0)
-	if err != nil {
-		return "", err
-	}
-	defer syscall.Close(fd)
-	var buf [1024]byte
-	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fcntlFGetpath, uintptr(unsafe.Pointer(&buf[0])))
-	if errno != 0 {
-		return "", errno
-	}
-	end := 0
-	for end < len(buf) && buf[end] != 0 {
-		end++
-	}
-	return string(buf[:end]), nil
 }

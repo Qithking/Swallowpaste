@@ -5,6 +5,7 @@ package clipboard
 import (
 	"strings"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -86,4 +87,26 @@ func resolveFileReferencePath(path string) string {
 	}
 	n := objc.Send[uint](resolved, sel.lengthOfBytesUsingEncoding, uint(4))
 	return string(unsafe.Slice(ptr, n))
+}
+
+// fcntlFGetpath 是 macOS fcntl 命令 F_GETPATH：把 fd 关联文件的真实全路径写入缓冲区（NUL 结尾）；darwin 标准库未定义该常量。
+const fcntlFGetpath = 50
+
+// realPathViaFGetpath open 路径后经 fcntl(F_GETPATH) 取真实全路径（Foundation 之外的旧系统兜底；无返回长度，按 NUL 截断）。
+func realPathViaFGetpath(path string) (string, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY, 0)
+	if err != nil {
+		return "", err
+	}
+	defer syscall.Close(fd)
+	var buf [1024]byte
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fcntlFGetpath, uintptr(unsafe.Pointer(&buf[0])))
+	if errno != 0 {
+		return "", errno
+	}
+	end := 0
+	for end < len(buf) && buf[end] != 0 {
+		end++
+	}
+	return string(buf[:end]), nil
 }
