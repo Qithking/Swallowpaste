@@ -28,14 +28,14 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证：主面板衬底不透明度约 0.88
-// （上一轮「调整弹窗组件的样式和布局对齐」将 0.85 上调至 0.88）。
+// TestPanelTintMoreTransparent 验证：主面板衬底不透明度约 0.90
+// （r44 用户手调：0.88 → 0.90）。
 func TestPanelTintMoreTransparent(t *testing.T) {
-	if a := colorAlpha(panelTintLight); a < 0.87 || a > 0.89 {
-		t.Fatalf("亮色衬底透明度应约 0.88，got %.3f", a)
+	if a := colorAlpha(panelTintLight); a < 0.89 || a > 0.91 {
+		t.Fatalf("亮色衬底透明度应约 0.90，got %.3f", a)
 	}
-	if a := colorAlpha(panelTintDark); a < 0.87 || a > 0.89 {
-		t.Fatalf("暗色衬底透明度应约 0.88，got %.3f", a)
+	if a := colorAlpha(panelTintDark); a < 0.89 || a > 0.91 {
+		t.Fatalf("暗色衬底透明度应约 0.90，got %.3f", a)
 	}
 }
 

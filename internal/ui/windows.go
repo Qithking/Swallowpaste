@@ -170,10 +170,10 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	}
 	st.cx = cx
 	// 录制控件在字面量外构造：需要引用 st 自身（onApply 运行时间接调用）
-	st.hotkeyCtl = newHotkeyRecorder(st, st.hotkey, "prefs-hotkey")
-	st.pinCtl = newHotkeyRecorder(st, st.pinHotkey, "prefs-pin-hotkey")
-	st.deleteCtl = newHotkeyRecorder(st, st.deleteHotkey, "prefs-delete-hotkey")
-	st.previewCtl = newHotkeyRecorder(st, st.previewHotkey, "prefs-preview-hotkey")
+	st.hotkeyCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.hotkey, "prefs-hotkey")
+	st.pinCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pinHotkey, "prefs-pin-hotkey")
+	st.deleteCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.deleteHotkey, "prefs-delete-hotkey")
+	st.previewCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.previewHotkey, "prefs-preview-hotkey")
 	return st
 }
 

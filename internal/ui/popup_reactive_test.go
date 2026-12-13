@@ -601,17 +601,20 @@ func TestPanelHiddenResetsPreview(t *testing.T) {
 
 // TestDigitShortcutsFireWhileSearchFocused 第四十二轮：搜索框聚焦时 ⌘1-9 无效。
 //
-// 用户报告「复制列表前 9 项对应的快捷键无效」。bindKeys 注册 mod+1..9 用了
-// KeyOptions{} 零值（When=KeyAuto）；core 约定文本输入持有焦点时 KeyAuto
-// 绑定让位于编辑键（keys.go「A binding of it fires in text inputs only
-// with KeyAlways」），而搜索框 AutoFocus 始终聚焦、数字是编辑键 → ⌘1-9
-// 永不触发。修复：改为 KeyAlways（与回车/导航键一致）。
+// 用户报告「复制列表前 9 项对应的快捷键无效」。真正根因（r44 真机取证 +
+// 框架源码实锤）：绑定注册在托盘应用的应用根作用域，根不属于任何
+// surface，不带 AllSurfaces 的绑定进不了任何 keymap——所有面板快捷键
+// 全灭（r42 的「KeyAuto 编辑键让位」与 r43 的「UIKeyCommand 需 Title」
+// 均为误诊：mod+1 不是编辑键，macOS 派发走 KeyMatcher 与 Title 无关）。
+// 最终修复（r44 审查拍板）：绑定改挂面板内容作用域（仅面板聚焦时生效，
+// §12.2），mod+1..9 用 KeyAuto 零值。nsgotest 单 surface 不模拟平台
+// ItemKeymap 派发，本测试只守卫绑定与选中接线；平台级派发靠真机验收。
 func TestDigitShortcutsFireWhileSearchFocused(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "甲"), testItem(2, "乙")})
 		st.s.ShowFooter = false
-		st.bindKeys()
+		st.bindKeys(cx)
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Resize(800, 600)

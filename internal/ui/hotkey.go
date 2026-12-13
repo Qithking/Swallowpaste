@@ -21,19 +21,22 @@ import (
 // （NormalizeKey 形式，空=未设置），rec 标记是否录制中。
 // Render 用指针接收者：行控件以 &ps.xxxCtl 挂入设置分区。
 type hotkeyRecorder struct {
-	ps     *prefsState          // 经 ps.onApply 间接保存（运行时取最新闭包）
+	cx     *core.Scope          // rec 信号挂载作用域（构造方传入）
+	apply  func()               // 应用/保存回调（调用方包装闭包保持间接引用）
 	sig    *core.Signal[string] // 快捷键值
 	rec    *core.Signal[bool]   // 录制中？
 	testID string
 	ref    core.Ref // 自身引用：录制态自聚焦以接收按键
 }
 
-// newHotkeyRecorder 构造录制控件（rec 信号挂在 prefsState 的作用域上）。
-func newHotkeyRecorder(ps *prefsState, sig *core.Signal[string], testID string) hotkeyRecorder {
+// newHotkeyRecorder 构造录制控件（rec 信号挂在调用方传入的作用域上；
+// apply 用包装闭包传入以保持间接性——onApply 会重新赋值）。
+func newHotkeyRecorder(cx *core.Scope, apply func(), sig *core.Signal[string], testID string) hotkeyRecorder {
 	return hotkeyRecorder{
-		ps:     ps,
+		cx:     cx,
+		apply:  apply,
 		sig:    sig,
-		rec:    core.NewSignal(ps.cx, false),
+		rec:    core.NewSignal(cx, false),
 		testID: testID,
 	}
 }
@@ -66,7 +69,7 @@ func (r *hotkeyRecorder) onKey(e core.KeyEvent) bool {
 	}
 	r.sig.Set(s)
 	r.rec.Set(false)
-	r.ps.onApply()
+	r.apply()
 	return true
 }
 

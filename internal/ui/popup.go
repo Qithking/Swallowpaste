@@ -807,6 +807,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
 
 	content := func(cx *core.Scope) core.Node {
+		// 快捷键绑定注册在面板内容作用域：仅面板聚焦时生效（§12.2）。
+		// content 只在 Mount 时执行一次，绑定不随响应式重建重复注册
+		state.bindKeys(cx)
 		return state.buildContent(cx)
 	}
 
@@ -827,7 +830,6 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 
 	panel.Hide()
 	state.panel = panel
-	state.bindKeys()
 	return &PopupPanel{Window: panel, state: state}
 }
 
@@ -852,41 +854,43 @@ func dbgReport(event string, data map[string]any) {
 
 // #endregion
 
-// bindKeys 注册弹窗内快捷键（规范 §10/§12）。
+// bindKeys 注册弹窗内快捷键（规范 §10/§12），panelCx 为面板内容作用域。
 //
-// 关键（真机调试实锤）：本应用是托盘应用，没有主窗口，bindKeys 注册在
-// 应用根作用域（main → NewPopupPanel），而根作用域不属于任何 surface。
-// 不带 AllSurfaces 的绑定只存在于「注册它的那个 surface」，导致所有绑定
-// 根本进不了面板的 keymap（平台侧 len(s.keys)==0 直接短路）——快捷键
-// 全部失效。AllSurfaces 让应用根绑定进入每个 surface 的 keymap（框架
-// 文档：one bound at the app's root, which shows nothing, fires
-// everywhere）。已知边缘情况：偏好设置/关于窗口聚焦时这些快捷键同样会
-// 触发（如 ⌘1 会复制面板选中项），可接受。
+// 机制（真机调试实锤 + r44 审查拍板）：面板 surface 有自己的 tree（core
+// window.go openSurface「a tree of its own」），绑定注册在面板 content
+// 作用域即进入面板 surface 的 keymap——仅面板聚焦时生效（§12.2「仅弹窗
+// 聚焦时生效」），偏好设置/关于窗口聚焦时不误触。content 只在 Mount 时
+// 执行一次（响应式重建发生在 buildContent 的 Dynamic 内），绑定不重复
+// 注册。历史：先前注册在应用根作用域——托盘应用无主窗口，根不属于任何
+// surface，不带 AllSurfaces 进不了任何 keymap（快捷键全灭）；AllSurfaces
+// 版又会全局误触发，均废弃。
 //
-// enter / backspace 是编辑键，必须 KeyAlways 才能在 Input 聚焦时触发。
-func (p *PopupState) bindKeys() {
+// 动作闭包沿用应用根作用域 cx（p.cx，与此前行为一致）；panelCx 仅用于
+// 注册。enter / backspace 是编辑键，必须 KeyAlways 才能在 Input 聚焦时
+// 触发。
+func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	cx := p.cx
 	// ⏎ / ⌅：以当前修饰键选中（§10）
-	cx.OnKeyWith("enter", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.activateSelected(cx) })
-	cx.OnKeyWith("alt+enter", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() {
+	panelCx.OnKeyWith("enter", core.KeyOptions{When: core.KeyAlways}, func() { p.activateSelected(cx) })
+	panelCx.OnKeyWith("alt+enter", core.KeyOptions{When: core.KeyAlways}, func() {
 		p.activateWith(cx, modifiers{alt: true})
 	})
-	cx.OnKeyWith("alt+shift+enter", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() {
+	panelCx.OnKeyWith("alt+shift+enter", core.KeyOptions{When: core.KeyAlways}, func() {
 		p.activateWith(cx, modifiers{alt: true, shift: true})
 	})
 
 	// 删除快捷键（可设置，默认 ⌥⌫）：删除高亮条目（§12.2）。bindKeys 仅在
 	// NewPopupPanel 时执行一次（设置已加载），修改快捷键保存后重启生效
-	cx.OnKeyWith(hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace"), core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.deleteSelected() })
+	panelCx.OnKeyWith(hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace"), core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSelected() })
 	// 置顶快捷键（可设置，默认 ⌥P）：置顶 / 取消置顶（§12.2）
-	cx.OnKeyWith(hotkeyOrDefault(p.s.PinHotkey, "alt+p"), core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.togglePinSelected() })
+	panelCx.OnKeyWith(hotkeyOrDefault(p.s.PinHotkey, "alt+p"), core.KeyOptions{When: core.KeyAlways}, func() { p.togglePinSelected() })
 
 	// ⌘1-9：选中第 n 条（§12.4）。KeyAuto（零值 When）即可：mod+数字
 	// 不是编辑键（EditsText=false），搜索框聚焦时同样触发，也不与搜索
 	// Input 的任何按键冲突。
 	for i := 1; i <= 9; i++ {
 		n := i
-		cx.OnKeyWith(fmt.Sprintf("mod+%d", n), core.KeyOptions{AllSurfaces: true}, func() {
+		panelCx.OnKeyWith(fmt.Sprintf("mod+%d", n), core.KeyOptions{}, func() {
 			dbgReport("digit-hotkey-fired", map[string]any{"n": n}) // debug-point DP3
 			p.activateIndex(cx, n-1)
 		})
@@ -900,59 +904,59 @@ func (p *PopupState) bindKeys() {
 	// 同键覆盖（框架 newest-matching-wins，后注册者胜）。实际生效 20 字母。
 	for c := 'a'; c <= 'z'; c++ {
 		key := string(c)
-		cx.OnKeyWith("mod+"+key, core.KeyOptions{AllSurfaces: true}, func() { p.activatePinKey(cx, key) })
+		panelCx.OnKeyWith("mod+"+key, core.KeyOptions{}, func() { p.activatePinKey(cx, key) })
 	}
 
 	// 列表导航（§12.3）：搜索框始终聚焦，故用 KeyAlways。
 	// ↓ / ⌃N / ⌃J：高亮下一条
-	cx.OnKeyWith("down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
-	cx.OnKeyWith("ctrl+n", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
-	cx.OnKeyWith("ctrl+j", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
+	panelCx.OnKeyWith("down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
+	panelCx.OnKeyWith("ctrl+n", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
+	panelCx.OnKeyWith("ctrl+j", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
 	// ↑ / ⌃P：高亮上一条
-	cx.OnKeyWith("up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
-	cx.OnKeyWith("ctrl+p", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
+	panelCx.OnKeyWith("up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
+	panelCx.OnKeyWith("ctrl+p", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
 	// ⌘↓ / ⌥↓ / Page Down：高亮最后一条
-	cx.OnKeyWith("mod+down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToEnd() })
-	cx.OnKeyWith("alt+down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToEnd() })
-	cx.OnKeyWith("pagedown", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(10) })
+	panelCx.OnKeyWith("mod+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
+	panelCx.OnKeyWith("alt+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
+	panelCx.OnKeyWith("pagedown", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(10) })
 	// ⌘↑ / ⌥↑ / Page Up：高亮第一条
-	cx.OnKeyWith("mod+up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToStart() })
-	cx.OnKeyWith("alt+up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToStart() })
-	cx.OnKeyWith("pageup", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-10) })
+	panelCx.OnKeyWith("mod+up", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
+	panelCx.OnKeyWith("alt+up", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
+	panelCx.OnKeyWith("pageup", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-10) })
 	// Home / End：第一条 / 最后一条
-	cx.OnKeyWith("home", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToStart() })
-	cx.OnKeyWith("end", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.moveCursorToEnd() })
+	panelCx.OnKeyWith("home", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
+	panelCx.OnKeyWith("end", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 
 	// ⌃Space（可设置，默认 ⌃Space）：切换预览侧栏（§12.2 / §7）
-	cx.OnKeyWith(hotkeyOrDefault(p.s.PreviewHotkey, "ctrl+space"), core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() {
+	panelCx.OnKeyWith(hotkeyOrDefault(p.s.PreviewHotkey, "ctrl+space"), core.KeyOptions{When: core.KeyAlways}, func() {
 		p.togglePreview()
 	})
 
 	// 搜索编辑（§12.5）：Input 聚焦时生效，必须 KeyAlways。
 	// ⌃U：清空搜索词
-	cx.OnKeyWith("ctrl+u", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.search.Set("") })
+	panelCx.OnKeyWith("ctrl+u", core.KeyOptions{When: core.KeyAlways}, func() { p.search.Set("") })
 	// ⌃H：删除搜索词最后一个字符
-	cx.OnKeyWith("ctrl+h", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.deleteSearchLastChar() })
+	panelCx.OnKeyWith("ctrl+h", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSearchLastChar() })
 	// ⌃W：删除搜索词最后一个单词
-	cx.OnKeyWith("ctrl+w", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.deleteSearchLastWord() })
+	panelCx.OnKeyWith("ctrl+w", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSearchLastWord() })
 
 	// Esc：关闭弹窗（§12.3）
-	cx.OnKeyWith("escape", core.KeyOptions{AllSurfaces: true}, func() { p.hidePanel() })
+	panelCx.OnKeyWith("escape", core.KeyOptions{}, func() { p.hidePanel() })
 
 	// ⌘,：打开偏好设置（§12.4）
-	cx.OnKeyWith("mod+,", core.KeyOptions{AllSurfaces: true}, func() {
+	panelCx.OnKeyWith("mod+,", core.KeyOptions{}, func() {
 		dbgReport("prefs-cmdcomma-fired", nil) // debug-point DP2
 		p.openPreferences()
 	})
 	// ⌘Q：退出应用（§12.4）——退出前按设置清理历史/系统剪贴板
-	cx.OnKeyWith("mod+q", core.KeyOptions{AllSurfaces: true}, func() {
+	panelCx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
 		p.quitCleanup()
 		desktop.RequestQuit(cx)
 	})
 	// ⌘⌥⌫：清除未置顶条目（§12.4）
-	cx.OnKeyWith("mod+alt+backspace", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.clearUnpinned() })
+	panelCx.OnKeyWith("mod+alt+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.clearUnpinned() })
 	// ⌘⌥⇧⌫：清除全部条目（§12.4）
-	cx.OnKeyWith("mod+alt+shift+backspace", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways}, func() { p.clearAll() })
+	panelCx.OnKeyWith("mod+alt+shift+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.clearAll() })
 }
 
 // hidePanel 关闭弹窗并清空搜索词。
