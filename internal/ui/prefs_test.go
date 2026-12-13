@@ -33,7 +33,7 @@ func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 		}
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	return app, prefs
 }
 
@@ -73,6 +73,36 @@ func TestPrefsToggleSwitch(t *testing.T) {
 	}
 	if saved == 0 {
 		t.Fatal("开关变更应立即触发保存（无保存按钮）")
+	}
+}
+
+// TestHotkeyRecorderCaptures 验证：点击录制控件进入录制态，按下组合键
+// 自动捕获并立即保存，随后退出录制态（r40：替代手动文本输入）。
+func TestHotkeyRecorderCaptures(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
+
+	saved := 0
+	prefs.onApply = func() { saved++ }
+
+	app.Press("id:prefs-hotkey")
+	app.Settle()
+	if !prefs.hotkeyCtl.rec.Get() {
+		t.Fatal("点击录制控件后应进入录制态")
+	}
+
+	// OnPress 已自聚焦（Ref.Focus 标记 Focused），headless 下 app.Focus
+	// 会拒绝非输入控件，故直接派发组合键
+	app.Key("shift+meta+k")
+	app.Settle()
+
+	if got := prefs.hotkey.Get(); got != "shift+meta+k" {
+		t.Fatalf("组合键应被捕获为 shift+meta+k，实际 %q", got)
+	}
+	if saved == 0 {
+		t.Fatal("捕获组合键后应立即触发保存")
+	}
+	if prefs.hotkeyCtl.rec.Get() {
+		t.Fatal("捕获组合键后应退出录制态")
 	}
 }
 
@@ -131,7 +161,7 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 		st.s.ShowTitle = false
 		st.s.ShowFooter = false
 		return st.buildContent(cx)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 
 	// 初始：ShowTitle=false，不显示标题
 	if app.Exists("text:Swallowpaste") {

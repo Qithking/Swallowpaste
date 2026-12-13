@@ -13,6 +13,7 @@
 //     打开窗口时从 settings.Load 装载）
 //   - openPreferences：偏好设置窗口壳（ui.Settings 标准设置界面）
 //   - 样式化控件辅助：switchControl/selectControl/inputControl
+//   - hotkeyRecorder（hotkey.go）：快捷键录制控件（点击录制组合键）
 //   - content/categories：单页分组卡片（通用/外观/存储/快捷键设置，
 //     原 spec 外设置项已按需求删除）
 //   - save：全部字段写回 settings.Settings → settings.Save → reloadSettings
@@ -85,6 +86,9 @@ func (p *PopupState) openAbout() {
 // prefsState 持有偏好设置窗口打开期间的编辑状态。
 // 信号在窗口打开时创建（应用作用域），不随内容重渲染而重置。
 type prefsState struct {
+	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
+	cx *core.Scope
+
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
 	checkForUpdatesAuto  *core.Signal[bool]
@@ -113,6 +117,13 @@ type prefsState struct {
 	deleteHotkey  *core.Signal[string]
 	previewHotkey *core.Signal[string]
 
+	// 快捷键录制控件（r40，替代手动文本输入）：行控件以 &ps.xxxCtl
+	// 挂入设置分区；newPrefsState 尾部构造（需引用 st 自身）
+	hotkeyCtl  hotkeyRecorder
+	pinCtl     hotkeyRecorder
+	deleteCtl  hotkeyRecorder
+	previewCtl hotkeyRecorder
+
 	// 保存结果提示
 	status *core.Signal[string]
 
@@ -125,7 +136,7 @@ type prefsState struct {
 func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	str := func(v string) *core.Signal[string] { return core.NewSignal(cx, v) }
 	flag := func(v bool) *core.Signal[bool] { return core.NewSignal(cx, v) }
-	return &prefsState{
+	st := &prefsState{
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
 		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
@@ -157,6 +168,13 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		status:  str(""),
 		onApply: func() {},
 	}
+	st.cx = cx
+	// 录制控件在字面量外构造：需要引用 st 自身（onApply 运行时间接调用）
+	st.hotkeyCtl = newHotkeyRecorder(st, st.hotkey, "prefs-hotkey")
+	st.pinCtl = newHotkeyRecorder(st, st.pinHotkey, "prefs-pin-hotkey")
+	st.deleteCtl = newHotkeyRecorder(st, st.deleteHotkey, "prefs-delete-hotkey")
+	st.previewCtl = newHotkeyRecorder(st, st.previewHotkey, "prefs-preview-hotkey")
+	return st
 }
 
 // openPreferences 打开「偏好设置」窗口。
@@ -427,24 +445,24 @@ func (ps *prefsState) categories() []ui.SettingsCategory {
 						{
 							ID:          "hotkey",
 							Title:       "打开窗口",
-							Description: "修改后需重启应用生效",
-							Control:     ps.inputControl(ps.hotkey, "prefs-hotkey", "如 shift+mod+c", "打开窗口"),
+							Description: "点击录制，修改后需重启应用生效",
+							Control:     &ps.hotkeyCtl,
 						},
 						{
 							ID:      "pin-hotkey",
 							Title:   "置顶",
-							Control: ps.inputControl(ps.pinHotkey, "prefs-pin-hotkey", "如 alt+p", "置顶"),
+							Control: &ps.pinCtl,
 						},
 						{
 							ID:      "delete-hotkey",
 							Title:   "删除",
-							Control: ps.inputControl(ps.deleteHotkey, "prefs-delete-hotkey", "如 alt+backspace", "删除"),
+							Control: &ps.deleteCtl,
 						},
 						{
 							ID:          "preview-hotkey",
 							Title:       "自动预览",
 							Description: "与外观下的开启自动预览同一功能",
-							Control:     ps.inputControl(ps.previewHotkey, "prefs-preview-hotkey", "如 ctrl+space", "自动预览"),
+							Control:     &ps.previewCtl,
 						},
 					},
 				},
