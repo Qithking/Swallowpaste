@@ -4,10 +4,8 @@ package ui
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"runtime/debug"
 	"sort"
@@ -177,6 +175,11 @@ func (pp *PopupPanel) showAligned() {
 }
 
 func (p *PopupState) showAligned() {
+	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
+	// 上轮内存的回收延迟到这次打开执行
+	p.imgCache.Clear()
+	p.cx.SetImageCacheLimit(0)
+	p.cx.AfterFunc(0, debug.FreeOSMemory)
 	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
 	if p.tray != nil {
 		if b, ok := p.tray.ClickBounds(); ok {
@@ -198,6 +201,8 @@ func (p *PopupState) showAligned() {
 	} else {
 		_ = p.panel.ShowAt(anchor, core.PlaceBottom)
 	}
+	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
+	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 }
 
 // scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，
@@ -207,11 +212,9 @@ func (p *PopupState) scrollToTop(cx *core.Scope) {
 		return
 	}
 	p.listRef.ScrollToIndex(0, false)
-	dbgReport("scroll-top-immediate", nil)
 	cx.AfterFunc(0, func() {
 		if p.panel != nil && p.panel.Visible() && p.listRef != nil {
 			p.listRef.ScrollToIndex(0, false)
-			dbgReport("scroll-top-deferred", nil)
 		}
 	})
 }
@@ -701,27 +704,6 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	return &PopupPanel{Window: panel, state: state}
 }
 
-// #region debug-point DP-R 临时调试上报（⌘1-9 派发链路取证，验证后删除）
-func dbgReport(event string, data map[string]any) {
-	go func() {
-		payload, _ := json.Marshal(map[string]any{
-			"sessionId": "hotkey-mod-digit-panel", "ts": time.Now().UnixMilli(),
-			"event": event, "data": data,
-		})
-		req, err := http.NewRequest("POST", "http://127.0.0.1:7777/event", bytes.NewReader(payload))
-		if err != nil {
-			return
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
-		if err == nil {
-			resp.Body.Close()
-		}
-	}()
-}
-
-// #endregion
-
 // bindKeys 注册弹窗内快捷键（§10/§12），绑定在面板内容作用域、仅面板聚焦时生效。
 func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	cx := p.cx
@@ -743,11 +725,9 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	for i := 1; i <= 9; i++ {
 		n := i
 		panelCx.OnKeyWith(fmt.Sprintf("mod+%d", n), core.KeyOptions{}, func() {
-			dbgReport("digit-hotkey-fired", map[string]any{"n": n}) // debug-point DP3
 			p.activateIndex(cx, n-1)
 		})
 	}
-	dbgReport("bindKeys-registered", map[string]any{"marker": "dbg1"}) // debug-point DP0
 
 	// ⌘A–⌘Z：选中对应置顶条目（§12.4 / §6.2），让位规则见文档 §12.4
 	for c := 'a'; c <= 'z'; c++ {
@@ -791,7 +771,6 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 
 	// ⌘,：打开偏好设置（§12.4）
 	panelCx.OnKeyWith("mod+,", core.KeyOptions{}, func() {
-		dbgReport("prefs-cmdcomma-fired", nil) // debug-point DP2
 		p.openPreferences()
 	})
 	// ⌘Q：退出应用（§12.4）——退出前按设置清理历史/系统剪贴板
@@ -805,7 +784,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	panelCx.OnKeyWith("mod+alt+shift+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.clearAll() })
 }
 
-// hidePanel 关闭弹窗并清空搜索词。
+// hidePanel 关闭弹窗并清空搜索词；Go 侧主动关闭（Esc/托盘切换）立即可感知，直接回收内存（blur 关闭走 showAligned 打开前的兜底回收）。
 func (p *PopupState) hidePanel() {
 	p.search.Set("")
 	if p.previewTimer != nil {
@@ -814,20 +793,20 @@ func (p *PopupState) hidePanel() {
 	}
 	if p.panel != nil {
 		p.panel.Hide()
+		p.imgCache.Clear()
+		p.cx.SetImageCacheLimit(0)
+		p.cx.AfterFunc(0, debug.FreeOSMemory)
 	}
 }
 
 // activateIndex 选中并激活第 index 条（⌘n 语义）。
 func (p *PopupState) activateIndex(cx *core.Scope, index int) {
 	items := p.items.Get()
-	dbgReport("activateIndex-enter", map[string]any{"index": index, "n": len(items)}) // debug-point DP4
 	if index < 0 || index >= len(items) {
-		dbgReport("activateIndex-oob", map[string]any{"index": index, "n": len(items)}) // debug-point DP4
 		return
 	}
 	p.selector.SetCursor(items[index].ID)
 	p.activateSelected(cx)
-	dbgReport("activateIndex-activated", map[string]any{"id": items[index].ID}) // debug-point DP4
 }
 
 // activatePinKey 选中并激活 PinKey 匹配的置顶条目（⌘A–⌘Z 语义，§12.4）。
