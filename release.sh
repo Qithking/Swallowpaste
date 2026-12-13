@@ -651,10 +651,10 @@ rerun_latest_action() {
     echo_info "查看构建进度: https://github.com/$REPO_NAME/actions"
 }
 
-# ─── 推送 beta 到远程 main ───
-merge_beta_to_main() {
+# ─── 推送分支内容到远程 main ───
+push_branch_to_main() {
     echo ""
-    echo "=== 推送 beta 内容到远程 main 分支 ==="
+    echo "=== 推送分支内容到远程 main 分支 ==="
     echo ""
 
     remote_name=$(git remote 2>/dev/null | head -1)
@@ -663,8 +663,13 @@ merge_beta_to_main() {
         return 1
     fi
 
-    if ! git show-ref --verify --quiet refs/heads/beta; then
-        echo_error "本地未找到 beta 分支"
+    # 推送源分支可自定义，留空默认 beta
+    read -p "输入推送分支 (留空使用 beta): " branch
+    if [ -z "$branch" ]; then
+        branch="beta"
+    fi
+    if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+        echo_error "本地未找到分支: $branch"
         return 1
     fi
 
@@ -680,28 +685,28 @@ merge_beta_to_main() {
         return 1
     fi
 
-    # 场景 1: 远程 main 不存在 → 推送 beta 首建
+    # 场景 1: 远程 main 不存在 → 推送分支首建
     if ! git rev-parse --verify -q "refs/remotes/$remote_name/main" >/dev/null; then
-        echo_info "远程 main 不存在，推送 beta 首建..."
-        if git push "$remote_name" beta:main; then
-            echo_success "远程 main 已创建并同步到 beta!"
+        echo_info "远程 main 不存在，推送 $branch 首建..."
+        if git push "$remote_name" "$branch:main"; then
+            echo_success "远程 main 已创建并同步到 $branch!"
             return 0
         fi
         echo_error "推送 main 失败"
         return 1
     fi
 
-    # 场景 2: beta 已被远程 main 包含
-    if git merge-base --is-ancestor beta "refs/remotes/$remote_name/main"; then
-        echo_info "远程 main 已包含 beta 全部提交，无需合并"
+    # 场景 2: 分支已被远程 main 包含
+    if git merge-base --is-ancestor "$branch" "refs/remotes/$remote_name/main"; then
+        echo_info "远程 main 已包含 $branch 全部提交，无需合并"
         return 0
     fi
 
     # 场景 3: fast-forward
-    if git merge-base --is-ancestor "refs/remotes/$remote_name/main" beta; then
-        echo_info "远程 main 落后于 beta，fast-forward 推送..."
-        if git push "$remote_name" beta:main; then
-            echo_success "远程 main 已同步到 beta!"
+    if git merge-base --is-ancestor "refs/remotes/$remote_name/main" "$branch"; then
+        echo_info "远程 main 落后于 $branch，fast-forward 推送..."
+        if git push "$remote_name" "$branch:main"; then
+            echo_success "远程 main 已同步到 $branch!"
             return 0
         fi
         echo_error "fast-forward 推送失败"
@@ -710,14 +715,14 @@ merge_beta_to_main() {
 
     # 场景 4: 分叉 → GitHub API 合并
     if command -v gh &> /dev/null && gh auth status &> /dev/null && [[ "$REPO_NAME" == */* ]]; then
-        echo_info "同步本地 beta 到远程 beta..."
-        if ! git push "$remote_name" beta; then
-            echo_error "推送 beta 失败，请先同步 beta 分支"
+        echo_info "同步本地 $branch 到远程 $branch..."
+        if ! git push "$remote_name" "$branch"; then
+            echo_error "推送 $branch 失败，请先同步 $branch 分支"
             return 1
         fi
-        echo_info "分支已分叉，调用 GitHub API 远程合并 beta -> main..."
-        if merge_output=$(gh api -X POST "repos/$REPO_NAME/merges" -f base=main -f head=beta 2>&1); then
-            echo_success "GitHub API 远程合并完成: beta 已合并到 main!"
+        echo_info "分支已分叉，调用 GitHub API 远程合并 $branch -> main..."
+        if merge_output=$(gh api -X POST "repos/$REPO_NAME/merges" -f base=main -f head="$branch" 2>&1); then
+            echo_success "GitHub API 远程合并完成: $branch 已合并到 main!"
             return 0
         fi
         if echo "$merge_output" | grep -qi "conflict"; then
@@ -1048,7 +1053,7 @@ show_menu() {
     echo "║  4. 清除 Actions                               ║"
     echo "║  5. 删除 Tag                                   ║"
     echo "║  6. 重新触发最新版本 GitHub Actions            ║"
-    echo "║  7. 推送 beta 内容到远程 main 分支               ║"
+    echo "║  7. 推送分支到远程 main (默认 beta)             ║"
     echo "║  8. 发布测试版 (指定分支, 默认 beta)             ║"
     echo "║  9. 本地构建发布产物 (dist/)                     ║"
     echo "║ 10. 本地快速测试部署 (构建→替换→启动)           ║"
@@ -1072,7 +1077,7 @@ main() {
             4) clean_actions ;;
             5) delete_tag ;;
             6) rerun_latest_action ;;
-            7) merge_beta_to_main ;;
+            7) push_branch_to_main ;;
             8) create_beta_release ;;
             9) build_local ;;
             10) deploy_test ;;
