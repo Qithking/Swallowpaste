@@ -746,7 +746,7 @@ make_macos_dmg() {
     app="$staging/Swallowpaste.app"
     dmg_root="$staging/dmg-root"
     icon_src="$root/assets/app-icon.icns"
-    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dmg_root" "$root/dist"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$dmg_root/.background" "$root/dist"
     cp "$bin" "$app/Contents/MacOS/swallowpaste"
     sed "s/__VERSION__/${version#v}/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
     # 复制应用图标到 Resources（Info.plist 中 CFBundleIconFile=app-icon）
@@ -755,31 +755,71 @@ make_macos_dmg() {
     fi
     cp -R "$app" "$dmg_root/"
     ln -s /Applications "$dmg_root/Applications"
+    # 拖拽安装箭头背景图（Finder 窗口 640x420：app 左 / Applications 右 / 中间白色箭头）
+    local bg_src="$root/assets/dmg-background.png"
+    if [ -f "$bg_src" ]; then
+        cp "$bg_src" "$dmg_root/.background/background.png"
+    fi
 
     local dmg_path="$root/dist/swallowpaste-${version}-${platform}.dmg"
     local rw_dmg="$staging/rw.dmg"
-    local mnt="$staging/mnt"
-    mkdir -p "$mnt"
+    # 挂载点用默认 /Volumes（Finder 写 .DS_Store 对临时目录下的挂载点不可靠）
+    local mnt="/Volumes/Swallowpaste"
+    # 同名卷残留防御：占用 /Volumes/Swallowpaste 的旧卷先卸载（否则挂载点被编号为 Swallowpaste 2/3，后续路径全部错位）
+    if [ -d "$mnt" ]; then
+        local occupied_dev
+        occupied_dev=$(diskutil info "$mnt" 2>/dev/null | awk '/Device Node/{print $NF}')
+        if [ -n "$occupied_dev" ]; then
+            echo_info "检测到同名卷残留挂载（$occupied_dev），先卸载"
+            hdiutil detach "$occupied_dev" -force -quiet 2>/dev/null || true
+        else
+            rmdir "$mnt" 2>/dev/null || true
+        fi
+    fi
 
     # 步骤1: 创建可读写 DMG
     hdiutil create -ov -volname Swallowpaste -fs HFS+ \
         -srcfolder "$dmg_root" -format UDRW "$rw_dmg" > /dev/null 2>&1
 
-    # 步骤2: 挂载可读写 DMG，写入卷标图标
-    local mounted_dev=""
-    if [ -f "$icon_src" ]; then
-        local attach_out
-        attach_out=$(hdiutil attach "$rw_dmg" -mountpoint "$mnt" -nobrowse 2>&1)
-        # 提取设备节点（可能有前导空格）
-        mounted_dev=$(echo "$attach_out" | grep '^/dev/' | sed 's/^[[:space:]]*//' | awk '{print $1}')
-        if [ -n "$mounted_dev" ]; then
-            # 写入卷标图标
+    # 步骤2: 挂载可读写 DMG，写入卷标图标与拖拽安装窗口布局
+    local attach_out mounted_dev=""
+    attach_out=$(hdiutil attach "$rw_dmg" -nobrowse -noautoopen 2>&1)
+    # 提取设备节点（可能有前导空格）
+    mounted_dev=$(echo "$attach_out" | grep '^/dev/' | sed 's/^[[:space:]]*//' | awk '{print $1}')
+    if [ -n "$mounted_dev" ]; then
+        # 写入卷标图标
+        if [ -f "$icon_src" ]; then
             cp "$icon_src" "$mnt/.VolumeIcon.icns"
             # 设置卷的自定义图标属性
             if command -v SetFile &> /dev/null; then
                 SetFile -a C "$mnt" 2>/dev/null || true
                 SetFile -a V "$mnt/.VolumeIcon.icns" 2>/dev/null || true
             fi
+        fi
+        # Finder 窗口布局：app 左 / Applications 右 / 640x420 窗口 + 拖拽箭头背景图。
+        # 背景用 POSIX file 引用（Finder 字面引用 .background 隐藏目录会报 -10006）；
+        # 窗口尺寸用 bounds（set size 属性在新 macOS 不可设，报 -10006）。
+        # AppleScript 失败不阻断打包，仅无布局。
+        if [ -f "$mnt/.background/background.png" ]; then
+            osascript <<OSA >/dev/null 2>&1 || true
+tell application "Finder"
+	tell disk "Swallowpaste"
+		open
+		delay 0.5
+		set current view of container window to icon view
+		set theViewOptions to the icon view options of container window
+		set arrangement of theViewOptions to not arranged
+		set icon size of theViewOptions to 96
+		set background picture of theViewOptions to (POSIX file "$mnt/.background/background.png")
+		set position of item "Swallowpaste.app" of container window to {140, 200}
+		set position of item "Applications" of container window to {505, 200}
+		set bounds of container window to {300, 150, 940, 570}
+		close
+	end tell
+end tell
+OSA
+            # 等待 Finder 把窗口布局写入卷内 .DS_Store，避免卸载丢布局
+            sleep 3
         fi
     fi
 
