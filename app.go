@@ -4,6 +4,7 @@ package main
 
 import (
 	_ "embed"
+	"runtime/debug"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -23,6 +24,9 @@ var trayIconLight []byte
 var trayIconDark []byte
 
 func main() {
+	// GC 目标压半：heap 上限减半换 GC 稍频繁（托盘应用 CPU 富余），
+	// 配合 GODEBUG=madvdontneed=1（Info.plist LSEnvironment）降低常驻内存
+	debug.SetGCPercent(50)
 	// HideDock 使应用不出现在 Dock（等价 LSUIElement=true），纯托盘应用
 	nsgo.Run(func(cx *core.Scope) {
 		// 加载设置

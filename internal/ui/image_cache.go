@@ -4,8 +4,9 @@ package ui
 
 import "sync"
 
-// imageCacheMax 条目数上限：可见行约 20 行 + 预览 1 张的余量。
-const imageCacheMax = 24
+// imageCacheMax 条目数上限：全量缓存历史图片（约 5MB PNG 量级），
+// 打开面板时预加载后滚动全程命中不再空白。
+const imageCacheMax = 64
 
 // imageCache 线程安全的图片二进制 LRU 缓存：order 维护访问序（尾部最近）；failed 防止加载失败条目每次重渲染都重复查询 store。
 type imageCache struct {

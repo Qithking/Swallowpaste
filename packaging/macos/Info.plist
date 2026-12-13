@@ -21,6 +21,13 @@
     <string>__VERSION__</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
+    <!-- GODEBUG=madvdontneed=1：Go 归还内存改用 MADV_DONTNEED（默认 MADV_FREE
+         只标记不真还，活动监视器实际内存不降）；GUI 双击启动经 LSEnvironment 注入 -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>GODEBUG</key>
+        <string>madvdontneed=1</string>
+    </dict>
     <!-- 托盘常驻应用：不进 Dock、无菜单栏（与运行时 Accessory policy 一致） -->
     <key>LSUIElement</key>
     <true/>

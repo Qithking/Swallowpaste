@@ -318,6 +318,32 @@ func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
 	p.closeEditor()
+	// 预加载全部图片条目（异步限流）：滚动直接命中缓存不再出现读盘空白
+	go p.preloadImages()
+}
+
+// preloadImages 预加载全部图片条目进缓存：信号量限流 4 并发（避免几十张
+// 同时读盘解码瞬时推高堆），完成后 bump 触发行补画。
+func (p *PopupState) preloadImages() {
+	items := p.items.Get()
+	sem := make(chan struct{}, 4)
+	for i := range items {
+		it := &items[i]
+		if it.Kind != history.KindImage {
+			continue
+		}
+		id := it.ID
+		if _, ok := p.imgCache.get(id); ok {
+			continue
+		}
+		sem <- struct{}{}
+		go func() {
+			defer func() { <-sem; p.imgBump.Set(p.imgBump.Get() + 1) }()
+			if b, ok := p.store.GetImage(id); ok {
+				p.imgCache.put(id, b)
+			}
+		}()
+	}
 }
 
 // onPanelHidden 面板隐藏时：①收起预览——若跨「关闭→再打开」保留，再次打开会先按展开态渲染出预览列再被 resetForShow 收起，用户看到预览闪烁，隐藏时就收起则下次打开即初始态；②回落内存——清空 Go 侧图片缓存、驱逐平台侧图片缓存（预算清零立即驱逐未固定条目），下一帧强制 GC 归还物理内存。经 watchShown 的显示→隐藏转变调度，幂等安全。
@@ -1077,7 +1103,7 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 		},
 		Selection:     p.selector,
 		OnActivate:    func(i int) { p.activateSelected(cx) },
-		EstimatedSize: 26,
+		EstimatedSize: 36,
 		// 每行基础样式高 26pt；文字颜色由原生选中机制驱动：Color 会被未显式设色的后代文字继承，Selected/Hover 子样式由 List 原生切换（仅重设样式不重建行内容），行内容因此不读取光标，跨行悬停不重建不闪动
 		ItemStyleFunc: func() core.Style {
 			return core.Style{
