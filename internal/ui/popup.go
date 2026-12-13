@@ -70,7 +70,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.88) // 配合 BackdropRegular 压底但不盖 vibrancy
+	panelTintLight     = core.RGBA(0xf2f2f4, 0.9) // 配合 BackdropRegular 压底但不盖 vibrancy
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -78,7 +78,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.88) // 同上
+	panelTintDark     = core.RGBA(0x1e1e20, 0.9) // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -895,9 +895,12 @@ func (p *PopupState) bindKeys() {
 
 	// ⌘A–⌘Z：选中对应置顶条目（自定义键，§12.4 / §6.2）。
 	// 回调按当前列表查找 PinKey 匹配的置顶条目。
+	// 让位（KeyAuto）：a/c/v/x/y/z 是搜索框编辑键（全选/复制/粘贴/剪切/
+	// 撤销/重做），EditsText=true → 搜索框聚焦时不触发；q 被末尾 ⌘Q 退出
+	// 同键覆盖（框架 newest-matching-wins，后注册者胜）。实际生效 20 字母。
 	for c := 'a'; c <= 'z'; c++ {
 		key := string(c)
-		cx.OnKeyWith("mod+"+key, core.KeyOptions{}, func() { p.activatePinKey(cx, key) })
+		cx.OnKeyWith("mod+"+key, core.KeyOptions{AllSurfaces: true}, func() { p.activatePinKey(cx, key) })
 	}
 
 	// 列表导航（§12.3）：搜索框始终聚焦，故用 KeyAlways。
