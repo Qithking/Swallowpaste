@@ -134,7 +134,7 @@ func TestLeftAlignedAnchor(t *testing.T) {
 		Origin: core.Point{X: 1800, Y: 10},
 		Size:   core.Size{Width: 24, Height: 24},
 	}
-	a := leftAlignedAnchor(icon, 450, 0)
+	a := alignedAnchor(icon, 450, 0, false, nil)
 
 	// 用平台公式反算面板左缘（Points 类型），应落在图标左缘上
 	panelX := a.Origin.X + (a.Size.Width-450)/2
@@ -272,7 +272,7 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 		Size:   core.Size{Width: 24, Height: 24},
 	}
 	const mainW, previewW = 350.0, 300.0
-	a := leftAlignedAnchor(icon, mainW+previewW, previewW)
+	a := alignedAnchor(icon, mainW+previewW, previewW, false, nil)
 
 	// 平台 PlaceBottom 公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2

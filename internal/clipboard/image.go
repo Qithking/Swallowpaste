@@ -9,21 +9,13 @@ import (
 	stdraw "image/draw"
 	"image/png"
 
-	"github.com/nsgo-dev/nsgo/core"
 	xdraw "golang.org/x/image/draw"
 	// 空导入注册 TIFF 解码器，使 image.Decode 可识别剪贴板的 public.tiff
 	_ "golang.org/x/image/tiff"
-
-	"github.com/thking/swallowpaste/internal/history"
 )
 
 // maxStoredDim 入库图片最长边上限：列表缩略图只需数百像素，降采样以控制内存与数据库体积。
 const maxStoredDim = 512
-
-// extractItem 从单个剪贴板条目提取历史条目（薄委托 extractItems，测试入口）。
-func extractItem(reps []core.ClipboardRepresentation) []history.Item {
-	return extractItems([]core.ClipboardItem{{Representations: reps}})
-}
 
 // normalizeImage 把原始图片字节（PNG 或 TIFF）归一为入库 PNG：合成白色底（透明像素在深色界面显示为黑块）并降采样超限长边，返回 PNG 字节与最终尺寸。
 func normalizeImage(data []byte) ([]byte, int, int, error) {

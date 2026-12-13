@@ -12,10 +12,10 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// extractOne 调 extractItem 并要求恰好产出一条（单条目场景辅助）。
+// extractOne 调 extractItems 并要求恰好产出一条（单条目场景辅助）。
 func extractOne(t *testing.T, reps []core.ClipboardRepresentation) history.Item {
 	t.Helper()
-	got := extractItem(reps)
+	got := extractItems([]core.ClipboardItem{{Representations: reps}})
 	if len(got) != 1 {
 		t.Fatalf("expected exactly 1 item, got %d", len(got))
 	}
@@ -74,9 +74,11 @@ func TestExtractFileURLRepresentation(t *testing.T) {
 	}
 
 	// 二进制 plist 形式的 file-url 不可解析，无其他可提取表示时整体跳过
-	if got := extractItem([]core.ClipboardRepresentation{
-		{Type: "public.file-url", Data: []byte("bplist00...\x00\x01")},
-	}); len(got) > 0 {
+	if got := extractItems([]core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.file-url", Data: []byte("bplist00...\x00\x01")},
+		},
+	}}); len(got) > 0 {
 		t.Error("binary file-url should not be extracted")
 	}
 }

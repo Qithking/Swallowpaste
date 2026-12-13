@@ -1,5 +1,5 @@
 // image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、PNG 优先于 TIFF、不支持格式跳过。
-// 全部用内存构造的图片字节，不依赖系统剪贴板；extractItem 单 item 薄委托（多条目见 file_test.go）。
+// 全部用内存构造的图片字节，不依赖系统剪贴板。
 package clipboard
 
 import (
@@ -133,7 +133,7 @@ func TestExtractSkipsUnsupported(t *testing.T) {
 		{Type: "com.apple.pasteboard.promised-file-url", Data: nil},
 		{Type: "dyn.ah62d4rv4ge8043a", Data: nil},
 	}
-	if got := extractItem(items); len(got) > 0 {
+	if got := extractItems([]core.ClipboardItem{{Representations: items}}); len(got) > 0 {
 		t.Fatal("expected no items for unsupported representations")
 	}
 }

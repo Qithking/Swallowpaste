@@ -51,8 +51,8 @@ func buildFileItem(path string) history.Item {
 	return it
 }
 
-// buildMultiFileItems 构造多文件条目：预览为「N 个文件」，大小为各文件之和，哈希按全路径列表。
-func buildMultiFileItems(paths []string) history.Item {
+// buildMultiFileItem 构造多文件条目：预览为「N 个文件」，大小为各文件之和，哈希按全路径列表。
+func buildMultiFileItem(paths []string) history.Item {
 	var size int64
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
@@ -167,7 +167,7 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 		if len(paths) == 1 {
 			out = append(out, buildFileItem(paths[0]))
 		} else {
-			out = append(out, buildMultiFileItems(paths))
+			out = append(out, buildMultiFileItem(paths))
 		}
 	case text != "":
 		out = append(out, buildItem(text))
