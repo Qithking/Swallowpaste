@@ -67,7 +67,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.35) // 面板浅色衬底：压住透出的壁纸（第三十一轮 0.55→0.35，更透）
+	panelTintLight     = core.RGBA(0xf2f2f4, 0.85) // 配合 BackdropRegular 压底但不盖 vibrancy
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -75,7 +75,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.35) // 第三十一轮 0.55→0.35，更透
+	panelTintDark     = core.RGBA(0x1e1e20, 0.85) // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -148,14 +148,6 @@ type PopupState struct {
 	// 若不去重会把刚展开的预览经 onPanelShown→resetForShow 立即关闭
 	shownFired bool
 
-	// skipResetForShow 跳过 onPanelShown 的 resetForShow（第二十二轮）：
-	// togglePreview 中 preview.Set 触发 buildContent 全量重建，旧 Dynamic
-	// computation 被 dispose 时 shownFired 被重置为 false，新 Dynamic
-	// 重新执行时 visible=true && !shownFired 误触发 onPanelShown。
-	// 设置此标志位让 onPanelShown 跳过 resetForShow（不关闭刚展开的预览），
-	// AfterFunc(0) 调度执行后自动清除。
-	skipResetForShow bool
-
 	// 预览自动展开定时器（规范 §7）：光标停留超过延迟后展开预览
 	previewTimer func() bool
 
@@ -182,12 +174,14 @@ type PopupState struct {
 	// 托盘图标：面板根据其位置左对齐或右对齐（用户要求）
 	tray *desktop.Tray
 
-	// alignRight 面板右对齐标记：优先左对齐（false），仅当左对齐后面板
-	// 左缘会超出屏幕左边界时才设为 true（面板右缘对齐图标右缘）。
-	// buildContent 读取它决定预览列在主列左还是右——preview.Set 与
-	// showAligned 在 togglePreview 中同步连续调用，Dynamic 重建时读到的
-	// 值已是正确的。
-	alignRight bool
+	// alignRight 面板右对齐信号：优先左对齐（false），仅当左对齐后面板
+	// 左缘会超出屏幕左边界时才 Set(true)（面板右缘对齐图标右缘）。
+	// 根容器 StyleFunc（rootStyleFunc）跟踪读它决定 Direction 与
+	// Row/RowReverse 切换，响应式更新不重建子树。
+	alignRight *core.Signal[bool]
+
+	// listRef 列表 Ref（第三十四轮）：用于 base.List 的程序化滚动定位
+	listRef *core.Ref
 
 	// 鼠标横向推动跟踪（第三十二轮）：以「鼠标进入该行时的位置」为锚点，
 	// 测量此后**净水平位移**——只有明确朝预览方向推动足够距离才展开预览。
@@ -242,12 +236,12 @@ func (p *PopupState) showAligned() {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
-			anchor = alignedAnchor(b, panelW, extend, p.alignRight, displays)
+			anchor = alignedAnchor(b, panelW, extend, p.alignRight.Get(), displays)
 		} else {
-			p.alignRight = false
+			p.alignRight.Set(false)
 		}
 	} else {
-		p.alignRight = false
+		p.alignRight.Set(false)
 	}
 	if p.panel == nil {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
@@ -274,12 +268,12 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 		if iconX >= screenLeft && iconX < screenRight {
 			// 左对齐时面板左缘 = icon.X - extend
 			// 若面板左缘 >= 屏幕左边界，空间足够，左对齐
-			p.alignRight = iconX-extend < screenLeft
+			p.alignRight.Set(iconX-extend < screenLeft)
 			return
 		}
 	}
 	// 未找到匹配显示器：默认左对齐
-	p.alignRight = false
+	p.alignRight.Set(false)
 }
 
 // panelMetrics 面板当前实际宽度与预览扩展偏移：预览关 = 主列宽；
@@ -296,9 +290,7 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 // togglePreview 切换预览面板并按切换后的宽度重摆锚点：preview.Set 触发
 // buildContent Dynamic 重建（引擎提交阶段处理→fitPanel 以新宽度 refit），
 // showAligned 同步调用 MoveTo 更新锚点。
-// skipResetForShow 阻止 onPanelShown 误触发 resetForShow 关闭刚展开的预览。
 func (p *PopupState) togglePreview() {
-	p.skipResetForShow = true
 	p.preview.Set(!p.preview.Get())
 	p.showAligned()
 }
@@ -387,10 +379,6 @@ func (p *PopupState) watchShown() core.Node {
 // 面板已不可见时直接返回：本钩子经 AfterFunc(0) 异步调度，若期间用户已
 // 关闭面板，继续走 showAligned 会把刚关闭的面板重新显示出来。
 func (p *PopupState) onPanelShown() {
-	if p.skipResetForShow {
-		p.skipResetForShow = false
-		return
-	}
 	if p.panel != nil && !p.panel.Visible() {
 		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
 	}
@@ -430,8 +418,6 @@ func (p *PopupState) onPanelHidden() {
 			p.previewTimer()
 			p.previewTimer = nil
 		}
-		// 预览切换标记只对「切换后的那次重建」有意义，隐藏即失效
-		p.skipResetForShow = false
 	}
 	p.imgCache.Clear()
 	p.cx.SetImageCacheLimit(0)
@@ -567,6 +553,7 @@ func (pp *PopupPanel) Toggle() {
 		pp.state.hidePanel()
 		return
 	}
+	pp.state.resetForShow()
 	pp.state.refresh()
 	pp.showAligned()
 	pp.state.selector.SetCursor(pp.state.firstItemID())
@@ -583,6 +570,7 @@ func (pp *PopupPanel) OnHotKey() {
 	}
 	if !pp.Window.Visible() {
 		// opening：打开弹窗
+		st.resetForShow()
 		st.refresh()
 		pp.showAligned()
 		st.selector.SetCursor(st.firstItemID())
@@ -783,6 +771,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
+	state.alignRight = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, s)
 	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
@@ -994,10 +983,11 @@ func (p *PopupState) panelTint() core.Color {
 // buildContent constructs the popup's view tree.
 // 布局：Header（搜索区）→ 历史列表 → Footer（页脚）
 //
-// Bug4 修复：窗口内容只挂载一次（Func.Render 直接调用），本函数若直接执行
-// body，preview 信号变化不会触发重建。外层 Dynamic 只跟踪 preview 布局开关；
-// 预览列单独包内层 Dynamic —— 其 body 直接读 filtered/光标信号，
-// 若混入外层跟踪会导致搜索输入/复制时整体重建（搜索框失焦）。
+// 第三十四轮根治：preview/alignRight 不再在 buildContent Dynamic 中直接读取
+// （之前读取会让每次 preview.Set 触发整树重建），改由 rootStyleFunc（StyleFunc，
+// renderEffect 中执行）跟踪读这两个信号，Direction/MaxWidth/Row/RowReverse
+// 切换只做 restyle+markLayout，不重建子树。
+// 外层 Dynamic 只跟踪 settingsSig——设置变化才整体重建。
 func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		// 读取 settingsSig 使设置变化（reloadSettings）时整体重建，
@@ -1025,7 +1015,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 		}
 
 		// 主列容器固定宽（第九轮问题2+3）：主界面宽度任何时候不变——
-		// 预览关时面板=主列宽；预览开时预览列（300）在主列左侧向左扩展，
+		// 预览关时面板=主列宽；预览开时预览列在主列侧扩展，
 		// 主列宽不受预览开关影响（FitContent 按固定宽取面板宽）
 		mainColumn := core.View{
 			TestID: "mainColumn",
@@ -1035,28 +1025,19 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 			Children: mainChildren,
 		}
-		// 预览开关决定根容器方向与总宽：预览开 = 主列 + 预览列
-		// 预览列方向由 alignRight 决定：右对齐时预览在主列右侧（图标在左半屏），
-		// 左对齐时预览在主列左侧（图标在右半屏）。主列位置不变（用户要求）。
-		direction := core.Column
-		maxWidth := float64(p.s.PopupWidth)
-		rootChildren := []core.Node{mainColumn}
-		if p.preview.Get() {
-			direction = core.Row
-			maxWidth += previewWidthPt
-			divider := core.View{Style: core.Style{
-				Width:      core.Pt(1),
-				AlignSelf:  core.AlignStretch,
-				Background: p.borderColor(),
-			}}
-			previewCol := p.buildPreviewCol(cx, filtered)
-			if p.alignRight {
-				// 右对齐：主列在左，预览列在右
-				rootChildren = []core.Node{mainColumn, divider, previewCol}
-			} else {
-				// 左对齐：预览列在左，主列在右
-				rootChildren = []core.Node{previewCol, divider, mainColumn}
-			}
+
+		// 预览分支：divider + 预览列
+		divider := core.View{Style: core.Style{
+			Width:      core.Pt(1),
+			AlignSelf:  core.AlignStretch,
+			Background: p.borderColor(),
+		}}
+		previewContent := p.buildPreviewCol(cx, filtered)
+		previewBranch := core.Show{
+			When: p.preview.Get,
+			Then: func(cx *core.Scope) core.Node {
+				return core.Group{divider, previewContent}
+			},
 		}
 
 		// IOS.BackdropMaterial：macOS 透明面板中按圆角磨砂显示背后的桌面
@@ -1064,37 +1045,45 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 		// BackdropFilters 是其他平台的按半径模糊回退。
 		// 注意不用 GlassEffect（Liquid Glass）：macOS 26+ 上它会替代背景模糊，
 		// 透明度高、透出壁纸，不是参考图的磨砂观感。
+		// base Style 固定 Direction=Column + 最大宽给足两者之和（含 10pt 余量），
+		// 真实 Direction/Row/RowReverse 由 rootStyleFunc 按 preview/alignRight 决定。
 		return core.View{
-			IOS: core.IOSViewProps{BackdropMaterial: core.BackdropThin},
+			IOS: core.IOSViewProps{BackdropMaterial: core.BackdropRegular},
 			Style: core.Style{
-				Direction:    direction,
+				Direction:    core.Column,
 				FlexGrow:     1,
 				CornerRadius: 12,
 				Overflow:     core.Hidden,
 				MinWidth:     core.Pt(320),
-				MaxWidth:     core.Pt(core.Points(maxWidth)),
+				MaxWidth:     core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
 				Background:   p.panelTint(), // 衬底压住透出的背景
-				BackdropFilters: []core.Filter{
-					core.Blur(30),
-					core.Saturate(1.2),
-				},
 			},
-			// 面板最大高度（第十八轮问题1）：经 StyleFunc 在 renderEffect 中
-			// 读取 panelH——拖动把手 GestureChanged 实时 Set 只触发本节点
-			// 样式重算+重布局，不重建子树（r17 在 Dynamic 内直接读导致每次
-			// Set 全量重建整树，拖动卡顿）。内容不足最大高度时自动适配。
-			StyleFunc: p.panelMaxHeightStyle,
-			Children:  rootChildren,
+			// 根容器样式函数（第三十四轮）：在 renderEffect 中执行，
+			// 跟踪读 preview/alignRight/panelH——这些信号变化只触发
+			// 本节点 restyle+markLayout，不重建子树（预览开关丝滑）。
+			StyleFunc: p.rootStyleFunc,
+			Children:  []core.Node{mainColumn, previewBranch},
 		}
 	})
 }
 
-// panelMaxHeightStyle 面板最大高度样式函数（第十八轮问题1）：StyleFunc 在
-// renderEffect 中执行（tree.go bindStyle），读取的 panelH 信号被跟踪，信号
-// 变化只触发本节点 restyle+markLayout，不重建子树——拖动把手实时 Set 由此
-// 丝滑。dyn 与 base Style 合并时 dyn 优先，此处仅携带 MaxHeight。
-func (p *PopupState) panelMaxHeightStyle() core.Style {
-	return core.Style{MaxHeight: core.Pt(core.Points(p.panelH.Get()))}
+// rootStyleFunc 根容器样式函数（第三十四轮根治）：StyleFunc 在
+// renderEffect 中执行（tree.go bindStyle），跟踪读 preview/alignRight/panelH
+// 三个信号。预览开关、对齐方向切换、面板高度变化都只触发本节点 restyle
+// + markLayout，不重建子树——解决了 preview.Set 触发整树重建导致的预览闪动
+// 以及拖动卡顿。
+func (p *PopupState) rootStyleFunc() core.Style {
+	s := core.Style{MaxHeight: core.Pt(core.Points(p.panelH.Get()))}
+	s.Direction = core.Column
+	s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth)))
+	if p.preview.Get() {
+		s.Direction = core.Row
+		s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt))
+		if !p.alignRight.Get() {
+			s.Direction = core.RowReverse
+		}
+	}
+	return s
 }
 
 // buildPreviewCol 预览列（内层 Dynamic）：预览内容随选中条目/数据变化刷新。
@@ -1177,7 +1166,11 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 // buildList 创建可滚动历史列表。
 // 规范 §6：行高 22pt，选中样式（强调色 0.8 背景 + 白色前景，圆角 4pt）
 func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Item]) core.Node {
+	if p.listRef == nil {
+		p.listRef = &core.Ref{}
+	}
 	return base.List{
+		Ref: p.listRef,
 		Count: func() int {
 			return len(filtered.Get())
 		},
@@ -1471,14 +1464,15 @@ const (
 	mouseMoveVerticalTolerance = 20.0
 )
 
-// trackRowMouseMove 列表项上的鼠标移动回调（第三十二轮）：鼠标**朝菜单与
-// 主面板对齐方向**（即预览列所在的那一侧）**推动足够距离**时，自动展开
-// 预览面板。
+// trackRowMouseMove 列表项上的鼠标移动回调（第三十二轮 + 需求第5条完善）：
+// 鼠标**朝菜单与主面板对齐方向**（即预览列所在的那一侧）**推动足够距离**时，
+// 自动展开预览面板；预览已展开时朝**反方向**（远离预览列）推动足够距离关闭。
 //
-// 方向规则：预览列在主列的哪一侧由 alignRight 决定——右对齐（alignRight，
-// 图标在屏幕左半区）时预览列在主列**右侧**，鼠标**向右**推动触发；左对齐
-// （图标在屏幕右半区）时预览列在主列**左侧**，鼠标**向左**推动触发。
-// 即「鼠标推向预览将要出现的那一侧」。
+// 方向规则：预览列在主列的哪一侧由 alignRight 决定——右对齐（alignRight.Get()
+// 为 true，图标在屏幕左半区）时预览列在主列**右侧**；左对齐时预览列在主列**左侧**。
+// dir = -1 表示预览列在主列左侧，dir = +1 表示在右侧。
+//   - 未展开：dx*dir >= 阈值 → 朝预览列方向推动 → 展开
+//   - 已展开：dx*dir <= -阈值 → 反方向（远离预览列）推动 → 关闭
 //
 // 位移判定（用**净位移**而非累计位移，随手晃动/来回移动互相抵消，不会
 // 被误判为推动意图）：
@@ -1487,15 +1481,10 @@ const (
 //   - 水平：净水平位移需达到 mouseMoveExpandDistance 且方向正确
 //   - 垂直：偏移超过 mouseMoveVerticalTolerance 视为纵向浏览 → 重新锚定
 //
-// 预览已展开时不再处理（单向展开，不会误收起）。
-//
 // 返回绑定条目 ID 的闭包：cell 被复用（列表滚动后同一行节点显示别的
 // 条目）时，锚点里的行 ID 不匹配 → 不触发，避免误展开。
 func (p *PopupState) trackRowMouseMove(it history.Item) func(core.MouseEvent) {
 	return func(e core.MouseEvent) {
-		if p.preview.Get() {
-			return // 预览已展开
-		}
 		x := float64(e.PagePosition.X)
 		y := float64(e.PagePosition.Y)
 		if !p.mouseAnchorValid || p.mouseAnchorRowID != it.ID {
@@ -1512,16 +1501,24 @@ func (p *PopupState) trackRowMouseMove(it history.Item) func(core.MouseEvent) {
 			p.mouseAnchorX, p.mouseAnchorY = x, y
 			return
 		}
-		// dir = +1 表示需要向右推动触发，-1 表示需要向左推动
+		// dir = +1 表示预览列在主列右侧（向右推动触发展开），
+		// dir = -1 表示预览列在主列左侧（向左推动触发展开）
 		dir := -1.0
-		if p.alignRight {
+		if p.alignRight.Get() {
 			dir = 1.0
 		}
-		if dx*dir >= mouseMoveExpandDistance {
-			// 触发：清掉锚点（展开后面板宽度变化会让页面坐标跳变，不清会让
-			// 下一次移动被误判成一次大幅位移）
-			p.mouseAnchorValid = false
-			p.togglePreview()
+		if p.preview.Get() {
+			// 预览已展开：朝反方向（远离预览列）推动足够距离 → 关闭
+			if dx*dir <= -mouseMoveExpandDistance {
+				p.mouseAnchorValid = false
+				p.togglePreview()
+			}
+		} else {
+			// 预览未展开：朝对齐方向（推向预览列）推动足够距离 → 展开
+			if dx*dir >= mouseMoveExpandDistance {
+				p.mouseAnchorValid = false
+				p.togglePreview()
+			}
 		}
 	}
 }
@@ -1792,7 +1789,7 @@ func tailByWidth(s string, budget int) string {
 // ─── 预览面板（用户要求，参考图2）───
 
 // previewWidthPt 预览面板列宽。
-const previewWidthPt = 300
+const previewWidthPt = 280
 
 // selectedItem 返回当前高亮条目：优先在过滤列表中找光标，回退第一条。
 func (p *PopupState) selectedItem(filtered []history.Item) *history.Item {
@@ -1893,37 +1890,18 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		}
 	case it.Kind == history.KindFile:
-		p.thumbBump.Get() // 跟踪：缩略图就绪触发预览重渲染补画
+		// 不生成任何缩略图，只显示路径（需求：文件预览不显示缩略图）
 		paths := it.Paths()
 		if len(paths) == 0 {
 			paths = []string{it.FilePath}
 		}
-		children := []core.Node{}
-		// Quick Look 缩略图按原始尺寸展示（qlmanage 生成 64px 缓存，取首个文件）；
-		// 未命中时后台生成，先只显示路径
-		if data := filepreview.ThumbCached(paths[0]); len(data) > 0 {
-			children = append(children, core.Image{
-				Source:     core.ImageSource{Data: data},
-				ResizeMode: core.Contain,
-				Style:      core.Style{Width: core.Pt(64), Height: core.Pt(64)},
-			})
-		} else {
-			p.requestThumb(paths[0])
-		}
-		// 全部文件的完整 file:/// 全路径（每行一条，预览不截断显示全路径）
-		// 第二十九轮：预览只显示路径，不显示伴随文本/文件名——用户要求
-		// 「只显示各文件的 file:// 路径」，多余说明一律去掉。
 		fullLines := make([]string, len(paths))
-		for i, p := range paths {
-			fullLines[i] = "file://" + p
+		for i, pp := range paths {
+			fullLines[i] = "file://" + pp
 		}
-		children = append(children, core.Text{
+		content = core.Text{
 			Content: strings.Join(fullLines, "\n"),
 			Style:   core.Style{FontSize: 12, Color: p.textPrimary()},
-		})
-		content = core.View{
-			Style:    core.Style{Direction: core.Column, Gap: 8},
-			Children: children,
 		}
 	default:
 		content = core.Text{

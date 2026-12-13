@@ -28,14 +28,13 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证（r31 需求1）：主面板衬底的不透明度
-// 降到 0.35（比上一轮的 0.55 更透，能透出壁纸）。
+// TestPanelTintMoreTransparent 验证：主面板衬底不透明度为 0.85。
 func TestPanelTintMoreTransparent(t *testing.T) {
-	if a := colorAlpha(panelTintLight); a > 0.36 {
-		t.Fatalf("亮色衬底透明度应约 0.35（更透），got %.3f", a)
+	if a := colorAlpha(panelTintLight); a < 0.84 || a > 0.86 {
+		t.Fatalf("亮色衬底透明度应约 0.85，got %.3f", a)
 	}
-	if a := colorAlpha(panelTintDark); a > 0.36 {
-		t.Fatalf("暗色衬底透明度应约 0.35（更透），got %.3f", a)
+	if a := colorAlpha(panelTintDark); a < 0.84 || a > 0.86 {
+		t.Fatalf("暗色衬底透明度应约 0.85，got %.3f", a)
 	}
 }
 
@@ -62,7 +61,7 @@ func TestMousePushExpandsPreview(t *testing.T) {
 
 	// 左对齐（预览列在主列左侧）：向左推动 60pt 以上 → 自动展开
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 130, Y: 100}})
@@ -81,7 +80,7 @@ func TestMouseSmallMoveDoesNotExpand(t *testing.T) {
 	item := testItem(1, "条目甲")
 
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 180, Y: 100}})
@@ -102,7 +101,7 @@ func TestMouseWrongDirectionDoesNotExpand(t *testing.T) {
 
 	// 左对齐时向右推动：不触发
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 100, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
@@ -121,7 +120,7 @@ func TestMousePushRightAlignedExpandsPreview(t *testing.T) {
 	item := testItem(1, "条目甲")
 
 	app.Post(func() {
-		st.alignRight = true
+		st.alignRight.Set(true)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 100, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 180, Y: 100}})
@@ -141,7 +140,7 @@ func TestMouseBackAndForthDoesNotExpand(t *testing.T) {
 
 	// 左对齐：向左 40pt → 向右 40pt → 净位移回到 0
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 160, Y: 100}})
@@ -162,7 +161,7 @@ func TestMouseVerticalBrowsingDoesNotExpand(t *testing.T) {
 
 	// 左对齐：横向 -30pt 但纵向 +40pt（超容差）→ 重新锚定，不触发
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
 		move(core.MouseEvent{PagePosition: core.Point{X: 170, Y: 140}})
@@ -181,7 +180,7 @@ func TestMouseEnterResetsAnchor(t *testing.T) {
 	item := testItem(1, "条目甲")
 
 	app.Post(func() {
-		st.alignRight = false
+		st.alignRight.Set(false)
 		move := st.trackRowMouseMove(item)
 		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
 		// 进入另一行（hoverFollow 重置锚点）
@@ -220,5 +219,70 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	imgRow := st.buildImageRow(history.Item{ID: 3, Kind: history.KindImage, ImageW: 2, ImageH: 2}, 2)
 	if v, ok := imgRow.(core.View); !ok || v.OnMouseMove == nil {
 		t.Fatal("图片行应挂 OnMouseMove 回调")
+	}
+}
+
+// ─── 需求第5条完善：预览展开后反方向推动关闭预览 ───
+
+// TestMousePushOppositeDirectionClosesPreview 验证（需求第5条完善）：
+// 预览已展开时，朝**反方向**（远离预览列）推动足够距离 → 关闭预览。
+// 左对齐时预览在主列左侧，向右推动 → 关闭。
+func TestMousePushOppositeDirectionClosesPreview(t *testing.T) {
+	st, app := newMouseTestPopup(t)
+	item := testItem(1, "条目甲")
+
+	// 先手动展开预览
+	app.Post(func() {
+		st.preview.Set(true)
+		move := st.trackRowMouseMove(item)
+		// 左对齐（预览列在主列左侧）：向右推动（反方向）足够距离 → 关闭
+		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
+		move(core.MouseEvent{PagePosition: core.Point{X: 270, Y: 100}})
+	})
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatalf("预览已展开时朝反方向（向右）推动 %v 应关闭预览", mouseMoveExpandDistance)
+	}
+}
+
+// TestMousePushOppositeDirectionClosesRightAligned 验证（需求第5条完善）：
+// 右对齐时预览在主列右侧，向左推动（反方向）→ 关闭。
+func TestMousePushOppositeDirectionClosesRightAligned(t *testing.T) {
+	st, app := newMouseTestPopup(t)
+	item := testItem(1, "条目甲")
+
+	app.Post(func() {
+		st.alignRight.Set(true)
+		st.preview.Set(true)
+		move := st.trackRowMouseMove(item)
+		// 右对齐（预览列在主列右侧）：向左推动（反方向）足够距离 → 关闭
+		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
+		move(core.MouseEvent{PagePosition: core.Point{X: 130, Y: 100}})
+	})
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatalf("右对齐时预览已展开，朝反方向（向左）推动 %v 应关闭预览", mouseMoveExpandDistance)
+	}
+}
+
+// TestMouseSmallMoveDoesNotClosePreview 验证（需求第5条完善）：
+// 预览已展开时，小幅移动（远小于阈值）不应关闭。
+func TestMouseSmallMoveDoesNotClosePreview(t *testing.T) {
+	st, app := newMouseTestPopup(t)
+	item := testItem(1, "条目甲")
+
+	app.Post(func() {
+		st.preview.Set(true)
+		move := st.trackRowMouseMove(item)
+		// 左对齐：向右小幅移动（20pt，远小于 60pt 阈值）
+		move(core.MouseEvent{PagePosition: core.Point{X: 200, Y: 100}})
+		move(core.MouseEvent{PagePosition: core.Point{X: 220, Y: 100}})
+	})
+	app.Settle()
+
+	if !st.preview.Get() {
+		t.Fatal("预览已展开时小幅移动不应关闭")
 	}
 }

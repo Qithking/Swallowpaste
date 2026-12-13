@@ -850,6 +850,89 @@ set_dmg_icon() {
     rm -rf "$tmpdir" 2>/dev/null || true
 }
 
+# ─── 本地快速测试部署 ───
+# 构建本机架构 → 关闭旧应用 → 替换 /Applications/Swallowpaste.app → 启动
+# 用途：小步迭代后一键部署，省去手动卸载→拷贝→启动
+deploy_test() {
+    echo ""
+    echo "=== 本地快速测试部署 ==="
+    echo ""
+
+    if [ "$(uname)" != "Darwin" ]; then
+        echo_error "仅支持 macOS"
+        return 1
+    fi
+
+    local root
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+    echo_info "Step 1: 构建本机架构..."
+    if ! (cd "$root" && GOFLAGS=-trimpath nsgo build -ldflags "-s -w" 2>&1); then
+        echo_error "nsgo build 失败"
+        return 1
+    fi
+
+    # 精确定位 build 产出的 .app（版本号可能变，用 find 按结构匹配）
+    local app_src
+    app_src=$(find "$root/dist" -path "*macos_arm64*/swallowpaste.app" -type d 2>/dev/null | head -1)
+    if [ -z "$app_src" ]; then
+        # 兜底：任何架构都可以，取第一个
+        app_src=$(find "$root/dist" -path "*/swallowpaste.app" -type d 2>/dev/null | head -1)
+    fi
+    if [ -z "$app_src" ]; then
+        echo_error "未找到构建产物 .app，检查 dist/ 目录"
+        find "$root/dist" -type d -name "*.app" 2>/dev/null | head -5
+        return 1
+    fi
+    echo_info "构建产物: $app_src"
+
+    local app_name="Swallowpaste.app"
+    local app_dst="/Applications/$app_name"
+
+    echo ""
+    echo_info "Step 2: 关闭正在运行的 Swallowpaste..."
+    # 先优雅退出，等 2 秒，再强制 kill
+    if pgrep -f "$app_name" >/dev/null 2>&1 || pgrep -x "swallowpaste" >/dev/null 2>&1; then
+        osascript -e 'tell application "Swallowpaste" to quit' 2>/dev/null || true
+        sleep 2
+        # 仍在就 killall
+        if pgrep -f "$app_name" >/dev/null 2>&1 || pgrep -x "swallowpaste" >/dev/null 2>&1; then
+            killall -9 Swallowpaste 2>/dev/null || true
+            sleep 1
+        fi
+        echo_success "已关闭"
+    else
+        echo_info "Swallowpaste 未在运行"
+    fi
+
+    echo ""
+    echo_info "Step 3: 替换 /Applications/$app_name ..."
+    # ditto 覆盖（保留权限/符号链接/资源结构，macOS 官方推荐替代 cp 的方式）
+    if [ -d "$app_dst" ]; then
+        rm -rf "$app_dst" 2>/dev/null || {
+            echo_warning "无法删除旧 App，尝试 sudo..."
+            sudo rm -rf "$app_dst" || {
+                echo_error "sudo 也无法删除 /Applications/$app_name"
+                return 1
+            }
+        }
+    fi
+    if ! ditto "$app_src" "$app_dst"; then
+        echo_error "ditto 复制失败"
+        return 1
+    fi
+    echo_success "已替换: $app_dst"
+
+    echo ""
+    echo_info "Step 4: 启动新版本..."
+    open -a "Swallowpaste" 2>/dev/null || {
+        echo_warning "open 失败，可能首次运行需要用户手动打开"
+    }
+
+    echo ""
+    echo_success "✓ 部署完成！"
+}
+
 # ─── 本地构建发布产物 ───
 # nsgo build 产物在 dist/ 下，查找可执行文件后打包为 dmg
 build_local() {
@@ -968,6 +1051,7 @@ show_menu() {
     echo "║  7. 推送 beta 内容到远程 main 分支               ║"
     echo "║  8. 发布测试版 (指定分支, 默认 beta)             ║"
     echo "║  9. 本地构建发布产物 (dist/)                     ║"
+    echo "║ 10. 本地快速测试部署 (构建→替换→启动)           ║"
     echo "║  0. 退出                                         ║"
     echo "╚══════════════════════════════════════════════════╝"
     echo ""
@@ -979,7 +1063,7 @@ main() {
 
     while true; do
         show_menu
-        read -p "请选择操作 (0-9): " choice
+        read -p "请选择操作 (0-10): " choice
 
         case $choice in
             1) push_to_github ;;
@@ -991,8 +1075,9 @@ main() {
             7) merge_beta_to_main ;;
             8) create_beta_release ;;
             9) build_local ;;
+            10) deploy_test ;;
             0) echo_info "再见!"; exit 0 ;;
-            *) echo_error "无效选择，请输入 0-9" ;;
+            *) echo_error "无效选择，请输入 0-10" ;;
         esac
 
         echo ""

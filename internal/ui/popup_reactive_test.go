@@ -52,6 +52,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		items:     core.NewSignalFunc(cx, items, nil),
 		search:    core.NewSignal(cx, ""),
 		preview:   core.NewSignal(cx, false),
+		alignRight: core.NewSignal(cx, false),
 		iconReady: core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
 		thumbBump: core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
 		imgBump:   core.NewSignal(cx, 0),     // imageData 跟踪读取（第十二轮懒加载）
@@ -317,10 +318,10 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 	}
 }
 
-// TestPreviewColumnWidth 验证（第八轮问题3）：预览列宽 300。
+// TestPreviewColumnWidth 验证（第八轮问题3）：预览列宽 280。
 func TestPreviewColumnWidth(t *testing.T) {
-	if previewWidthPt != 300 {
-		t.Fatalf("预览面板宽度应为 300，got %v", previewWidthPt)
+	if previewWidthPt != 280 {
+		t.Fatalf("预览面板宽度应为 280，got %v", previewWidthPt)
 	}
 }
 
@@ -396,8 +397,8 @@ func TestMainColumnFixedWidth(t *testing.T) {
 	if prev == nil {
 		t.Fatal("预览展开后应有预览列")
 	}
-	if prev.Frame.Size.Width != 300 {
-		t.Fatalf("预览列宽度应恒为 300，got %v", prev.Frame.Size.Width)
+	if prev.Frame.Size.Width != 280 {
+		t.Fatalf("预览列宽度应恒为 280，got %v", prev.Frame.Size.Width)
 	}
 }
 
@@ -486,26 +487,25 @@ func TestPanelHeightChangeDoesNotRefireShow(t *testing.T) {
 
 // ─── 第十三轮回归测试 ───
 
-// TestPreviewToggleNotClosedByWatchShown 验证（第十三轮回归）：面板显示
-// 期间点击预览按钮，预览必须保持展开。
+// TestPreviewToggleNotClosedByWatchShown 验证（第十三轮回归 + 第三十四轮根治）：
+// 面板显示期间点击预览按钮，预览必须保持展开。
 //
-// 回归链条：togglePreview → preview.Set(true) 触发外层 buildContent 全量
-// 重建（nsgo mountDynamic 每次 clear+mount），watchShown 哨兵随树重建重新
+// 第十三轮原始回归链条：togglePreview → preview.Set(true) 触发外层 buildContent
+// 全量重建（nsgo mountDynamic 每次 clear+mount），watchShown 哨兵随树重建重新
 // 执行，此时 panel.Visible() 为 true 又误触发 onPanelShown → resetForShow
-// 把刚展开的预览关闭（第十轮给 onPanelShown 加 resetForShow 后引入）。
-// 修复语义：watchShown 只在「隐藏→显示」转变时触发一次，树重建不重复触发。
+// 把刚展开的预览关闭。
+//
+// 第三十四轮根治：外层 Dynamic 不再读 preview/alignRight（只读 settingsSig），
+// preview.Set 不会触发外层重建，watchShown 不可能被误执行。本测试直接验证
+// togglePreview 的行为——展开后 preview.Get() 为 true，不会被 onPanelShown 干扰。
 func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
-	// onPanelShown → refresh → store.ListMeta 需要真实 store；HOME 指向临时
-	// 目录使 OpenStore 在隔离位置建库（不碰用户真实数据库）
 	t.Setenv("HOME", t.TempDir())
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
 		st.store = history.OpenStore(20)
-		// nsgotest 不驱动隐藏 panel surface（Show 不生效），用普通窗口
-		// 等价模拟面板：watchShown 只读 Visible()，窗口类型无关；
-		// buildContent（含 watchShown 哨兵）是该窗口的内容，与真实结构一致
+		// 真实面板窗口：watchShown 只读 Visible()，窗口类型无关
 		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
 			return st.buildContent(c)
 		})
@@ -513,30 +513,24 @@ func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Settle()
 
-	// nsgotest 环境限制：panel.Hide/Show 不驱动窗口 surface 重算（跨 surface
-	// 信号传播失效），无法用 Hide→Show 模拟「打开面板」。改用 preview.Set(true)
-	// 驱动一次「面板显示状态下的树重建」——等价真实平台 Show 后 visible 信号
-	// 让 watchShown 首次置位 shownFired 并调度 onPanelShown；onPanelShown 的
-	// resetForShow 随即把预览收回（回到初始态，重置语义顺带得到验证）
-	app.Post(func() { st.preview.Set(true) })
-	app.Settle()
-	app.Advance(time.Millisecond)
-	app.Settle()
-
-	if st.preview.Get() {
-		t.Fatal("前置：onPanelShown 的重置语义应把预览收回初始态")
-	}
-
-	// 回归场景：面板显示期间点击预览按钮（togglePreview 真实路径）。
-	// 未修复时 preview.Set 触发 buildContent 全量重建 → watchShown 重新执行
-	// （Visible()==true）→ 误调度 onPanelShown → resetForShow 关闭刚展开的预览
+	// 直接切换预览：togglePreview → preview.Set(!preview.Get())，展开后保持 true
 	app.Post(func() { st.togglePreview() })
 	app.Settle()
 	app.Advance(time.Millisecond)
 	app.Settle()
 
 	if !st.preview.Get() {
-		t.Fatal("面板显示期间点击预览按钮，预览应保持展开（第十三轮回归：watchShown 随树重建误触发 onPanelShown → resetForShow 关闭预览）")
+		t.Fatal("点击预览按钮后预览应展开（第三十四轮根治：preview.Set 不再触发外层 Dynamic 重建，watchShown 不可能误触发 onPanelShown 关闭预览）")
+	}
+
+	// 再切换一次应该关闭
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("再次点击预览按钮应收起")
 	}
 }
 
