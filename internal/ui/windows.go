@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -42,10 +43,7 @@ func (p *PopupState) openAbout() {
 		return
 	}
 	// 版本号取构建信息；本地 go build 无版本标签时显示「开发版」
-	version := "开发版"
-	if v := currentVersion(); v != "" {
-		version = v
-	}
+	version := "版本 " + currentVersionLabel()
 	p.aboutWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title: "关于 Swallowpaste",
 		Width: 280,
@@ -123,6 +121,56 @@ func linkRow(label string, onOpen func()) core.Node {
 			},
 		},
 	}
+}
+
+// currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
+func currentVersionLabel() string {
+	if v := currentVersion(); v != "" {
+		return v
+	}
+	return "开发版"
+}
+
+// openAbout 里的版本行与检查更新逻辑与偏好设置的「关于」卡片共用：
+// currentVersionLabel / checkUpdate / updResult 信号（两处响应式同步）。
+
+// aboutControls 偏好设置「关于」分组的两个控件：版本信息与检查更新。
+func (p *PopupState) aboutControls() (core.Node, core.Node) {
+	version := core.Text{
+		Content: "版本 " + currentVersionLabel(),
+		Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+	}
+	check := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+		Children: []core.Node{
+			base.Button{
+				TestID:  "checkUpdate",
+				OnPress: func(core.PressEvent) { p.checkUpdate() },
+				Style:   core.Style{FontSize: 12, Padding: core.Symmetric(4, 12), CornerRadius: core.Points(6), Cursor: core.CursorPointer},
+				Children: []core.Node{
+					core.Text{Content: "检查更新", Style: core.Style{FontSize: 12}},
+				},
+			},
+			// 结果行：检查中/已是最新/发现新版本（带链接时点击打开发布页）
+			core.Show{
+				When: func() bool { return p.updResult.Get().Text != "" },
+				Then: func(cx *core.Scope) core.Node {
+					res := p.updResult.Get()
+					if res.URL != "" {
+						return core.View{
+							Style:   core.Style{Cursor: core.CursorPointer},
+							OnPress: func(core.PressEvent) { _ = exec.Command("open", res.URL).Start() },
+							Children: []core.Node{
+								core.Text{Content: res.Text, Style: core.Style{FontSize: 12, Color: core.RGBA(0x0a84ff, 1)}},
+							},
+						}
+					}
+					return core.Text{Content: res.Text, Style: core.Style{FontSize: 12, Color: p.textSecondary()}}
+				},
+			},
+		},
+	}
+	return version, check
 }
 
 // checkUpdate 请求 GitHub 最新发布并与当前版本比较，结果经 updResult 信号回填关于窗口。
@@ -350,7 +398,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
 		Children: []core.Node{
 			ui.Settings{
-				Categories:  ps.categories(),
+				Categories:  ps.categories(p),
 				Title:       "偏好设置",
 				HideSearch:  true,
 				HideSidebar: true,
@@ -387,7 +435,8 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 }
 
 // categories 偏好设置分类（对照需求 4 分区：通用/外观/存储/快捷键设置；spec 外设置项已按需求删除）。
-func (ps *prefsState) categories() []ui.SettingsCategory {
+func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
+	verCtrl, updCtrl := p.aboutControls()
 	return []ui.SettingsCategory{
 		{
 			ID:    "general",
@@ -558,6 +607,29 @@ func (ps *prefsState) categories() []ui.SettingsCategory {
 							Title:       "自动预览",
 							Description: "与外观下的开启自动预览同一功能",
 							Control:     &ps.previewCtl,
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:    "about",
+			Title: "关于",
+			Icon:  lucide.Info,
+			Groups: []ui.SettingsGroup{
+				{
+					Items: []ui.SettingsItem{
+						{
+							ID:          "version",
+							Title:       "Swallowpaste",
+							Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
+							Control:     verCtrl,
+						},
+						{
+							ID:          "check-update",
+							Title:       "检查更新",
+							Description: "以 GitHub 最新发布为版本基准",
+							Control:     updCtrl,
 						},
 					},
 				},

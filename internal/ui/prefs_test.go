@@ -17,10 +17,11 @@ func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 	var prefs *prefsState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p := &PopupState{
-			cx:     cx,
-			s:      settings.Default(),
-			dark:   cx.Dark(),
-			search: core.NewSignal(cx, ""),
+			cx:        cx,
+			s:         settings.Default(),
+			dark:      cx.Dark(),
+			search:    core.NewSignal(cx, ""),
+			updResult: core.NewSignal(cx, updateResult{}),
 		}
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)
@@ -37,6 +38,7 @@ func TestPrefsAllCategoriesShown(t *testing.T) {
 		"id:settings-appearance-theme",        // 外观
 		"id:settings-storage-save-files",      // 存储
 		"id:settings-shortcuts-hotkey",        // 快捷键设置
+		"id:settings-about-check-update",      // 关于
 	} {
 		if !app.Exists(row) {
 			t.Fatalf("单页布局应直接显示 %s（无需导航）", row)
