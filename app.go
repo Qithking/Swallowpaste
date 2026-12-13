@@ -72,6 +72,10 @@ func main() {
 		// 面板显示时对齐托盘图标下方（用户要求）
 		panel.SetTray(tray)
 
+		// 应用菜单栏图标设置（MenuIcon：应用图标/系统剪切板图标/剪刀图标），
+		// 并把亮暗适配后的应用图标字节缓存进 ui，切换回「应用图标」时用
+		panel.ApplyMenuIcon(tray, icon)
+
 		// 暂停状态变化时更新托盘 Tooltip（规范 §3 禁用态）
 		baseTooltip := "Swallowpaste — clipboard history"
 		panel.UpdateTrayIcon(tray, baseTooltip)

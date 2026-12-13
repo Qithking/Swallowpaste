@@ -11,14 +11,17 @@ import (
 
 func TestDefault(t *testing.T) {
 	s := Default()
-	if s.MaxItems != 200 {
-		t.Errorf("expected MaxItems=200, got %d", s.MaxItems)
+	if s.MaxItems != 100 {
+		t.Errorf("expected MaxItems=100, got %d", s.MaxItems)
 	}
 	if s.CheckIntervalMS != 500 {
 		t.Errorf("expected CheckIntervalMS=500, got %d", s.CheckIntervalMS)
 	}
 	if s.SearchMode != "exact" {
 		t.Errorf("expected SearchMode=exact, got %q", s.SearchMode)
+	}
+	if s.ImageHeight != 50 {
+		t.Errorf("expected ImageHeight=50, got %f", s.ImageHeight)
 	}
 	if s.ShowTitle {
 		t.Error("expected ShowTitle=false (用户要求默认不显示应用名称)")
@@ -82,8 +85,8 @@ func TestLoadMissing(t *testing.T) {
 
 	// No settings file exists — should return defaults
 	s := Load()
-	if s.MaxItems != 200 {
-		t.Errorf("expected default MaxItems=200, got %d", s.MaxItems)
+	if s.MaxItems != 100 {
+		t.Errorf("expected default MaxItems=100, got %d", s.MaxItems)
 	}
 }
 
@@ -99,8 +102,8 @@ func TestLoadMalformed(t *testing.T) {
 
 	// Should fall back to defaults without panicking
 	s := Load()
-	if s.MaxItems != 200 {
-		t.Errorf("expected default MaxItems=200 on malformed, got %d", s.MaxItems)
+	if s.MaxItems != 100 {
+		t.Errorf("expected default MaxItems=100 on malformed, got %d", s.MaxItems)
 	}
 }
 
@@ -119,6 +122,9 @@ func TestDefaultAdvanced(t *testing.T) {
 	if !s.CheckForUpdatesAuto {
 		t.Error("expected CheckForUpdatesAuto=true")
 	}
+	if s.UpdateChannel != "github" {
+		t.Errorf("expected UpdateChannel=github, got %q", s.UpdateChannel)
+	}
 	if s.PinHotkey != "alt+p" {
 		t.Errorf("expected PinHotkey=alt+p, got %q", s.PinHotkey)
 	}
@@ -130,6 +136,12 @@ func TestDefaultAdvanced(t *testing.T) {
 	}
 
 	// §13.2 Appearance
+	if s.Theme != "system" {
+		t.Errorf("expected Theme=system, got %q", s.Theme)
+	}
+	if s.MenuIcon != "app" {
+		t.Errorf("expected MenuIcon=app, got %q", s.MenuIcon)
+	}
 	if s.PopupPosition != "cursor" {
 		t.Errorf("expected PopupPosition=cursor, got %q", s.PopupPosition)
 	}
@@ -173,6 +185,9 @@ func TestDefaultAdvanced(t *testing.T) {
 	if s.ClearHistoryOnQuit {
 		t.Error("expected ClearHistoryOnQuit=false")
 	}
+	if s.ClearHistoryDays != 1 {
+		t.Errorf("expected ClearHistoryDays=1, got %d", s.ClearHistoryDays)
+	}
 }
 
 // TestSaveLoadAdvanced 验证 §13 新增字段的持久化。
@@ -187,6 +202,10 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	original.SortBy = "copy_count"
 	original.PopupPosition = "screen"
 	original.PinHotkey = "alt+x"
+	original.UpdateChannel = "proxy"
+	original.Theme = "dark"
+	original.MenuIcon = "scissors"
+	original.ClearHistoryDays = 7
 
 	if err := Save(original); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -204,5 +223,17 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 	if loaded.PinHotkey != "alt+x" {
 		t.Errorf("expected PinHotkey=alt+x, got %q", loaded.PinHotkey)
+	}
+	if loaded.UpdateChannel != "proxy" {
+		t.Errorf("expected UpdateChannel=proxy, got %q", loaded.UpdateChannel)
+	}
+	if loaded.Theme != "dark" {
+		t.Errorf("expected Theme=dark, got %q", loaded.Theme)
+	}
+	if loaded.MenuIcon != "scissors" {
+		t.Errorf("expected MenuIcon=scissors, got %q", loaded.MenuIcon)
+	}
+	if loaded.ClearHistoryDays != 7 {
+		t.Errorf("expected ClearHistoryDays=7, got %d", loaded.ClearHistoryDays)
 	}
 }

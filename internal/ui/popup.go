@@ -40,6 +40,7 @@ import (
 	"math"
 	"os"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -91,6 +92,12 @@ type PopupState struct {
 	panel    *core.Window
 	selector *base.Selection
 	dark     bool
+	// sysDark 系统外观是否为暗色（启动时快照）：Theme=system 时据此取色
+	sysDark bool
+
+	// trayAppIcon 应用图标 PNG 字节缓存：main 包的托盘图标变量 ui 不可
+	// 导入，经 ApplyMenuIcon 传入，MenuIcon=app 时回填托盘图标
+	trayAppIcon []byte
 
 	// 附属窗口（关于 / 偏好设置），归属应用作用域
 	aboutWin *core.Window
@@ -196,6 +203,11 @@ type PopupState struct {
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
 	p.s = settings.Load()
+	// 主题切换即时生效：配色方法读 p.dark，须在 settingsSig.Set 触发
+	// UI 重建之前更新
+	p.dark = themeDark(p.s.Theme, p.sysDark)
+	// 菜单栏图标切换即时生效
+	p.applyMenuIcon()
 	p.settingsSig.Set(p.s)
 	p.refresh()
 }
@@ -764,7 +776,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		store:    store,
 		s:        s,
 		selector: base.NewSelection(cx, false),
-		dark:     cx.Dark(),
+		// 主题：dark/light 显式设置优先，system 跟随系统外观
+		sysDark: cx.Dark(),
+		dark:    themeDark(s.Theme, cx.Dark()),
 	}
 	// 列表只取元数据不含 image 二进制（第十二轮内存优化）：图片经
 	// imageData 按需加载 + imgCache 缓存，避免 200 张图片常驻内存
@@ -829,10 +843,11 @@ func (p *PopupState) bindKeys() {
 		p.activateWith(cx, modifiers{alt: true, shift: true})
 	})
 
-	// ⌥⌫：删除高亮条目（§12.2）
-	cx.OnKeyWith("alt+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSelected() })
-	// ⌥P：置顶 / 取消置顶（§12.2）
-	cx.OnKeyWith("alt+p", core.KeyOptions{When: core.KeyAlways}, func() { p.togglePinSelected() })
+	// 删除快捷键（可设置，默认 ⌥⌫）：删除高亮条目（§12.2）。bindKeys 仅在
+	// NewPopupPanel 时执行一次（设置已加载），修改快捷键保存后重启生效
+	cx.OnKeyWith(hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace"), core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSelected() })
+	// 置顶快捷键（可设置，默认 ⌥P）：置顶 / 取消置顶（§12.2）
+	cx.OnKeyWith(hotkeyOrDefault(p.s.PinHotkey, "alt+p"), core.KeyOptions{When: core.KeyAlways}, func() { p.togglePinSelected() })
 
 	// ⌘1-9：选中第 n 条（§12.4）
 	for i := 1; i <= 9; i++ {
@@ -867,8 +882,8 @@ func (p *PopupState) bindKeys() {
 	cx.OnKeyWith("home", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
 	cx.OnKeyWith("end", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 
-	// ⌃Space：切换预览侧栏（§12.2 / §7）
-	cx.OnKeyWith("ctrl+space", core.KeyOptions{When: core.KeyAlways}, func() {
+	// ⌃Space（可设置，默认 ⌃Space）：切换预览侧栏（§12.2 / §7）
+	cx.OnKeyWith(hotkeyOrDefault(p.s.PreviewHotkey, "ctrl+space"), core.KeyOptions{When: core.KeyAlways}, func() {
 		p.togglePreview()
 	})
 
@@ -885,8 +900,11 @@ func (p *PopupState) bindKeys() {
 
 	// ⌘,：打开偏好设置（§12.4）
 	cx.OnKeyWith("mod+,", core.KeyOptions{}, func() { p.openPreferences() })
-	// ⌘Q：退出应用（§12.4）
-	cx.OnKeyWith("mod+q", core.KeyOptions{}, func() { desktop.RequestQuit(cx) })
+	// ⌘Q：退出应用（§12.4）——退出前按设置清理历史/系统剪贴板
+	cx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
+		p.quitCleanup()
+		desktop.RequestQuit(cx)
+	})
 	// ⌘⌥⌫：清除未置顶条目（§12.4）
 	cx.OnKeyWith("mod+alt+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.clearUnpinned() })
 	// ⌘⌥⇧⌫：清除全部条目（§12.4）
@@ -930,7 +948,9 @@ func (p *PopupState) activatePinKey(cx *core.Scope, key string) {
 
 // refresh reloads items from the store and updates the signal.
 func (p *PopupState) refresh() {
-	p.items.Set(p.store.ListMeta(p.s.MaxItems))
+	// 按存储页「排序方式」排展示顺序（置顶保持在最前）；
+	// last_copy 与 ListMeta 的 SQL 默认顺序（pinned DESC, updated_at DESC）一致
+	p.items.Set(sortItemsForDisplay(p.store.ListMeta(p.s.MaxItems), p.s.SortBy))
 }
 
 // ─── 颜色辅助方法 ───
@@ -2050,8 +2070,9 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			menuItem("关于", footerColor, "", func(core.PressEvent) {
 				p.openAbout()
 			}),
-			// 退出
+			// 退出——退出前按设置清理历史/系统剪贴板
 			menuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
+				p.quitCleanup()
 				desktop.RequestQuit(p.cx)
 			}),
 		},
@@ -2484,6 +2505,104 @@ func (p *PopupState) clearUnpinned() {
 	}
 	p.store.Clear()
 	p.refresh()
+}
+
+// ─── 退出清理与排序/主题辅助 ───
+
+// quitCleanup 退出前清理钩子：按设置清除历史与系统剪贴板。
+// 在所有 desktop.RequestQuit 调用点（⌘Q / Footer「退出」/ 托盘菜单 Quit）
+// 之前调用。
+func (p *PopupState) quitCleanup() {
+	p.quitCleanupAt(time.Now())
+}
+
+// quitCleanupAt 按当前设置执行退出清理（now 便于测试注入时间）：
+//   - ClearHistoryOnQuit 开启时清历史：清除天数为 0 走全清未置顶路径；
+//     大于 0 只删 updated_at 早于「now - N 天」的未置顶条目
+//   - ClearSystemClipboard 开启时清空系统剪贴板
+func (p *PopupState) quitCleanupAt(now time.Time) {
+	if p.s.ClearHistoryOnQuit {
+		if p.s.ClearHistoryDays <= 0 {
+			// 0 天 = 全部清除（未置顶）
+			p.store.Clear()
+		} else {
+			cutoff := now.AddDate(0, 0, -p.s.ClearHistoryDays).UnixMilli()
+			_, _ = p.store.ClearOlderThan(cutoff)
+		}
+		p.refresh()
+	}
+	if p.s.ClearSystemClipboard {
+		p.clearSystemPasteboard()
+	}
+}
+
+// clearSystemPasteboard 清空系统剪贴板。nsgo 无剪贴板 Clear API，走与
+// 现有写剪贴板一致的可靠路径（WriteClipboardItems 内部先 clearContents
+// 再经 NSPasteboardItem setData 写入）写一个空文本 item——写入前剪贴板
+// 旧内容已全部清掉，跨进程表现为剪贴板被清空。
+func (p *PopupState) clearSystemPasteboard() {
+	items := []core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{
+			{Type: "public.utf8-plain-text", Data: []byte("")},
+		},
+	}}
+	p.cx.WriteClipboardItems(items)
+}
+
+// sortItemsForDisplay 按存储页「排序方式」排展示顺序：置顶条目保持在最前
+// 且相对顺序不变，未置顶按 sortBy 排序——last_copy=UpdatedAt 降序（与
+// ListMeta 的 SQL 默认顺序一致，防回归）、first_copy=CreatedAt 降序、
+// copy_count=CopyCount 降序；并列时以 UpdatedAt 降序为次序。
+func sortItemsForDisplay(items []history.Item, sortBy string) []history.Item {
+	out := make([]history.Item, len(items))
+	copy(out, items)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		// 置顶条目始终排在未置顶之前
+		if a.Pinned != b.Pinned {
+			return a.Pinned
+		}
+		// 置顶之间保持原相对顺序（ListMeta 已按 pinned DESC, updated_at
+		// DESC 排好，last_copy 时整体与默认顺序一致）
+		if a.Pinned {
+			return false
+		}
+		switch sortBy {
+		case "first_copy":
+			if a.CreatedAt != b.CreatedAt {
+				return a.CreatedAt > b.CreatedAt
+			}
+		case "copy_count":
+			if a.CopyCount != b.CopyCount {
+				return a.CopyCount > b.CopyCount
+			}
+		default: // last_copy（未知值同默认）
+		}
+		return a.UpdatedAt > b.UpdatedAt
+	})
+	return out
+}
+
+// themeDark 按主题设置决定暗色渲染：dark→暗色、light→亮色、
+// 其他（含 system）→跟随系统外观。
+func themeDark(theme string, sysDark bool) bool {
+	switch theme {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		return sysDark
+	}
+}
+
+// hotkeyOrDefault 快捷键设置值规整：去首尾空白并转小写，空串回退默认值。
+func hotkeyOrDefault(v, fallback string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" {
+		return fallback
+	}
+	return v
 }
 
 // clearAll 清除全部条目（⌘⌥⇧⌫ / Footer「Clear all」）。

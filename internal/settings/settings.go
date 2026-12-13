@@ -4,14 +4,16 @@
 // 本文件职责：用户偏好的数据模型（Settings）与 YAML 存取。配置文件位于
 // ~/Library/Application Support/swallowpaste/settings.yaml；Load 读失败或
 // 字段缺失时保留 Default 兜底（Unmarshal 错误忽略不中断启动）。
-// 字段分组对应偏好设置窗口五标签页（规范 §13，见 ui/windows.go），
+// 字段分组对应偏好设置窗口的四个分区（通用/外观/存储/快捷键设置，
+// 左右布局见 ui/windows.go），
 // 字段注释中的「§x.y」即规范章节号。内容清单：
 //   - Settings：全部偏好字段——常规（快捷键/条目上限/轮询间隔/面板宽高/
 //     搜索模式/自动粘贴/显示开关/预览自动展开）、§13.1 General（登录自启/
-//     功能快捷键）、§13.2 Appearance（弹出位置/置顶区位置/高亮样式/
-//     搜索框模式等）、§13.3 Storage（按类型保存开关/排序依据）、
-//     §13.5 Advanced（暂停记录/仅忽略下一次/退出清史/清史同时清剪贴板）
-//   - Default：默认值（⇧⌘C、200 条、500ms、350×500、exact 等）
+//     更新通道/功能快捷键）、§13.2 Appearance（主题/菜单图标/弹出位置/
+//     置顶区位置/高亮样式/搜索框模式等）、§13.3 Storage（按类型保存开关/
+//     排序依据）、§13.5 Advanced（暂停记录/仅忽略下一次/退出清史与天数
+//     阈值/清史同时清剪贴板）
+//   - Default：默认值（⇧⌘C、100 条、500ms、350×500、exact 等）
 //   - configPath / Load / Save：路径解析与读写
 //   - Hotkey：全局快捷键字符串（desktop.RegisterHotKey 用）
 package settings
@@ -62,6 +64,9 @@ type Settings struct {
 	LaunchAtLogin bool `yaml:"launch_at_login"`
 	// CheckForUpdatesAuto 自动检查更新（默认开）。
 	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
+	// UpdateChannel 自动检查更新的下载通道：github 官网直连 /
+	// proxy gh-proxy.com 代理（默认 github）。
+	UpdateChannel string `yaml:"update_channel"`
 	// PinHotkey 置顶快捷键（默认 ⌥P）。
 	PinHotkey string `yaml:"pin_hotkey"`
 	// DeleteHotkey 删除快捷键（默认 ⌥⌫）。
@@ -70,6 +75,11 @@ type Settings struct {
 	PreviewHotkey string `yaml:"preview_hotkey"`
 
 	// ─── §13.2 Appearance ───
+	// Theme 主题：dark 深色 / light 浅色 / system 跟随系统（默认 system）。
+	Theme string `yaml:"theme"`
+	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 /
+	// scissors 剪刀图标（默认 app）。
+	MenuIcon string `yaml:"menu_icon"`
 	// PopupPosition 弹出位置：cursor / menu / window / screen / last（默认 cursor）。
 	PopupPosition string `yaml:"popup_position"`
 	// PinPosition 置顶区位置：top / bottom（默认 top）。
@@ -106,6 +116,9 @@ type Settings struct {
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
 	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
 	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
+	// ClearHistoryDays 退出清除历史的天数阈值：清除距今天超过 N 天的
+	// 未置顶条目；0 表示全部清除（默认 1）。
+	ClearHistoryDays int `yaml:"clear_history_days"`
 	// ClearSystemClipboard 清除历史时同时清空系统剪贴板（默认关）。
 	ClearSystemClipboard bool `yaml:"clear_system_clipboard"`
 }
@@ -114,7 +127,7 @@ type Settings struct {
 func Default() Settings {
 	return Settings{
 		HotkeyStr:                "shift+cmd+c",
-		MaxItems:                 200,
+		MaxItems:                 100,
 		CheckIntervalMS:          500,
 		PopupWidth:               350,
 		PopupHeight:              500,
@@ -122,17 +135,20 @@ func Default() Settings {
 		ShowTitle:                false, // 用户要求：默认不显示应用名称标题
 		ShowFooter:               true,
 		ShowAppIcons:             true,
-		ImageHeight:              40,
+		ImageHeight:              50,
 		OpenPreviewAutomatically: true,
 		PreviewDelayMS:           1500,
 
 		// §13.1 General 默认值
 		CheckForUpdatesAuto: true,
+		UpdateChannel:       "github",
 		PinHotkey:           "alt+p",
 		DeleteHotkey:        "alt+backspace",
 		PreviewHotkey:       "ctrl+space",
 
 		// §13.2 Appearance 默认值
+		Theme:              "system",
+		MenuIcon:           "app",
 		PopupPosition:      "cursor",
 		PinPosition:        "top",
 		HighlightMatches:   "bold",
@@ -148,7 +164,9 @@ func Default() Settings {
 		SaveText:   true,
 		SortBy:     "last_copy",
 
-		// §13.5 Advanced 默认值（IgnoreEvents/IgnoreOnlyNextEvent 默认关）
+		// §13.5 Advanced 默认值
+		// ClearHistoryDays：退出清除历史的天数阈值（0=全部清除，默认 1 天）
+		ClearHistoryDays: 1,
 	}
 }
 

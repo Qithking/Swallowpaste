@@ -369,6 +369,39 @@ func TestClearAll(t *testing.T) {
 	}
 }
 
+// TestClearOlderThan 验证退出清理语义：只删除 updated_at 早于截止时间的
+// 未置顶条目，置顶条目与较新的未置顶条目保留。
+func TestClearOlderThan(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	id1, _ := s.Record(&Item{
+		Kind: KindText, Text: "old pinned", Preview: "old pinned", Hash: "h1",
+		UpdatedAt: 1000,
+	})
+	s.Record(&Item{Kind: KindText, Text: "old", Preview: "old", Hash: "h2", UpdatedAt: 2000})
+	s.Record(&Item{Kind: KindText, Text: "new", Preview: "new", Hash: "h3", UpdatedAt: 9000})
+	s.TogglePin(id1)
+
+	// 截止时间 5000：h2（2000，未置顶）应被删，h1（置顶）与 h3（较新）保留
+	n, err := s.ClearOlderThan(5000)
+	if err != nil {
+		t.Fatalf("ClearOlderThan: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("expected 1 deleted, got %d", n)
+	}
+	items := s.List(200)
+	if len(items) != 2 {
+		t.Fatalf("expected 2 items after ClearOlderThan, got %d", len(items))
+	}
+	for _, it := range items {
+		if it.Hash == "h2" {
+			t.Fatal("old unpinned item should have been deleted")
+		}
+	}
+}
+
 func TestTrimExcess(t *testing.T) {
 	s := newTestStore(t, 3) // only keep 3 unpinned
 	defer s.Close()

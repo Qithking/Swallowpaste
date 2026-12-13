@@ -17,7 +17,8 @@
 //   - List / ListMeta / Get / GetImage：列表查询。ListMeta 不取 image
 //     blob（第十二轮内存优化：列表只拿宽高占位，图片按需 GetImage），
 //     List 仍带全量字段（预览面板用）
-//   - Delete / Clear（保留置顶）/ ClearAll（全清）/ TogglePin /
+//   - Delete / Clear（保留置顶）/ ClearOlderThan（删除早于截止时间的
+//     未置顶，退出清理用）/ ClearAll（全清）/ TogglePin /
 //     SetPinKey / Update（编辑器保存标题/文本/置顶键）/ Close
 package history
 
@@ -100,6 +101,12 @@ func OpenStore(maxItems int) *Store {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		path = ":memory:"
 	}
+	return OpenStoreAt(path, maxItems)
+}
+
+// OpenStoreAt 在指定路径打开或创建历史库（测试等需要隔离库文件的场景用；
+// 传 ":memory:" 即内存库）。
+func OpenStoreAt(path string, maxItems int) *Store {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		db, _ = sql.Open("sqlite", ":memory:")
@@ -320,6 +327,23 @@ func (s *Store) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("DELETE FROM items WHERE pinned = 0")
+}
+
+// ClearOlderThan 删除 updated_at 早于 cutoffMillis 的未置顶条目（退出时
+// 按「清除天数」清理历史，需求：默认 1 天，0=全部清除走 Clear）。
+// 返回删除的条目数（RowsAffected），数据库错误时返回 0 与 error。
+func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec("DELETE FROM items WHERE pinned = 0 AND updated_at < ?", cutoffMillis)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // ClearAll removes all items including pinned.

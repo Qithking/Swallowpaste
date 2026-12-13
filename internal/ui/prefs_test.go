@@ -1,10 +1,15 @@
 package ui
 
-// 偏好设置面板响应式回归测试。
+// 偏好设置面板回归测试（ui.Settings 标准设置界面版）。
 //
-// Bug：prefsState.content 未用 core.Dynamic 包装，activeTab 变化时
-// 内容区不切换（Func.Render 不创建 computation，signal 读取不被跟踪）。
-// 表现：用户点击标签页后内容区不更新，觉得"设置项无法点击"。
+// 历史问题：
+//  1. 旧手绘版本 content 未包 core.Dynamic，activeTab 变化时内容区
+//     不切换（Func.Render 不创建 computation，signal 读取不被跟踪）；
+//  2. 手绘控件渲染成纯文本「开/关」，不像可操作的设置控件（用户反馈）。
+//
+// 现版本整体换用 nsgo ui.Settings 单页分组卡片布局（HideSidebar +
+// Narrow：小节标题 + FormSection 卡片行，无侧栏导航）与带样式的
+// Switch/Select/Input；测试用 TestID 选择器断言交互。
 
 import (
 	"testing"
@@ -16,78 +21,8 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// TestPrefsTabSwitchContent 验证：点击标签页后内容区切换。
-// 修复前：content 无 core.Dynamic，activeTab 变化不触发内容重建。
-func TestPrefsTabSwitchContent(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		p := &PopupState{
-			cx:     cx,
-			s:      settings.Default(),
-			dark:   cx.Dark(),
-			search: core.NewSignal(cx, ""),
-		}
-		prefs := newPrefsState(cx, settings.Load())
-		return prefs.content(p)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
-
-	// 初始：General 标签页内容（打开弹窗快捷键）
-	if !app.Exists("text:打开弹窗快捷键") {
-		t.Fatal("初始应显示 General 标签页内容（打开弹窗快捷键）")
-	}
-
-	// 点击「外观」标签页
-	app.Press("text:外观")
-	app.Settle()
-
-	// 内容区应切换为 Appearance 标签页（弹出位置）
-	if !app.Exists("text:弹出位置") {
-		t.Fatal("点击外观标签页后内容区应切换（Bug：content 无 core.Dynamic 包装，activeTab 变化不触发重建）")
-	}
-
-	// 点击「存储」标签页
-	app.Press("text:存储")
-	app.Settle()
-	if !app.Exists("text:保存文件") {
-		t.Fatal("点击存储标签页后内容区应切换")
-	}
-
-	// 点击「高级」标签页
-	app.Press("text:高级")
-	app.Settle()
-	if !app.Exists("text:暂停记录") {
-		t.Fatal("点击高级标签页后内容区应切换")
-	}
-}
-
-// TestPrefsToggleChangesLabel 验证：点击开关按钮后标签文字变化（开↔关）。
-func TestPrefsToggleChangesLabel(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		p := &PopupState{
-			cx:     cx,
-			s:      settings.Default(),
-			dark:   cx.Dark(),
-			search: core.NewSignal(cx, ""),
-		}
-		prefs := newPrefsState(cx, settings.Load())
-		return prefs.content(p)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
-
-	// General 标签页：登录时自启默认关（第一个「关」按钮）
-	if !app.Exists("text:关 >> nth=0") {
-		t.Fatal("初始登录时自启应为关")
-	}
-
-	// 点击第一个「关」按钮（登录时自启），点击后变「开」
-	app.Press("text:关 >> nth=0")
-	app.Settle()
-
-	if !app.Exists("text:开 >> nth=0") {
-		t.Fatal("点击开关后应变为开")
-	}
-}
-
-// TestPrefsStatusBarUpdates 验证：保存后状态提示更新。
-func TestPrefsStatusBarUpdates(t *testing.T) {
+// newPrefsTestApp 启动偏好设置界面（ui.Settings）的测试实例。
+func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 	var prefs *prefsState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p := &PopupState{
@@ -99,20 +34,91 @@ func TestPrefsStatusBarUpdates(t *testing.T) {
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	return app, prefs
+}
+
+// TestPrefsAllCategoriesShown 验证：单页分组卡片布局下 4 个分类的行
+// 全部直接显示（HideSidebar，无导航）。行 TestID 为
+// settings-<分类ID>-<项ID>。
+func TestPrefsAllCategoriesShown(t *testing.T) {
+	app, _ := newPrefsTestApp(t)
+
+	for _, row := range []string{
+		"id:settings-general-launch-at-login", // 通用
+		"id:settings-appearance-theme",        // 外观
+		"id:settings-storage-save-files",      // 存储
+		"id:settings-shortcuts-hotkey",        // 快捷键设置
+	} {
+		if !app.Exists(row) {
+			t.Fatalf("单页布局应直接显示 %s（无需导航）", row)
+		}
+	}
+}
+
+// TestPrefsToggleSwitch 验证：点击开关后信号值翻转并立即保存。
+// 不依赖初始值：newPrefsState 从 settings.Load 装载真实配置；
+// onApply 注入记号（避免测试写真实配置文件）。
+func TestPrefsToggleSwitch(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
+
+	saved := 0
+	prefs.onApply = func() { saved++ }
+
+	before := prefs.launchAtLogin.Get()
+	app.Press("id:prefs-launch-at-login")
+	app.Settle()
+
+	if prefs.launchAtLogin.Get() == before {
+		t.Fatal("点击开关后「登录时启动」的值应翻转")
+	}
+	if saved == 0 {
+		t.Fatal("开关变更应立即触发保存（无保存按钮）")
+	}
+}
+
+// TestPrefsInputSubmitSaves 验证：输入框编辑后回车即保存（无保存按钮；
+// 失焦保存走同一 apply 路径，真机验收）。
+func TestPrefsInputSubmitSaves(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
+
+	saved := 0
+	prefs.onApply = func() { saved++ }
+	before := prefs.clearHistoryDays.Get()
+
+	app.Focus("id:prefs-clear-history-days")
+	app.Type("id:prefs-clear-history-days", "7")
+	app.Settle()
+
+	if prefs.clearHistoryDays.Get() == before {
+		t.Fatal("输入后信号应更新")
+	}
+
+	// 回车触发提交保存
+	app.Key("Enter")
+	app.Settle()
+
+	if saved == 0 {
+		t.Fatal("输入框提交后应触发保存（无保存按钮）")
+	}
+}
+
+// TestPrefsStatusBarUpdates 验证：状态提示响应 status signal 变化。
+func TestPrefsStatusBarUpdates(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
 
 	// 初始状态提示为空
-	if app.Exists("text:已保存，即时生效") {
-		t.Fatal("初始不应显示保存成功提示")
+	if app.Exists("text:已保存") {
+		t.Fatal("初始不应显示保存提示")
 	}
 
 	// 设置状态提示（模拟保存成功）
 	app.Post(func() {
-		prefs.status.Set("已保存，即时生效")
+		prefs.status.Set("已保存")
 	})
 	app.Settle()
 
-	if !app.Exists("text:已保存，即时生效") {
-		t.Fatal("状态提示应响应 status signal 变化（ContentFunc 修复）")
+	if !app.Exists("text:已保存") {
+		t.Fatal("状态提示应响应 status signal 变化（ContentFunc）")
 	}
 }
 

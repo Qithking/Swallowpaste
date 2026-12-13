@@ -1,7 +1,7 @@
 // Package ui 的附属窗口：「关于」与「偏好设置」。
 // 窗口归属应用作用域（p.cx）；重复点击菜单项时前置已有窗口而非新开。
-// 偏好设置窗口采用 5 标签页结构（规范 §13）：
-// General / Appearance / Storage / Ignore / Advanced。
+// 偏好设置窗口为单页分组卡片布局（用户参考图：无侧栏，小节标题 +
+// 卡片行）：通用/外观/存储/快捷键设置 4 分区纵向排列，可滚动。
 //
 // 本文件职责：两个附属窗口的完整实现。编辑控件直接绑定 *core.Signal，
 // save 时统一写盘并回调 PopupState.reloadSettings（设置即时生效 + UI
@@ -11,21 +11,20 @@
 //   - openAbout：「关于」窗口（版本号取 debug.ReadBuildInfo）
 //   - prefsState / newPrefsState：偏好设置编辑状态（各字段的编辑信号，
 //     打开窗口时从 settings.Load 装载）
-//   - openPreferences：偏好设置窗口壳（标签栏 + content）
-//   - 表单构建件：labelRow/textInput/toggle/selectItems/selectControl/
-//     saveButton/statusBar
-//   - 五标签页：content/contentInner/generalTab/appearanceTab/storageTab/
-//     ignoreTab（含 ignoreAppsSub/ignoreTypesSub/ignoreRegexSub 三个忽略
-//     子页：应用列表/类型开关/正则）/advancedTab
+//   - openPreferences：偏好设置窗口壳（ui.Settings 标准设置界面）
+//   - 样式化控件辅助：switchControl/selectControl/inputControl
+//   - content/categories：单页分组卡片（通用/外观/存储/快捷键设置，
+//     原 spec 外设置项已按需求删除）
 //   - save：全部字段写回 settings.Settings → settings.Save → reloadSettings
 package ui
 
 import (
 	"strconv"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/settings"
 )
@@ -81,63 +80,45 @@ func (p *PopupState) openAbout() {
 	})
 }
 
-// ─── 偏好设置窗口（5 标签页，规范 §13）───
+// ─── 偏好设置窗口（nsgo ui.Settings 标准设置界面）───
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态。
 // 信号在窗口打开时创建（应用作用域），不随内容重渲染而重置。
 type prefsState struct {
-	// 当前选中的标签页（0=General, 1=Appearance, 2=Storage, 3=Ignore, 4=Advanced）
-	activeTab *core.Signal[int]
+	// ─── 通用 ───
+	launchAtLogin        *core.Signal[bool]
+	checkForUpdatesAuto  *core.Signal[bool]
+	updateChannel        *core.Signal[string]
+	clearHistoryOnQuit   *core.Signal[bool]
+	clearHistoryDays     *core.Signal[string]
+	clearSystemClipboard *core.Signal[bool]
 
-	// ─── General ───
-	hotkey                  *core.Signal[string]
-	pinHotkey               *core.Signal[string]
-	deleteHotkey            *core.Signal[string]
-	previewHotkey           *core.Signal[string]
-	searchMode              *core.Signal[string]
-	maxItems                *core.Signal[string]
-	interval                *core.Signal[string]
-	launchAtLogin           *core.Signal[bool]
-	checkForUpdatesAuto     *core.Signal[bool]
-	pasteAutomatically      *core.Signal[bool]
-	pasteWithoutFormatting  *core.Signal[bool]
-
-	// ─── Appearance ───
-	imageHeight             *core.Signal[string]
-	popupPosition           *core.Signal[string]
-	pinPosition             *core.Signal[string]
-	highlightMatches        *core.Signal[string]
-	previewDelay            *core.Signal[string]
+	// ─── 外观 ───
+	theme                    *core.Signal[string]
+	menuIcon                 *core.Signal[string]
+	imageHeight              *core.Signal[string]
 	openPreviewAutomatically *core.Signal[bool]
-	showTitle               *core.Signal[bool]
-	showFooter              *core.Signal[bool]
-	showAppIcons            *core.Signal[bool]
-	showSearchField         *core.Signal[bool]
-	searchFieldMode         *core.Signal[string]
-	showSpecialSymbols      *core.Signal[bool]
-	showMenuIcon            *core.Signal[bool]
-	showRecentCopy          *core.Signal[bool]
-	showHexColorSwatch      *core.Signal[bool]
+	showSpecialSymbols       *core.Signal[bool]
 
-	// ─── Storage ───
+	// ─── 存储 ───
 	saveFiles  *core.Signal[bool]
 	saveImages *core.Signal[bool]
 	saveText   *core.Signal[bool]
 	sortBy     *core.Signal[string]
+	maxItems   *core.Signal[string]
 
-	// ─── Ignore ───
-	ignoreSubTab    *core.Signal[int] // 0=Apps, 1=Types, 2=Regex
-	ignoreAppsAll   *core.Signal[bool] // 反向模式：仅记录列表内应用
-	ignoreTypesText *core.Signal[string]
-	ignoreRegexText *core.Signal[string]
-
-	// ─── Advanced ───
-	ignoreEvents           *core.Signal[bool]
-	clearHistoryOnQuit     *core.Signal[bool]
-	clearSystemClipboard   *core.Signal[bool]
+	// ─── 快捷键设置 ───
+	hotkey        *core.Signal[string]
+	pinHotkey     *core.Signal[string]
+	deleteHotkey  *core.Signal[string]
+	previewHotkey *core.Signal[string]
 
 	// 保存结果提示
 	status *core.Signal[string]
+
+	// 立即生效回调：控件变更时触发（写盘 + 主面板刷新）。
+	// content(p) 装配为 save(p)；测试注入空操作避免写真实配置文件。
+	onApply func()
 }
 
 // newPrefsState 从当前配置初始化编辑状态。
@@ -145,56 +126,36 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	str := func(v string) *core.Signal[string] { return core.NewSignal(cx, v) }
 	flag := func(v bool) *core.Signal[bool] { return core.NewSignal(cx, v) }
 	return &prefsState{
-		activeTab: core.NewSignal(cx, 0),
+		// 通用
+		launchAtLogin:        flag(s.LaunchAtLogin),
+		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
+		updateChannel:        str(s.UpdateChannel),
+		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
+		clearHistoryDays:     str(strconv.Itoa(s.ClearHistoryDays)),
+		clearSystemClipboard: flag(s.ClearSystemClipboard),
 
-		// General
-		hotkey:                  str(s.HotkeyStr),
-		pinHotkey:               str(s.PinHotkey),
-		deleteHotkey:            str(s.DeleteHotkey),
-		previewHotkey:           str(s.PreviewHotkey),
-		searchMode:              str(s.SearchMode),
-		maxItems:                str(strconv.Itoa(s.MaxItems)),
-		interval:                str(strconv.Itoa(s.CheckIntervalMS)),
-		launchAtLogin:           flag(s.LaunchAtLogin),
-		checkForUpdatesAuto:     flag(s.CheckForUpdatesAuto),
-		pasteAutomatically:      flag(s.PasteAutomatically),
-		pasteWithoutFormatting:  flag(s.PasteWithoutFormatting),
-
-		// Appearance
+		// 外观
+		theme:                    str(s.Theme),
+		menuIcon:                 str(s.MenuIcon),
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
-		popupPosition:            str(s.PopupPosition),
-		pinPosition:              str(s.PinPosition),
-		highlightMatches:         str(s.HighlightMatches),
-		previewDelay:             str(strconv.Itoa(s.PreviewDelayMS)),
 		openPreviewAutomatically: flag(s.OpenPreviewAutomatically),
-		showTitle:                flag(s.ShowTitle),
-		showFooter:               flag(s.ShowFooter),
-		showAppIcons:             flag(s.ShowAppIcons),
-		showSearchField:          flag(s.ShowSearchField),
-		searchFieldMode:          str(s.SearchFieldMode),
 		showSpecialSymbols:       flag(s.ShowSpecialSymbols),
-		showMenuIcon:             flag(s.ShowMenuIcon),
-		showRecentCopy:           flag(s.ShowRecentCopy),
-		showHexColorSwatch:       flag(s.ShowHexColorSwatch),
 
-		// Storage
+		// 存储
 		saveFiles:  flag(s.SaveFiles),
 		saveImages: flag(s.SaveImages),
 		saveText:   flag(s.SaveText),
 		sortBy:     str(s.SortBy),
+		maxItems:   str(strconv.Itoa(s.MaxItems)),
 
-		// Ignore
-		ignoreSubTab:    core.NewSignal(cx, 0),
-		ignoreAppsAll:   flag(false),
-		ignoreTypesText: str("Pasteboard generator type\ncom.agilebits.onepassword\ncom.typeit4me.clipping\nde.petermaurer.TransientPasteboardType\nnet.antelle.keeweb"),
-		ignoreRegexText: str("^[a-zA-Z0-9]{50}$"),
+		// 快捷键设置
+		hotkey:        str(s.HotkeyStr),
+		pinHotkey:     str(s.PinHotkey),
+		deleteHotkey:  str(s.DeleteHotkey),
+		previewHotkey: str(s.PreviewHotkey),
 
-		// Advanced
-		ignoreEvents:         flag(s.IgnoreEvents),
-		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
-		clearSystemClipboard: flag(s.ClearSystemClipboard),
-
-		status: str(""),
+		status:  str(""),
+		onApply: func() {},
 	}
 }
 
@@ -205,391 +166,289 @@ func (p *PopupState) openPreferences() {
 	}
 	prefs := newPrefsState(p.cx, settings.Load())
 	p.prefsWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
-		Title: "偏好设置",
+		Title:  "偏好设置",
+		Width:  640,
+		Height: 600,
 	}, func(cx *core.Scope) core.Node {
 		return prefs.content(p)
 	})
 }
 
-// ─── 公共控件辅助 ───
+// ─── 样式化控件辅助（nsgo ui 包）───
 
-// labelRow 一行设置项：左侧固定宽度标签 + 右侧控件。
-func (ps *prefsState) labelRow(label string, child core.Node, p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
-		Children: []core.Node{
-			core.Text{
-				Content: label,
-				Style: core.Style{
-					FontSize: 13, Color: p.textPrimary(), MinWidth: core.Pt(120),
-				},
-			},
-			child,
-		},
+// switchControl macOS 原生样式开关（System 变体；无系统开关的环境
+// 自动回退到 ui 内置样式的开关）。SizeSmall 让开关在行内更小巧协调
+// （用户反馈开关偏大）。
+func (ps *prefsState) switchControl(sig *core.Signal[bool], testID, label string) ui.Switch {
+	return ui.Switch{
+		Checked:  sig.Get,
+		OnChange: func(v bool) { sig.Set(v); ps.onApply() },
+		Label:    label,
+		Variant:  ui.SwitchSystem,
+		Size:     ui.SizeSmall,
+		TestID:   testID,
 	}
 }
 
-// textInput 文本输入框（信号双向绑定）。
-func (ps *prefsState) textInput(sig *core.Signal[string], hint string, p *PopupState) core.Node {
-	return core.Input{
-		Placeholder: hint,
+// selectControl 带样式的下拉选择。
+func (ps *prefsState) selectControl(sig *core.Signal[string], options []ui.Option[string], label string) ui.Select[string] {
+	return ui.Select[string]{
+		Options:     options,
 		Value:       sig.Get,
-		OnChange:    sig.Set,
-		Style: core.Style{
-			FlexGrow: 1, Height: core.Pt(24), FontSize: 13, Color: p.textPrimary(),
-		},
+		OnChange:    func(v string) { sig.Set(v); ps.onApply() },
+		Label:       label,
+		Placeholder: "未设置",
 	}
 }
 
-// toggle 开/关切换按钮。
-func (ps *prefsState) toggle(sig *core.Signal[bool], p *PopupState) core.Node {
-	return base.Button{
-		LabelFunc: func() string {
-			if sig.Get() {
-				return "开"
-			}
-			return "关"
-		},
-		OnPress: func(core.PressEvent) { sig.Set(!sig.Get()) },
-		Style:   core.Style{FontSize: 13, Color: p.textPrimary()},
-		Children: []core.Node{core.Text{
-			ContentFunc: func() string {
-				if sig.Get() {
-					return "开"
-				}
-				return "关"
-			},
-			Style: core.Style{FontSize: 13, Color: p.textPrimary()},
-		}},
+// inputControl 带样式的文本输入框：编辑中只更新信号，失焦或回车才
+// 触发保存（避免每个按键写盘 + 刷新主面板）；dirty 门控避免未编辑
+// 的失焦误存。统一 120pt 宽度，行内更协调。
+func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label string) ui.Input {
+	dirty := false
+	apply := func() {
+		if dirty {
+			dirty = false
+			ps.onApply()
+		}
+	}
+	return ui.Input{
+		Value:       sig.Get,
+		OnChange:    func(v string) { sig.Set(v); dirty = true },
+		OnSubmit:    func(string) { apply() },
+		OnBlur:      apply,
+		Placeholder: hint,
+		Label:       label,
+		Style:       core.Style{Width: core.Pt(120)},
+		TestID:      testID,
 	}
 }
 
-// selectItems 构建单选下拉的选项列表。
-func selectItems(options [][2]string, current string) []base.SelectItem {
-	items := make([]base.SelectItem, len(options))
-	for i, opt := range options {
-		items[i] = base.SelectItem{Title: opt[0], Value: opt[1]}
-	}
-	return items
-}
-
-// selectControl 构建单选下拉控件。
-func (ps *prefsState) selectControl(sig *core.Signal[string], options [][2]string, p *PopupState) core.Node {
-	return base.Select{
-		Items: func() []base.SelectItem { return selectItems(options, sig.Get()) },
-		Value: func() *string { v := sig.Get(); return &v },
-		OnChange: func(val *string) {
-			if val != nil {
-				sig.Set(*val)
-			}
-		},
-		Style: core.Style{FontSize: 13, Color: p.textPrimary(), MinWidth: core.Pt(160)},
-	}
-}
-
-// saveButton 构建保存按钮。
-func (ps *prefsState) saveButton(p *PopupState) core.Node {
-	return base.Button{
-		Label:   "保存",
-		OnPress: func(core.PressEvent) { ps.save(p) },
-		Style: core.Style{
-			FontSize:     13,
-			AlignSelf:    core.AlignEnd,
-			Padding:      core.Symmetric(4, 12),
-			CornerRadius: core.Points(6),
-			Background:   accentBg,
-			Color:        accentText,
-		},
-		Children: []core.Node{core.Text{
-			Content: "保存",
-			Style:   core.Style{FontSize: 13, Color: accentText},
-		}},
-	}
-}
-
-// statusBar 构建状态提示文本（ContentFunc 响应 status signal 变化）。
-func (ps *prefsState) statusBar(p *PopupState) core.Node {
-	return core.Text{
-		ContentFunc: ps.status.Get,
-		Style:       core.Style{FontSize: 12, Color: p.textSecondary()},
-	}
-}
-
-// ─── 标签页内容构建 ───
-
-// content 构建偏好设置主窗口：标签栏 + 内容区 + 保存按钮。
-// 用 core.Dynamic 包装使 activeTab 等 signal 变化时内容区响应式重建
-// （否则 Func.Render 不创建 computation，signal 读取不被跟踪，
-// 点击标签页后内容区不切换——与 buildContent 的 Bug4 修复相同）。
+// content 用 nsgo 标准 ui.Settings 构建偏好设置界面。单页分组卡片
+// 布局（用户参考图）：无侧栏、无页面大标题（HideHeading，窗口标题
+// 栏已示「偏好设置」）、无分区描述文字（用户反馈「没啥用」），小节
+// 标题 + 白色圆角卡片纵向排列。控件为带样式的 Switch/Select/Input
+// （macOS 原生 NSSwitch 小号），变更立即保存生效（无保存按钮）；
+// 保存状态提示固定窗口底部（无提示时不占位）。
 func (ps *prefsState) content(p *PopupState) core.Node {
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		return ps.contentInner(p)
-	})
-}
-
-// contentInner 是 content 的实际构建逻辑，由 core.Dynamic 驱动。
-func (ps *prefsState) contentInner(p *PopupState) core.Node {
-	tabIdx := ps.activeTab.Get()
-	tabNames := []string{"通用", "外观", "存储", "忽略", "高级"}
-
-	// 构建标签列表
-	tabs := make([]core.Node, len(tabNames))
-	for i, name := range tabNames {
-		idx := i
-		tabs[i] = base.Tab{
-			Label:    name,
-			Selected: func() bool { return ps.activeTab.Get() == idx },
-			OnPress:  func(core.PressEvent) { ps.activeTab.Set(idx) },
-			Style: core.Style{
-				Padding: core.Symmetric(6, 12), FontSize: 13,
-				Color: p.textPrimary(),
+	ps.onApply = func() { ps.save(p) }
+	return core.View{
+		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
+		Children: []core.Node{
+			ui.Settings{
+				Categories:  ps.categories(),
+				Title:       "偏好设置",
+				HideSearch:  true,
+				HideSidebar: true,
+				HideHeading: true,
+				Narrow:      func() bool { return true },
 			},
-			Children: []core.Node{core.Text{
-				Content:  name,
-				Style:    core.Style{FontSize: 13, Color: p.textPrimary()},
-			}},
-		}
-	}
-
-	// 根据当前标签页选择内容
-	var tabContent core.Node
-	switch tabIdx {
-	case 0:
-		tabContent = ps.generalTab(p)
-	case 1:
-		tabContent = ps.appearanceTab(p)
-	case 2:
-		tabContent = ps.storageTab(p)
-	case 3:
-		tabContent = ps.ignoreTab(p)
-	case 4:
-		tabContent = ps.advancedTab(p)
-	}
-
-	return core.View{
-		Style: core.Style{
-			Direction: core.Column,
-			Padding:   core.Symmetric(12, 16),
-			Gap:       8,
-			MinWidth:  core.Pt(480),
-		},
-		Children: []core.Node{
-			// 标签栏
-			base.Tabs{
-				Style: core.Style{Direction: core.Row, BorderWidth: 1, Borders: core.Edges{Bottom: 1}, BorderColor: p.borderColor()},
-				Children: tabs,
-			},
-			// 内容区
-			tabContent,
-			// 保存按钮 + 状态提示
-			ps.saveButton(p),
-			ps.statusBar(p),
-		},
-	}
-}
-
-// generalTab 构建通用标签页（§13.1）。
-func (ps *prefsState) generalTab(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 10, Padding: core.Symmetric(8, 0)},
-		Children: []core.Node{
-			ps.labelRow("打开弹窗快捷键", ps.textInput(ps.hotkey, "如 shift+mod+c", p), p),
-			ps.labelRow("置顶快捷键", ps.textInput(ps.pinHotkey, "如 alt+p", p), p),
-			ps.labelRow("删除快捷键", ps.textInput(ps.deleteHotkey, "如 alt+backspace", p), p),
-			ps.labelRow("预览快捷键", ps.textInput(ps.previewHotkey, "如 ctrl+space", p), p),
-			ps.labelRow("搜索模式", ps.selectControl(ps.searchMode, [][2]string{
-				{"精确匹配", "exact"}, {"模糊匹配", "fuzzy"}, {"正则匹配", "regex"}, {"混合", "mixed"},
-			}, p), p),
-			ps.labelRow("登录时自启", ps.toggle(ps.launchAtLogin, p), p),
-			ps.labelRow("自动检查更新", ps.toggle(ps.checkForUpdatesAuto, p), p),
-			ps.labelRow("自动粘贴", ps.toggle(ps.pasteAutomatically, p), p),
-			ps.labelRow("无格式粘贴", ps.toggle(ps.pasteWithoutFormatting, p), p),
-		},
-	}
-}
-
-// appearanceTab 构建外观标签页（§13.2）。
-func (ps *prefsState) appearanceTab(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 10, Padding: core.Symmetric(8, 0), MinWidth: core.Pt(480)},
-		Children: []core.Node{
-			ps.labelRow("弹出位置", ps.selectControl(ps.popupPosition, [][2]string{
-				{"光标处", "cursor"}, {"菜单栏图标", "menu"}, {"窗口中央", "window"}, {"屏幕中央", "screen"}, {"上次位置", "last"},
-			}, p), p),
-			ps.labelRow("置顶区位置", ps.selectControl(ps.pinPosition, [][2]string{
-				{"顶部", "top"}, {"底部", "bottom"},
-			}, p), p),
-			ps.labelRow("图片行高", ps.textInput(ps.imageHeight, "1-200", p), p),
-			ps.labelRow("高亮样式", ps.selectControl(ps.highlightMatches, [][2]string{
-				{"加粗", "bold"}, {"颜色", "color"}, {"斜体", "italic"}, {"下划线", "underline"},
-			}, p), p),
-			ps.labelRow("预览延迟(ms)", ps.textInput(ps.previewDelay, "200-100000", p), p),
-			ps.labelRow("自动展开预览", ps.toggle(ps.openPreviewAutomatically, p), p),
-			ps.labelRow("显示标题", ps.toggle(ps.showTitle, p), p),
-			ps.labelRow("显示搜索框", ps.toggle(ps.showSearchField, p), p),
-			ps.labelRow("搜索框模式", ps.selectControl(ps.searchFieldMode, [][2]string{
-				{"常驻", "always"}, {"搜索时", "during_search"},
-			}, p), p),
-			ps.labelRow("显示页脚", ps.toggle(ps.showFooter, p), p),
-			ps.labelRow("显示来源图标", ps.toggle(ps.showAppIcons, p), p),
-			ps.labelRow("显示不可见字符", ps.toggle(ps.showSpecialSymbols, p), p),
-			ps.labelRow("显示菜单栏图标", ps.toggle(ps.showMenuIcon, p), p),
-			ps.labelRow("图标旁显示最近复制", ps.toggle(ps.showRecentCopy, p), p),
-			ps.labelRow("显示 hex 色块", ps.toggle(ps.showHexColorSwatch, p), p),
-		},
-	}
-}
-
-// storageTab 构建存储标签页（§13.3）。
-func (ps *prefsState) storageTab(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 10, Padding: core.Symmetric(8, 0)},
-		Children: []core.Node{
-			ps.labelRow("保存文件", ps.toggle(ps.saveFiles, p), p),
-			ps.labelRow("保存图片", ps.toggle(ps.saveImages, p), p),
-			ps.labelRow("保存文本", ps.toggle(ps.saveText, p), p),
-			ps.labelRow("最大条目数", ps.textInput(ps.maxItems, "1-999", p), p),
-			ps.labelRow("排序依据", ps.selectControl(ps.sortBy, [][2]string{
-				{"最近复制时间", "last_copy"}, {"首次复制时间", "first_copy"}, {"复制次数", "copy_count"},
-			}, p), p),
-			ps.labelRow("轮询间隔(ms)", ps.textInput(ps.interval, "", p), p),
-		},
-	}
-}
-
-// ignoreTab 构建忽略标签页（§13.4，含三个子标签）。
-func (ps *prefsState) ignoreTab(p *PopupState) core.Node {
-	subIdx := ps.ignoreSubTab.Get()
-	subNames := []string{"应用", "类型", "正则"}
-
-	// 子标签栏
-	subTabs := make([]core.Node, len(subNames))
-	for i, name := range subNames {
-		idx := i
-		subTabs[i] = base.Tab{
-			Label:    name,
-			Selected: func() bool { return ps.ignoreSubTab.Get() == idx },
-			OnPress:  func(core.PressEvent) { ps.ignoreSubTab.Set(idx) },
-			Style:    core.Style{Padding: core.Symmetric(4, 8), FontSize: 12},
-			Children: []core.Node{core.Text{
-				Content: name,
-				Style:   core.Style{FontSize: 12, Color: p.textPrimary()},
-			}},
-		}
-	}
-
-	var subContent core.Node
-	switch subIdx {
-	case 0:
-		subContent = ps.ignoreAppsSub(p)
-	case 1:
-		subContent = ps.ignoreTypesSub(p)
-	case 2:
-		subContent = ps.ignoreRegexSub(p)
-	}
-
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 8, Padding: core.Symmetric(8, 0)},
-		Children: []core.Node{
-			base.Tabs{
-				Style:    core.Style{Direction: core.Row, BorderWidth: 1, Borders: core.Edges{Bottom: 1}, BorderColor: p.borderColor()},
-				Children: subTabs,
-			},
-			subContent,
-		},
-	}
-}
-
-// ignoreAppsSub 忽略应用子页（§13.4 子标签 1）。
-func (ps *prefsState) ignoreAppsSub(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 8, Padding: core.Symmetric(4, 0)},
-		Children: []core.Node{
-			ps.labelRow("仅记录列表内应用", ps.toggle(ps.ignoreAppsAll, p), p),
-			core.Text{
-				Content: "按应用忽略并非万无一失，能用粘贴板类型时优先用类型。",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
-			},
-			core.Text{
-				Content: "点击 + 按钮选择应用程序加入忽略列表。",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
-			},
-		},
-	}
-}
-
-// ignoreTypesSub 忽略类型子页（§13.4 子标签 2）。
-func (ps *prefsState) ignoreTypesSub(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 8, Padding: core.Symmetric(4, 0)},
-		Children: []core.Node{
-			core.Text{
-				Content: "每行一个粘贴板类型：",
-				Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
-			},
-			core.Input{
-				Placeholder: "每行一个粘贴板类型",
-				Value:       ps.ignoreTypesText.Get,
-				OnChange:    ps.ignoreTypesText.Set,
-				Multiline:   true,
-				Style: core.Style{
-					FlexGrow: 1, FontSize: 12, Color: p.textPrimary(),
-					MinHeight: core.Pt(120),
-					BorderWidth: 1, BorderColor: p.borderColor(), CornerRadius: core.Points(6),
+			// 底部状态条：保存成功/失败提示（右下小字，空提示时整条隐藏）
+			core.Show{
+				When: func() bool { return ps.status.Get() != "" },
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						StyleFunc: func() core.Style {
+							return core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifyEnd,
+								FlexShrink:     core.NoShrink,
+								Padding:        core.Symmetric(6, 16),
+								Borders:        core.Edges{Top: 1},
+								BorderColors:   core.EdgeColors{Top: p.borderColor()},
+							}
+						},
+						Children: []core.Node{
+							core.Text{
+								ContentFunc: ps.status.Get,
+								Style:       core.Style{FontSize: 12, Color: p.textSecondary()},
+							},
+						},
+					}
 				},
 			},
-			core.Text{
-				Content: "同时默认遵循 nspasteboard 约定类型（org.nspasteboard.TransientType / ConcealedType / AutoGeneratedType）。",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
-			},
 		},
 	}
 }
 
-// ignoreRegexSub 忽略正则子页（§13.4 子标签 3）。
-func (ps *prefsState) ignoreRegexSub(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 8, Padding: core.Symmetric(4, 0)},
-		Children: []core.Node{
-			core.Text{
-				Content: "每行一个正则表达式：",
-				Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
-			},
-			core.Input{
-				Placeholder: "每行一个正则表达式",
-				Value:       ps.ignoreRegexText.Get,
-				OnChange:    ps.ignoreRegexText.Set,
-				Multiline:   true,
-				Style: core.Style{
-					FlexGrow: 1, FontSize: 12, Color: p.textPrimary(),
-					MinHeight: core.Pt(120),
-					BorderWidth: 1, BorderColor: p.borderColor(), CornerRadius: core.Points(6),
+// categories 偏好设置分类（对照需求原文 4 分区：通用/外观/存储/
+// 快捷键设置；spec 外设置项已按需求删除）。
+func (ps *prefsState) categories() []ui.SettingsCategory {
+	return []ui.SettingsCategory{
+		{
+			ID:    "general",
+			Title: "通用",
+			Icon:  lucide.Settings,
+			Groups: []ui.SettingsGroup{
+				{
+					Title: "常规",
+					Items: []ui.SettingsItem{
+						{
+							ID:          "launch-at-login",
+							Title:       "登录时启动",
+							Description: "开机登录后自动运行 Swallowpaste",
+							Control:     ps.switchControl(ps.launchAtLogin, "prefs-launch-at-login", "登录时启动"),
+						},
+						{
+							ID:          "clear-history-on-quit",
+							Title:       "退出时清除历史记录",
+							Description: "清除距今天超过设定天数的旧条目（置顶条目不受影响）",
+							Control:     ps.switchControl(ps.clearHistoryOnQuit, "prefs-clear-history-on-quit", "退出时清除历史记录"),
+						},
+						{
+							ID:          "clear-history-days",
+							Title:       "保留天数",
+							Description: "仅保留最近 N 天内复制的历史，超出部分在退出时清除（0=全部清除，默认 1 天）",
+							Control:     ps.inputControl(ps.clearHistoryDays, "prefs-clear-history-days", "0=全部清除，默认 1 天", "保留天数"),
+						},
+						{
+							ID:      "clear-system-clipboard",
+							Title:   "退出时清除系统剪切板",
+							Control: ps.switchControl(ps.clearSystemClipboard, "prefs-clear-system-clipboard", "退出时清除系统剪切板"),
+						},
+					},
+				},
+				{
+					Title: "更新",
+					Items: []ui.SettingsItem{
+						{
+							ID:      "check-for-updates",
+							Title:   "自动检查更新",
+							Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+						},
+						{
+							ID:    "update-channel",
+							Title: "更新通道",
+							Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
+								{Value: "github", Label: "GitHub 官网"},
+								{Value: "proxy", Label: "gh-proxy.com 代理"},
+							}, "更新通道"),
+						},
+					},
 				},
 			},
-			core.Text{
-				Content: "如 ^[a-zA-Z0-9]{50}$ 可拦截 50 位随机串（密钥等）。",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
+		},
+		{
+			ID:    "appearance",
+			Title: "外观",
+			Icon:  lucide.Palette,
+			Groups: []ui.SettingsGroup{
+				{
+					Items: []ui.SettingsItem{
+						{
+							ID:    "theme",
+							Title: "主题",
+							Control: ps.selectControl(ps.theme, []ui.Option[string]{
+								{Value: "dark", Label: "深色"},
+								{Value: "light", Label: "浅色"},
+								{Value: "system", Label: "跟随系统"},
+							}, "主题"),
+						},
+						{
+							ID:          "menu-icon",
+							Title:       "显示菜单图标",
+							Description: "默认应用图标，支持系统剪切板与剪刀",
+							Control: ps.selectControl(ps.menuIcon, []ui.Option[string]{
+								{Value: "app", Label: "应用图标"},
+								{Value: "clipboard", Label: "系统剪切板图标"},
+								{Value: "scissors", Label: "剪刀图标"},
+							}, "显示菜单图标"),
+						},
+						{
+							ID:      "show-special-symbols",
+							Title:   "显示特殊符号",
+							Control: ps.switchControl(ps.showSpecialSymbols, "prefs-show-special-symbols", "显示特殊符号"),
+						},
+						{
+							ID:          "image-height",
+							Title:       "图片行高",
+							Description: "默认50",
+							Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
+						},
+						{
+							ID:          "auto-preview",
+							Title:       "开启自动预览",
+							Description: "开启后支持鼠标移动展开/关闭预览面板",
+							Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
+						},
+					},
+				},
 			},
 		},
-	}
-}
-
-// advancedTab 构建高级标签页（§13.5）。
-func (ps *prefsState) advancedTab(p *PopupState) core.Node {
-	return core.View{
-		Style: core.Style{Direction: core.Column, Gap: 10, Padding: core.Symmetric(8, 0)},
-		Children: []core.Node{
-			ps.labelRow("暂停记录", ps.toggle(ps.ignoreEvents, p), p),
-			core.Text{
-				Content: "开启后图标呈禁用态，不再记录任何复制内容。",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary(), Padding: core.Symmetric(0, 120)},
+		{
+			ID:    "storage",
+			Title: "存储",
+			Icon:  lucide.HardDrive,
+			Groups: []ui.SettingsGroup{
+				{
+					Items: []ui.SettingsItem{
+						{
+							ID:      "save-files",
+							Title:   "保存文件",
+							Control: ps.switchControl(ps.saveFiles, "prefs-save-files", "保存文件"),
+						},
+						{
+							ID:      "save-images",
+							Title:   "保存图片",
+							Control: ps.switchControl(ps.saveImages, "prefs-save-images", "保存图片"),
+						},
+						{
+							ID:      "save-text",
+							Title:   "保存文本",
+							Control: ps.switchControl(ps.saveText, "prefs-save-text", "保存文本"),
+						},
+						{
+							ID:          "max-items",
+							Title:       "数量",
+							Description: "默认100",
+							Control:     ps.inputControl(ps.maxItems, "prefs-max-items", "默认100", "数量"),
+						},
+						{
+							ID:    "sort-by",
+							Title: "排序方式",
+							Control: ps.selectControl(ps.sortBy, []ui.Option[string]{
+								{Value: "last_copy", Label: "上次复制时间"},
+								{Value: "first_copy", Label: "首次复制时间"},
+								{Value: "copy_count", Label: "复制次数"},
+							}, "排序方式"),
+						},
+					},
+				},
 			},
-			core.Text{
-				Content: "等价 CLI: defaults write org.swallowpaste ignoreEvents true / false",
-				Style:   core.Style{FontSize: 11, Color: p.textSecondary(), Padding: core.Symmetric(0, 120)},
+		},
+		{
+			ID:    "shortcuts",
+			Title: "快捷键设置",
+			Icon:  lucide.Keyboard,
+			Groups: []ui.SettingsGroup{
+				{
+					Items: []ui.SettingsItem{
+						{
+							ID:          "hotkey",
+							Title:       "打开窗口",
+							Description: "修改后需重启应用生效",
+							Control:     ps.inputControl(ps.hotkey, "prefs-hotkey", "如 shift+mod+c", "打开窗口"),
+						},
+						{
+							ID:      "pin-hotkey",
+							Title:   "置顶",
+							Control: ps.inputControl(ps.pinHotkey, "prefs-pin-hotkey", "如 alt+p", "置顶"),
+						},
+						{
+							ID:      "delete-hotkey",
+							Title:   "删除",
+							Control: ps.inputControl(ps.deleteHotkey, "prefs-delete-hotkey", "如 alt+backspace", "删除"),
+						},
+						{
+							ID:          "preview-hotkey",
+							Title:       "自动预览",
+							Description: "与外观下的开启自动预览同一功能",
+							Control:     ps.inputControl(ps.previewHotkey, "prefs-preview-hotkey", "如 ctrl+space", "自动预览"),
+						},
+					},
+				},
 			},
-			ps.labelRow("退出时清除历史", ps.toggle(ps.clearHistoryOnQuit, p), p),
-			ps.labelRow("同时清空系统剪贴板", ps.toggle(ps.clearSystemClipboard, p), p),
 		},
 	}
 }
@@ -600,54 +459,40 @@ func (ps *prefsState) save(p *PopupState) {
 	// 窗口外的字段以当前文件为准，避免误改
 	s := settings.Load()
 
-	// General
-	s.HotkeyStr = ps.hotkey.Get()
-	s.PinHotkey = ps.pinHotkey.Get()
-	s.DeleteHotkey = ps.deleteHotkey.Get()
-	s.PreviewHotkey = ps.previewHotkey.Get()
-	s.SearchMode = ps.searchMode.Get()
+	// 通用
 	s.LaunchAtLogin = ps.launchAtLogin.Get()
 	s.CheckForUpdatesAuto = ps.checkForUpdatesAuto.Get()
-	s.PasteAutomatically = ps.pasteAutomatically.Get()
-	s.PasteWithoutFormatting = ps.pasteWithoutFormatting.Get()
+	s.UpdateChannel = ps.updateChannel.Get()
+	s.ClearHistoryOnQuit = ps.clearHistoryOnQuit.Get()
+	// 清除天数：非法或负数保留原值（0=全部清除）
+	if v, err := strconv.Atoi(ps.clearHistoryDays.Get()); err == nil && v >= 0 {
+		s.ClearHistoryDays = v
+	}
+	s.ClearSystemClipboard = ps.clearSystemClipboard.Get()
 
-	// Appearance
-	s.PopupPosition = ps.popupPosition.Get()
-	s.PinPosition = ps.pinPosition.Get()
-	s.HighlightMatches = ps.highlightMatches.Get()
+	// 外观
+	s.Theme = ps.theme.Get()
+	s.MenuIcon = ps.menuIcon.Get()
 	if v, err := strconv.ParseFloat(ps.imageHeight.Get(), 64); err == nil && v > 0 {
 		s.ImageHeight = v
 	}
-	if v, err := strconv.Atoi(ps.previewDelay.Get()); err == nil && v >= 200 {
-		s.PreviewDelayMS = v
-	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
-	s.ShowTitle = ps.showTitle.Get()
-	s.ShowFooter = ps.showFooter.Get()
-	s.ShowAppIcons = ps.showAppIcons.Get()
-	s.ShowSearchField = ps.showSearchField.Get()
-	s.SearchFieldMode = ps.searchFieldMode.Get()
 	s.ShowSpecialSymbols = ps.showSpecialSymbols.Get()
-	s.ShowMenuIcon = ps.showMenuIcon.Get()
-	s.ShowRecentCopy = ps.showRecentCopy.Get()
-	s.ShowHexColorSwatch = ps.showHexColorSwatch.Get()
 
-	// Storage
+	// 存储
 	s.SaveFiles = ps.saveFiles.Get()
 	s.SaveImages = ps.saveImages.Get()
 	s.SaveText = ps.saveText.Get()
 	if v, err := strconv.Atoi(ps.maxItems.Get()); err == nil && v > 0 {
 		s.MaxItems = v
 	}
-	if v, err := strconv.Atoi(ps.interval.Get()); err == nil && v > 0 {
-		s.CheckIntervalMS = v
-	}
 	s.SortBy = ps.sortBy.Get()
 
-	// Advanced
-	s.IgnoreEvents = ps.ignoreEvents.Get()
-	s.ClearHistoryOnQuit = ps.clearHistoryOnQuit.Get()
-	s.ClearSystemClipboard = ps.clearSystemClipboard.Get()
+	// 快捷键设置（保存后重启生效：bindKeys 启动时注册一次）
+	s.HotkeyStr = ps.hotkey.Get()
+	s.PinHotkey = ps.pinHotkey.Get()
+	s.DeleteHotkey = ps.deleteHotkey.Get()
+	s.PreviewHotkey = ps.previewHotkey.Get()
 
 	if err := settings.Save(s); err != nil {
 		ps.status.Set("保存失败：" + err.Error())
@@ -655,5 +500,5 @@ func (ps *prefsState) save(p *PopupState) {
 	}
 	// 保存后即时生效：重新加载设置并刷新 UI
 	p.reloadSettings()
-	ps.status.Set("已保存，即时生效")
+	ps.status.Set("已保存")
 }

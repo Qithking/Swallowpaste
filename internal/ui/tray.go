@@ -112,6 +112,8 @@ func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 		}},
 		{Separator: true},
 		{Label: "Quit Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
+			// 退出前按设置清理历史/系统剪贴板（与 ⌘Q / Footer「退出」一致）
+			st.quitCleanup()
 			desktop.RequestQuit(cx)
 		}},
 	}
