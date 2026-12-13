@@ -110,4 +110,4 @@ Swallowpaste/
 
 ## License
 
-MIT
+AGPL-3.0（见 [LICENSE](LICENSE)）
