@@ -200,6 +200,22 @@ func (p *PopupState) showAligned() {
 	}
 }
 
+// scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，
+// 后者兜底 refresh() 行变化提交冲掉首个滚动指令的情况
+func (p *PopupState) scrollToTop(cx *core.Scope) {
+	if p.panel == nil || !p.panel.Visible() || p.listRef == nil {
+		return
+	}
+	p.listRef.ScrollToIndex(0, false)
+	dbgReport("scroll-top-immediate", nil)
+	cx.AfterFunc(0, func() {
+		if p.panel != nil && p.panel.Visible() && p.listRef != nil {
+			p.listRef.ScrollToIndex(0, false)
+			dbgReport("scroll-top-deferred", nil)
+		}
+	})
+}
+
 // setAlignRight 判断面板对齐方向：优先左对齐，仅当左对齐后面板左缘会超出屏幕左边界时才右对齐；extend 为预览展开时面板左缘需左移的量（预览关时为 0）。
 func (p *PopupState) setAlignRight(icon core.Bounds) {
 	_, extend := p.panelMetrics()
@@ -271,7 +287,7 @@ func (p *PopupState) watchShown() core.Node {
 		if visible && !p.shownFired {
 			p.shownFired = true
 			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
-			cx.AfterFunc(0, p.onPanelShown)
+			cx.AfterFunc(0, func() { p.onPanelShown(cx) })
 		} else if !visible {
 			if p.shownFired {
 				cx.AfterFunc(0, p.onPanelHidden)
@@ -283,7 +299,7 @@ func (p *PopupState) watchShown() core.Node {
 }
 
 // onPanelShown 面板每次显示时：重置展开状态（搜索词清空、预览收起、编辑器关闭）、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子，Toggle/OnHotKey 已有同样逻辑幂等无害。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板，继续走会把刚关闭的面板重新弹出）。
-func (p *PopupState) onPanelShown() {
+func (p *PopupState) onPanelShown(cx *core.Scope) {
 	if p.panel != nil && !p.panel.Visible() {
 		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
 	}
@@ -291,6 +307,7 @@ func (p *PopupState) onPanelShown() {
 	p.refresh()
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
+	p.scrollToTop(cx)
 }
 
 // resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起、编辑器关闭；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。
@@ -434,6 +451,7 @@ func (pp *PopupPanel) Toggle() {
 	pp.state.refresh()
 	pp.showAligned()
 	pp.state.selector.SetCursor(pp.state.firstItemID())
+	pp.state.scrollToTop(pp.state.cx)
 }
 
 // OnHotKey 全局快捷键 ⇧⌘C 回调（规范 §11 状态机）：弹窗关闭时按下 → 打开（opening）；打开且修饰键仍按住 → 循环下移（cycle）；打开但修饰键已松开 → 关闭（toggle）。
@@ -448,6 +466,7 @@ func (pp *PopupPanel) OnHotKey() {
 		st.refresh()
 		pp.showAligned()
 		st.selector.SetCursor(st.firstItemID())
+		st.scrollToTop(st.cx)
 		// 检测修饰键是否仍按住：若是则进入 cycle 状态
 		st.startCycleWatch()
 		return

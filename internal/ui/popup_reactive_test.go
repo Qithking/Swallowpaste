@@ -584,7 +584,7 @@ func TestPanelShownSkipsWhenHidden(t *testing.T) {
 	app.Post(func() {
 		st.panel.Hide()
 		st.preview.Set(true)
-		st.onPanelShown()
+		st.onPanelShown(nil) // nil 作用域：面板隐藏路径不会走到滚顶/AfterFunc 分支
 	})
 	app.Settle()
 
