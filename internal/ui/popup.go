@@ -67,7 +67,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.85) // 配合 BackdropRegular 压底但不盖 vibrancy
+	panelTintLight     = core.RGBA(0xf2f2f4, 0.88) // 配合 BackdropRegular 压底但不盖 vibrancy
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -75,7 +75,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.85) // 同上
+	panelTintDark     = core.RGBA(0x1e1e20, 0.88) // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -1990,7 +1990,10 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			base.Button{
 				Label:   label,
 				OnPress: onPress,
-				Style:   core.Style{FlexGrow: 1, AlignSelf: core.AlignStart},
+				// 左 Margin 4pt 让 footer 文字对齐列表行图标左边缘：
+				// 图标左边缘 = ListStyle(4)+ItemStyleFunc(2)+rowView(4)=10pt，
+				// footer 文字 = 容器(4)+menuItem(2)+Button(4)=10pt
+				Style: core.Style{FlexGrow: 1, Margin: core.Edges{Left: 4}},
 				Children: []core.Node{core.Text{
 					Content: label,
 					Style:   core.Style{FontSize: 13, Color: labelColor},
@@ -2001,17 +2004,20 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			row = append(row, core.Text{
 				Content: shortcut,
 				Style: core.Style{
-					FontSize:  13,
-					Color:     p.textBadge(),
-					AlignSelf: core.AlignStart,
+					FontSize: 13,
+					Color:    p.textBadge(),
 				},
 			})
 		}
 		return core.View{
 			Style: core.Style{
-				Direction:  core.Row,
-				Padding:    core.Symmetric(3, 12),
-				AlignItems: core.AlignCenter,
+				Direction: core.Row,
+				// 行高 26pt 与列表行（rowViewH h=26）一致：上下留白和 hover 高度都与复制项相同
+				Padding:      core.Symmetric(0, 2),
+				Height:       core.Pt(core.Points(26)),
+				AlignItems:   core.AlignCenter,
+				CornerRadius: accentRadius,
+				Hover:        &core.Style{Background: accentBg},
 			},
 			Children: row,
 		}
@@ -2029,8 +2035,9 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 	return core.View{
 		Style: core.Style{
 			Direction: core.Column,
-			Padding:   core.Symmetric(6, 0),
-			Gap:       0,
+			// 与 buildList 的 ListStyle.Padding 对齐：上下 4，左右 4
+			Padding: core.Symmetric(4, 4),
+			Gap:     0,
 		},
 		Children: []core.Node{
 			// 清除 / 全部清除（修饰键互换）
