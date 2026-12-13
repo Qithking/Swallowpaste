@@ -1,15 +1,6 @@
 package ui
 
-// 偏好设置面板回归测试（ui.Settings 标准设置界面版）。
-//
-// 历史问题：
-//  1. 旧手绘版本 content 未包 core.Dynamic，activeTab 变化时内容区
-//     不切换（Func.Render 不创建 computation，signal 读取不被跟踪）；
-//  2. 手绘控件渲染成纯文本「开/关」，不像可操作的设置控件（用户反馈）。
-//
-// 现版本整体换用 nsgo ui.Settings 单页分组卡片布局（HideSidebar +
-// Narrow：小节标题 + FormSection 卡片行，无侧栏导航）与带样式的
-// Switch/Select/Input；测试用 TestID 选择器断言交互。
+// 偏好设置面板回归测试（nsgo ui.Settings 单页分组卡片布局 + 带样式的 Switch/Select/Input），测试用 TestID 选择器断言交互。
 
 import (
 	"testing"
@@ -37,9 +28,7 @@ func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 	return app, prefs
 }
 
-// TestPrefsAllCategoriesShown 验证：单页分组卡片布局下 4 个分类的行
-// 全部直接显示（HideSidebar，无导航）。行 TestID 为
-// settings-<分类ID>-<项ID>。
+// TestPrefsAllCategoriesShown 验证：单页分组卡片布局下 4 个分类的行全部直接显示（HideSidebar 无导航），行 TestID 为 settings-<分类ID>-<项ID>。
 func TestPrefsAllCategoriesShown(t *testing.T) {
 	app, _ := newPrefsTestApp(t)
 
@@ -55,9 +44,7 @@ func TestPrefsAllCategoriesShown(t *testing.T) {
 	}
 }
 
-// TestPrefsToggleSwitch 验证：点击开关后信号值翻转并立即保存。
-// 不依赖初始值：newPrefsState 从 settings.Load 装载真实配置；
-// onApply 注入记号（避免测试写真实配置文件）。
+// TestPrefsToggleSwitch 验证：点击开关后信号值翻转并立即保存；不依赖初始值（从 settings.Load 装载真实配置），onApply 注入记号避免测试写真实配置文件。
 func TestPrefsToggleSwitch(t *testing.T) {
 	app, prefs := newPrefsTestApp(t)
 
@@ -76,8 +63,7 @@ func TestPrefsToggleSwitch(t *testing.T) {
 	}
 }
 
-// TestHotkeyRecorderCaptures 验证：点击录制控件进入录制态，按下组合键
-// 自动捕获并立即保存，随后退出录制态（r40：替代手动文本输入）。
+// TestHotkeyRecorderCaptures 验证：点击录制控件进入录制态，按下组合键自动捕获并立即保存，随后退出录制态。
 func TestHotkeyRecorderCaptures(t *testing.T) {
 	app, prefs := newPrefsTestApp(t)
 
@@ -90,8 +76,7 @@ func TestHotkeyRecorderCaptures(t *testing.T) {
 		t.Fatal("点击录制控件后应进入录制态")
 	}
 
-	// OnPress 已自聚焦（Ref.Focus 标记 Focused），headless 下 app.Focus
-	// 会拒绝非输入控件，故直接派发组合键
+	// OnPress 已自聚焦（Ref.Focus 标记 Focused），headless 下 app.Focus 会拒绝非输入控件，故直接派发组合键
 	app.Key("shift+meta+k")
 	app.Settle()
 
@@ -106,8 +91,7 @@ func TestHotkeyRecorderCaptures(t *testing.T) {
 	}
 }
 
-// TestPrefsInputSubmitSaves 验证：输入框编辑后回车即保存（无保存按钮；
-// 失焦保存走同一 apply 路径，真机验收）。
+// TestPrefsInputSubmitSaves 验证：输入框编辑后回车即保存（无保存按钮；失焦保存走同一 apply 路径，真机验收）。
 func TestPrefsInputSubmitSaves(t *testing.T) {
 	app, prefs := newPrefsTestApp(t)
 
@@ -152,8 +136,7 @@ func TestPrefsStatusBarUpdates(t *testing.T) {
 	}
 }
 
-// TestSettingsChangeRebuildsUI 验证：settingsSig 变化时 buildContent 重建，
-// 使 p.s 的新值（如 ShowTitle）生效。
+// TestSettingsChangeRebuildsUI 验证：settingsSig 变化时 buildContent 重建，使 p.s 的新值（如 ShowTitle）生效。
 func TestSettingsChangeRebuildsUI(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

@@ -1,6 +1,5 @@
-// settings.go 存取测试：默认值结构（Default 全字段基线）、YAML 保存与
-// 加载往返、配置文件缺失/损坏时的回退行为（保留默认值不中断）、快捷键
-// 字段、高级项默认值与存取。用临时目录构造 settings.yaml 隔离真实配置。
+// settings.go 存取测试：Default 基线、YAML 保存加载往返、配置缺失/损坏回退默认值、快捷键与高级项默认值及持久化。
+// 用临时目录构造 settings.yaml 隔离真实配置。
 package settings
 
 import (
@@ -35,7 +34,7 @@ func TestDefault(t *testing.T) {
 	if s.PopupWidth != 350 {
 		t.Errorf("expected PopupWidth=350, got %f", s.PopupWidth)
 	}
-	// 第十七轮：PopupHeight 语义为「面板最大高度」，默认 500（可拖动把手调整）
+	// PopupHeight 为面板最大高度，默认 500（把手可调）
 	if s.PopupHeight != 500 {
 		t.Errorf("expected PopupHeight=500, got %f", s.PopupHeight)
 	}
@@ -43,7 +42,7 @@ func TestDefault(t *testing.T) {
 
 func TestSaveAndLoad(t *testing.T) {
 	dir := t.TempDir()
-	// Override configPath by setting HOME
+	// 设置 HOME 重定向 configPath
 	oldHome := os.Getenv("HOME")
 	os.Setenv("HOME", dir)
 	defer os.Setenv("HOME", oldHome)
@@ -83,7 +82,7 @@ func TestLoadMissing(t *testing.T) {
 	os.Setenv("HOME", dir)
 	defer os.Setenv("HOME", oldHome)
 
-	// No settings file exists — should return defaults
+	// 配置文件不存在：返回默认值
 	s := Load()
 	if s.MaxItems != 100 {
 		t.Errorf("expected default MaxItems=100, got %d", s.MaxItems)
@@ -100,7 +99,7 @@ func TestLoadMalformed(t *testing.T) {
 	os.MkdirAll(cfgDir, 0o755)
 	os.WriteFile(filepath.Join(cfgDir, "settings.yaml"), []byte("invalid: yaml: ["), 0o644)
 
-	// Should fall back to defaults without panicking
+	// 损坏时回退默认值不 panic
 	s := Load()
 	if s.MaxItems != 100 {
 		t.Errorf("expected default MaxItems=100 on malformed, got %d", s.MaxItems)

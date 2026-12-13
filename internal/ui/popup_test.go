@@ -1,8 +1,4 @@
-// popup.go 纯函数单元测试（无 UI 构建逻辑，响应式回归在
-// popup_reactive_test.go）：图片显示尺寸计算 imageDisplaySize（等比缩放
-// 适配、不放大小图、异常尺寸回退方形）、文件条目显示文本 fileRowLines
-// （逐行完整 file:/// 路径）、路径中段截断 truncatePathMiddle、面板高度
-// 钳制 clampPanelH。表驱动用例（中文用例名）。
+// popup.go 纯函数单元测试（响应式回归在 popup_reactive_test.go）：图片显示尺寸 imageDisplaySize、文件条目显示文本 fileRowLines、路径中段截断 truncatePathMiddle、面板高度钳制 clampPanelH。表驱动用例（中文用例名）。
 package ui
 
 import (
@@ -12,8 +8,7 @@ import (
 	"testing"
 )
 
-// TestImageDisplaySize 验证图片显示尺寸计算：
-// 等比缩放适配 maxH×maxW，不放大小图，异常尺寸回退为正方形。
+// TestImageDisplaySize 验证图片显示尺寸计算：等比缩放适配 maxH×maxW，不放大小图，异常尺寸回退为正方形。
 func TestImageDisplaySize(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -39,8 +34,7 @@ func TestImageDisplaySize(t *testing.T) {
 	}
 }
 
-// TestFileRowLines 验证文件条目显示文本：每个文件一条 file:/// 全路径，
-// 超长按「前段 + ... + 后段」中间省略；内核文件引用 id 永不显示。
+// TestFileRowLines 验证文件条目显示文本：所有 file:/// 路径合并成一行，超长按「前段 + ... + 后段」中间省略；内核文件引用 id 永不显示。
 func TestFileRowLines(t *testing.T) {
 	t.Run("单文件短路径原样", func(t *testing.T) {
 		got := fileRowLines([]string{"/Users/t"})
@@ -113,8 +107,7 @@ func TestFileRowLines(t *testing.T) {
 	})
 }
 
-// TestTruncatePathMiddle 验证地址显示截断：前后保留、中间省略；显示宽按
-// 半角 1 / 中文等全角 2 计，后段保留扩展名。
+// TestTruncatePathMiddle 验证地址显示截断：前后保留、中间省略；显示宽按半角 1 / 中文等全角 2 计，后段保留扩展名。
 func TestTruncatePathMiddle(t *testing.T) {
 	t.Run("宽度内原样", func(t *testing.T) {
 		p := "file:///Users/t/file.docx"
@@ -167,8 +160,7 @@ func TestTruncatePathMiddle(t *testing.T) {
 		}
 	})
 
-	// 需求示例写法：file:///Users/t...1.4.2-macos-universal.dmg
-	// （前段约占 1/3、后段约占 2/3 且保留扩展名）
+	// 需求示例写法：file:///Users/t...1.4.2-macos-universal.dmg（前段约占 1/3、后段约占 2/3 且保留扩展名）
 	t.Run("与需求示例一致", func(t *testing.T) {
 		p := "file:///Users/thking/Downloads/Popamp-1.4.2-macos-universal.dmg"
 		got := truncatePathMiddle(p, fileRowMaxWidth)
@@ -179,8 +171,7 @@ func TestTruncatePathMiddle(t *testing.T) {
 	})
 }
 
-// TestClampPanelH 验证面板高度钳制（第十七轮）：拖动把手与启动初始化都经
-// clampPanelH 把高度限制在 panelMinH..panelMaxH 区间内。
+// TestClampPanelH 验证面板高度钳制：拖动把手与启动初始化都经 clampPanelH 把高度限制在 panelMinH..panelMaxH 区间内。
 func TestClampPanelH(t *testing.T) {
 	cases := []struct {
 		name string
@@ -203,9 +194,7 @@ func TestClampPanelH(t *testing.T) {
 	}
 }
 
-// TestFileDisplayURLNoInternalAlias 验证列表显示规则：文件条目显示
-// file:/// 全路径（前后段超宽时中间省略），且内核内部地址 /.file/id=...
-// 绝不出现——能解析时显示真实全路径，不能解析时显示占位 file:///...。
+// TestFileDisplayURLNoInternalAlias 验证列表显示规则：文件条目显示 file:/// 全路径（超宽中间省略），内核内部地址 /.file/id=... 绝不出现——能解析时显示真实全路径，不能解析时显示占位 file:///...。
 func TestFileDisplayURLNoInternalAlias(t *testing.T) {
 	t.Run("普通路径转 file 协议", func(t *testing.T) {
 		got := fileDisplayURL("/Users/thking/Downloads/Popamp.dmg")
@@ -225,11 +214,7 @@ func TestFileDisplayURLNoInternalAlias(t *testing.T) {
 	})
 }
 
-// TestImageFileClipboardItems 验证图片文件条目的剪贴板内容：按文件头魔数
-// 识别格式，写对应图片表示（数据为文件原始字节）；非图片（含图片与非图片
-// 混合）返回 false，由调用方改写文件引用（粘贴到访达得到文件本身）。
-// 表示类型必须不含 '/'——nsgo 把含 '/' 的类型名当 MIME 查 UTType，查不到
-// 就在 clearContents 之前返回错误，剪贴板原封不动（第二十四轮问题2 根因）。
+// TestImageFileClipboardItems 验证图片文件条目的剪贴板内容：按文件头魔数识别格式写对应图片表示（数据为文件原始字节）；非图片（含混合）返回 false，由调用方改写文件引用。表示类型必须不含 '/'——nsgo 把含 '/' 的类型名当 MIME 查 UTType，查不到写入整体失败，剪贴板原封不动。
 func TestImageFileClipboardItems(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name string, data []byte) string {
@@ -277,10 +262,7 @@ func TestImageFileClipboardItems(t *testing.T) {
 	})
 }
 
-// TestMixedClipboardItems 验证（第二十八轮）：混合条目（文本 + 文件）复制到
-// 剪贴板的内容结构——第一个 item 同时携带文本表示与文件表示，其余文件各一
-// 个 item（仅文件表示）。表示类型必须不含 '/'（nsgo 把含 '/' 的类型名当
-// MIME 查 UTType，查不到就在 clearContents 之前返回错误，剪贴板原封不动）。
+// TestMixedClipboardItems 验证混合条目（文本+文件）复制到剪贴板的内容结构：第一个 item 同时携带文本表示与文件表示，其余文件各一个 item（仅文件表示）。表示类型必须不含 '/'（nsgo 把含 '/' 的类型名当 MIME 查 UTType，查不到写入整体失败）。
 func TestMixedClipboardItems(t *testing.T) {
 	items := mixedClipboardItems("项目说明文档", []string{"/tmp/a.pdf", "/tmp/b.pdf"})
 	if len(items) != 2 {

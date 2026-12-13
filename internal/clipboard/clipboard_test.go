@@ -1,9 +1,5 @@
-// clipboard.go 纯逻辑单元测试：内容哈希（contentHash）、预览文本截断
-// （truncate，含 Unicode rune 安全）、搜索过滤（FilterItems 四模式：
-// 精确/大小写不敏感/正则/模糊/mixed 降级链）、条目构造（buildItem 长文本
-// 预览截断）、轮询次数门控（countGate 序列号基线与跳过）、轮询间隔解析
-// （durationFromMS 上下限）。不依赖系统剪贴板，全部内存构造输入，
-// 表驱动用例（中文用例名）。
+// clipboard.go 纯逻辑单元测试：内容哈希、预览截断（Unicode 安全）、搜索过滤四模式、条目构造、轮询序列号门控与间隔解析。
+// 全部内存构造输入，不依赖系统剪贴板。
 package clipboard
 
 import (
@@ -221,20 +217,18 @@ func TestBuildItemLongText(t *testing.T) {
 	if len([]rune(item.Preview)) > 80 {
 		t.Errorf("preview should be <= 80 chars, got %d", len([]rune(item.Preview)))
 	}
-	// Last rune should be ellipsis
+	// 最后一个字符应为省略号
 	runes := []rune(item.Preview)
 	if runes[len(runes)-1] != '…' {
 		t.Errorf("expected last char to be ellipsis, got %q", runes[len(runes)-1])
 	}
-	// Full text should be preserved
+	// 完整文本应保留
 	if item.Text != long {
 		t.Error("full text should be preserved in Text field")
 	}
 }
 
-// TestCountGate 验证（第十二轮内存优化）：剪贴板序列号门控。
-// 内容未变（同序列号）→ 跳过完整读取；首次/变化 → 读取；
-// -1（平台不支持）→ 恒视为变化，回退每 tick 全量读取的旧逻辑。
+// TestCountGate 验证序列号门控：同序列号跳过读取，-1（平台不支持）恒视为变化回退全量读取。
 func TestCountGate(t *testing.T) {
 	var g countGate
 

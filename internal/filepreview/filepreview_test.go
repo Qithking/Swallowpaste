@@ -1,6 +1,5 @@
-// filepreview.go 测试：Thumb 依赖 macOS qlmanage（Quick Look），为真实
-// 集成测试（仅本机可跑）。覆盖：文件不存在返回 nil、缓存未命中不触发
-// 生成（ThumbCached 只读）、缓存命中直接返回（临时目录构造缓存文件）。
+// filepreview.go 测试：文件不存在返回 nil、ThumbCached 未命中只读不生成（毫秒级返回）、命中直接返回、
+// ThumbAsync 缓存命中立即回调 / 未命中后台生成（同 key 并发去重）。Thumb 依赖 qlmanage 为本机集成测试。
 package filepreview
 
 import (

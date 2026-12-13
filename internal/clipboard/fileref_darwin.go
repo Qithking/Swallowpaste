@@ -21,9 +21,7 @@ type foundationSelectorSet struct {
 	utf8String, lengthOfBytesUsingEncoding    objc.SEL
 }
 
-// Foundation 的 NSURL 能把 macOS 内核文件引用 URL（file:///.file/id=...）
-// 解析为真实文件系统路径；open(2) 无法打开 /.file 别名（ENOTDIR），故这里
-// 走 Foundation 而不是系统调用。
+// Foundation 的 NSURL 能把内核文件引用 URL（file:///.file/id=...）解析为真实路径；open(2) 无法打开 /.file 别名（ENOTDIR），故走 Foundation。
 var foundationClasses = sync.OnceValue(func() foundationClassSet {
 	// dlopen 失败时类查找返回 0，调用方按解析失败处理。
 	_, _ = purego.Dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", purego.RTLD_GLOBAL|purego.RTLD_NOW)
@@ -34,8 +32,7 @@ var foundationClasses = sync.OnceValue(func() foundationClassSet {
 	}
 })
 
-// fileReferenceSel 缓存 Objective-C 选择器；RegisterName 需要全局锁，不宜
-// 每次解析都重复注册。
+// fileReferenceSel 缓存 Objective-C 选择器（RegisterName 需全局锁，不宜重复注册）。
 var fileReferenceSel = sync.OnceValue(func() foundationSelectorSet {
 	return foundationSelectorSet{
 		urlWithString:              objc.RegisterName("URLWithString:"),
@@ -48,9 +45,7 @@ var fileReferenceSel = sync.OnceValue(func() foundationSelectorSet {
 	}
 })
 
-// resolveFileReferencePath 用 Foundation 解析 /.file/id=... 内核文件引用
-// 路径，返回真实的文件系统全路径；解析失败（文件已删除、路径非法等）返回
-// 空串。普通路径不调用 Foundation，直接返回原值。
+// resolveFileReferencePath 用 Foundation 解析 /.file/id=... 为真实全路径；失败返回空串，普通路径直接返回原值。
 func resolveFileReferencePath(path string) string {
 	if !strings.Contains(path, "/.file/id=") {
 		return path
@@ -61,8 +56,7 @@ func resolveFileReferencePath(path string) string {
 	}
 	sel := fileReferenceSel()
 
-	// NSURL 便捷构造返回 autorelease 对象：放进私有池，避免 Go 线程上没有
-	// 自动释放池时对象泄漏。
+	// NSURL 便捷构造返回 autorelease 对象：放进私有池，避免 Go 线程无自动释放池时泄漏
 	var pool objc.ID
 	if classes.autoreleasePool != 0 {
 		pool = classes.autoreleasePool.Send(sel.newPool)

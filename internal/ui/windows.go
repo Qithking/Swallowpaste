@@ -1,22 +1,5 @@
-// Package ui 的附属窗口：「关于」与「偏好设置」。
-// 窗口归属应用作用域（p.cx）；重复点击菜单项时前置已有窗口而非新开。
-// 偏好设置窗口为单页分组卡片布局（用户参考图：无侧栏，小节标题 +
-// 卡片行）：通用/外观/存储/快捷键设置 4 分区纵向排列，可滚动。
-//
-// 本文件职责：两个附属窗口的完整实现。编辑控件直接绑定 *core.Signal，
-// save 时统一写盘并回调 PopupState.reloadSettings（设置即时生效 + UI
-// 响应式刷新）。
-// 内容清单：
-//   - showFront：前置已有窗口（重复打开不新开）
-//   - openAbout：「关于」窗口（版本号取 debug.ReadBuildInfo）
-//   - prefsState / newPrefsState：偏好设置编辑状态（各字段的编辑信号，
-//     打开窗口时从 settings.Load 装载）
-//   - openPreferences：偏好设置窗口壳（ui.Settings 标准设置界面）
-//   - 样式化控件辅助：switchControl/selectControl/inputControl
-//   - hotkeyRecorder（hotkey.go）：快捷键录制控件（点击录制组合键）
-//   - content/categories：单页分组卡片（通用/外观/存储/快捷键设置，
-//     原 spec 外设置项已按需求删除）
-//   - save：全部字段写回 settings.Settings → settings.Save → reloadSettings
+// Package ui 的附属窗口：「关于」与「偏好设置」（单页分组卡片布局，可滚动）。
+// 编辑控件直接绑定 *core.Signal，save 统一写盘并回调 reloadSettings（设置即时生效 + UI 响应式刷新）；重复打开时前置已有窗口。
 package ui
 
 import (
@@ -83,8 +66,7 @@ func (p *PopupState) openAbout() {
 
 // ─── 偏好设置窗口（nsgo ui.Settings 标准设置界面）───
 
-// prefsState 持有偏好设置窗口打开期间的编辑状态。
-// 信号在窗口打开时创建（应用作用域），不随内容重渲染而重置。
+// prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染而重置）。
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
@@ -117,8 +99,7 @@ type prefsState struct {
 	deleteHotkey  *core.Signal[string]
 	previewHotkey *core.Signal[string]
 
-	// 快捷键录制控件（r40，替代手动文本输入）：行控件以 &ps.xxxCtl
-	// 挂入设置分区；newPrefsState 尾部构造（需引用 st 自身）
+	// 快捷键录制控件（替代手动文本输入）：行控件以 &ps.xxxCtl 挂入设置分区；newPrefsState 尾部构造（需引用 st 自身）
 	hotkeyCtl  hotkeyRecorder
 	pinCtl     hotkeyRecorder
 	deleteCtl  hotkeyRecorder
@@ -127,8 +108,7 @@ type prefsState struct {
 	// 保存结果提示
 	status *core.Signal[string]
 
-	// 立即生效回调：控件变更时触发（写盘 + 主面板刷新）。
-	// content(p) 装配为 save(p)；测试注入空操作避免写真实配置文件。
+	// 立即生效回调：控件变更时触发（写盘 + 主面板刷新）；content(p) 装配为 save(p)，测试注入空操作避免写真实配置文件。
 	onApply func()
 }
 
@@ -194,9 +174,7 @@ func (p *PopupState) openPreferences() {
 
 // ─── 样式化控件辅助（nsgo ui 包）───
 
-// switchControl macOS 原生样式开关（System 变体；无系统开关的环境
-// 自动回退到 ui 内置样式的开关）。SizeSmall 让开关在行内更小巧协调
-// （用户反馈开关偏大）。
+// switchControl macOS 原生样式开关（System 变体，无系统开关环境自动回退内置样式）；SizeSmall 行内更小巧。
 func (ps *prefsState) switchControl(sig *core.Signal[bool], testID, label string) ui.Switch {
 	return ui.Switch{
 		Checked:  sig.Get,
@@ -219,9 +197,7 @@ func (ps *prefsState) selectControl(sig *core.Signal[string], options []ui.Optio
 	}
 }
 
-// inputControl 带样式的文本输入框：编辑中只更新信号，失焦或回车才
-// 触发保存（避免每个按键写盘 + 刷新主面板）；dirty 门控避免未编辑
-// 的失焦误存。统一 120pt 宽度，行内更协调。
+// inputControl 带样式的文本输入框：编辑中只更新信号，失焦/回车才触发保存（避免每个按键写盘+刷新），dirty 门控防未编辑误存；统一 120pt 宽。
 func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label string) ui.Input {
 	dirty := false
 	apply := func() {
@@ -242,12 +218,7 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 	}
 }
 
-// content 用 nsgo 标准 ui.Settings 构建偏好设置界面。单页分组卡片
-// 布局（用户参考图）：无侧栏、无页面大标题（HideHeading，窗口标题
-// 栏已示「偏好设置」）、无分区描述文字（用户反馈「没啥用」），小节
-// 标题 + 白色圆角卡片纵向排列。控件为带样式的 Switch/Select/Input
-// （macOS 原生 NSSwitch 小号），变更立即保存生效（无保存按钮）；
-// 保存状态提示固定窗口底部（无提示时不占位）。
+// content 用 nsgo 标准 ui.Settings 构建偏好设置界面（单页分组卡片布局）；控件为 macOS 原生样式、变更立即保存生效（无保存按钮）。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
@@ -290,8 +261,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 	}
 }
 
-// categories 偏好设置分类（对照需求原文 4 分区：通用/外观/存储/
-// 快捷键设置；spec 外设置项已按需求删除）。
+// categories 偏好设置分类（对照需求 4 分区：通用/外观/存储/快捷键设置；spec 外设置项已按需求删除）。
 func (ps *prefsState) categories() []ui.SettingsCategory {
 	return []ui.SettingsCategory{
 		{
@@ -471,8 +441,7 @@ func (ps *prefsState) categories() []ui.SettingsCategory {
 	}
 }
 
-// save 解析表单并写回配置文件；数值解析失败时保留原值。
-// p 用于保存成功后触发弹窗侧 reloadSettings（即时生效）。
+// save 解析表单并写回配置文件（数值解析失败时保留原值）；p 用于保存成功后触发弹窗侧 reloadSettings。
 func (ps *prefsState) save(p *PopupState) {
 	// 窗口外的字段以当前文件为准，避免误改
 	s := settings.Load()

@@ -1,15 +1,5 @@
-// Package ui 的菜单栏图标切换（存储于设置的 MenuIcon 字段）。
-//
-// 本文件职责：按 MenuIcon 设置切换托盘图标（应用图标 / 系统剪切板图标 /
-// 剪刀图标）。main 包内嵌的 trayIconLight/trayIconDark 字节 ui 不可导入，
-// 由 app.go 经 ApplyMenuIcon 传入缓存；剪切板与剪刀两枚图标用 ASCII
-// 像素掩码渲染成 18×18 黑色带 alpha 的 PNG（模板图标，菜单栏自动适配
-// 亮暗外观）。
-// 内容清单：
-//   - ApplyMenuIcon（PopupPanel）：缓存应用图标字节并应用当前设置
-//   - applyMenuIcon（PopupState）：按 MenuIcon 切换托盘图标
-//   - renderMaskPNG / clipboardTrayIconPNG / scissorsTrayIconPNG：
-//     掩码 → PNG 渲染与 sync.Once 缓存
+// Package ui 的菜单栏图标切换：按 MenuIcon 设置切换托盘图标（应用图标/系统剪切板图标/剪刀图标）。
+// main 内嵌图标字节 ui 不可导入，由 app.go 经 ApplyMenuIcon 传入；剪切板/剪刀图标由 ASCII 掩码渲染成 18×18 模板 PNG（菜单栏自动适配亮暗）。
 package ui
 
 import (
@@ -22,8 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// ApplyMenuIcon 应用菜单栏图标设置：缓存应用图标 PNG 字节（app.go 已按
-// 系统亮暗选好）并按当前 MenuIcon 设置切换托盘图标。
+// ApplyMenuIcon 应用菜单栏图标设置：缓存应用图标 PNG 字节（app.go 已按系统亮暗选好）并按当前 MenuIcon 设置切换托盘图标。
 func (pp *PopupPanel) ApplyMenuIcon(tray *desktop.Tray, appIcon []byte) {
 	if tray != nil {
 		pp.state.tray = tray
@@ -32,9 +21,7 @@ func (pp *PopupPanel) ApplyMenuIcon(tray *desktop.Tray, appIcon []byte) {
 	pp.state.applyMenuIcon()
 }
 
-// applyMenuIcon 按 MenuIcon 设置切换托盘图标：clipboard → 系统剪切板
-// 图标、scissors → 剪刀图标（均以模板图标写入，菜单栏自动适配亮暗）；
-// 默认 app → 应用图标（非模板，与启动时行为一致）。托盘未创建时跳过。
+// applyMenuIcon 按 MenuIcon 设置切换托盘图标（clipboard/scissors 为模板图标，默认 app 用应用图标）；托盘未创建时跳过。
 func (p *PopupState) applyMenuIcon() {
 	if p.tray == nil {
 		return
@@ -54,8 +41,7 @@ func (p *PopupState) applyMenuIcon() {
 // trayIconSize 模板图标画布边长（像素）。
 const trayIconSize = 18
 
-// renderMaskPNG 把 ASCII 像素掩码渲染成 18×18 黑色带 alpha 的 PNG
-// （'#' 为实心像素、空格为透明）。模板图标由系统按外观着色，只关心轮廓。
+// renderMaskPNG 把 ASCII 像素掩码渲染成 18×18 黑色带 alpha 的 PNG（'#' 实心、空格透明）；模板图标由系统按外观着色，只关心轮廓。
 func renderMaskPNG(mask []string) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, trayIconSize, trayIconSize))
 	black := color.RGBA{A: 0xff}

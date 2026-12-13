@@ -1,25 +1,5 @@
-// Package history stores clipboard history items in a SQLite database.
-//
-// 本文件职责：历史条目数据模型（Item/ItemKind）与 SQLite 存取层（Store）。
-// 数据库文件位于用户配置目录 ~/Library/Application Support/swallowpaste/
-// history.db（打开失败降级内存库）；modernc.org/sqlite 纯 Go 驱动免 CGO。
-// Store 全方法经 mu 互斥，可安全被轮询器与 UI 并发调用。
-// 内容清单：
-//   - Item：条目模型。Kind 三类（文本/图片/文件）；图片仅存 PNG 字节与
-//     宽高；文件支持多路径（Files，\n 序列化入 file_paths 列，Paths()
-//     统一取全集）；Preview 显示标题；Hash 内容哈希（去重键，UNIQUE）；
-//     Pinned/PinKey 置顶与置顶快捷键字母；SourceApp/SourceName 来源应用
-//   - Paths()：文件条目全部路径（多文件取 Files，旧数据回退 FilePath）
-//   - OpenStore / migrate：建库建表；hasColumn 探测旧库缺列并补
-//     （pin_key、file_paths），CREATE INDEX 置顶优先+时间倒序
-//   - Record：插入或按 hash 冲突更新（updated_at 刷新、copy_count+1，
-//     置顶状态保持不变），末尾按 updated_at 裁剪超额未置顶条目
-//   - List / ListMeta / Get / GetImage：列表查询。ListMeta 不取 image
-//     blob（第十二轮内存优化：列表只拿宽高占位，图片按需 GetImage），
-//     List 仍带全量字段（预览面板用）
-//   - Delete / Clear（保留置顶）/ ClearOlderThan（删除早于截止时间的
-//     未置顶，退出清理用）/ ClearAll（全清）/ TogglePin /
-//     SetPinKey / Update（编辑器保存标题/文本/置顶键）/ Close
+// Package history 在 SQLite 中存储剪贴板历史条目（Item 模型与 Store 存取层）。
+// 数据库位于 ~/Library/Application Support/swallowpaste/history.db，打开失败降级内存库；Store 全方法经 mu 互斥，可安全并发调用。
 package history
 
 import (
@@ -34,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ItemKind identifies what an item contains.
+// ItemKind 标识条目内容类型。
 type ItemKind int
 
 const (
@@ -43,7 +23,7 @@ const (
 	KindFile                  // file URL / path
 )
 
-// Item is one clipboard history record.
+// Item 是一条剪贴板历史记录。
 type Item struct {
 	ID         int64
 	Kind       ItemKind
@@ -51,11 +31,11 @@ type Item struct {
 	ImageData  []byte // for KindImage (PNG bytes)
 	ImageW     int
 	ImageH     int
-	FilePath   string // for KindFile（多文件时的首个路径）
-	Files      []string // for KindFile：全部文件路径（单文件为 [FilePath]；第十轮问题2）
-	FileSize   int64  // for KindFile
-	Preview    string // display title (truncated text or file name)
-	Hash       string // content hash for dedup
+	FilePath   string   // for KindFile（多文件时的首个路径）
+	Files      []string // for KindFile：全部文件路径（单文件为 [FilePath]）
+	FileSize   int64    // for KindFile
+	Preview    string   // display title (truncated text or file name)
+	Hash       string   // content hash for dedup
 	Pinned     bool
 	PinKey     string // 置顶条目自定义快捷键字母（A–Z，仅置顶时有效）
 	CopyCount  int
@@ -65,8 +45,7 @@ type Item struct {
 	UpdatedAt  int64  // unix millis
 }
 
-// Paths 返回文件条目的全部本地路径（第十轮问题2：多文件全集）。
-// 多文件取 Files；单文件或旧数据回退 [FilePath]。
+// Paths 返回文件条目的全部路径：多文件取 Files，单文件或旧数据回退 [FilePath]。
 func (it Item) Paths() []string {
 	if len(it.Files) > 0 {
 		return it.Files
@@ -77,21 +56,19 @@ func (it Item) Paths() []string {
 	return []string{it.FilePath}
 }
 
-// IsMixed 报告条目是否为「文本 + 文件」混合条目（第二十八轮）：剪贴板同时
-// 含文本与文件时只记**一条**数据，文本存 Text 字段、文件路径存 Files 字段
-// （两者分开存，复制时再一起取出写回剪贴板）。纯文件条目 Text 为空。
+// IsMixed 报告「文本 + 文件」混合条目：两者分开存（文本在 Text、路径在 Files），复制时再一起写回剪贴板；纯文件条目 Text 为空。
 func (it Item) IsMixed() bool {
 	return it.Kind == KindFile && it.Text != "" && len(it.Paths()) > 0
 }
 
-// Store is a thread-safe SQLite-backed history store.
+// Store 是线程安全的 SQLite 历史存储。
 type Store struct {
 	mu  sync.Mutex
 	db  *sql.DB
 	max int
 }
 
-// OpenStore opens or creates the history database.
+// OpenStore 打开或创建历史库（用户配置目录下，建目录失败降级内存库）。
 func OpenStore(maxItems int) *Store {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -104,8 +81,7 @@ func OpenStore(maxItems int) *Store {
 	return OpenStoreAt(path, maxItems)
 }
 
-// OpenStoreAt 在指定路径打开或创建历史库（测试等需要隔离库文件的场景用；
-// 传 ":memory:" 即内存库）。
+// OpenStoreAt 在指定路径打开或创建历史库（测试等隔离场景用；传 ":memory:" 即内存库）。
 func OpenStoreAt(path string, maxItems int) *Store {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -140,14 +116,14 @@ func (s *Store) migrate() {
 	if !s.hasColumn("items", "pin_key") {
 		s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`)
 	}
-	// 迁移（第十轮问题2）：旧库无 file_paths 列时补上（多文件路径，\n 分隔）
+	// 迁移：旧库无 file_paths 列时补上（多文件路径，\n 分隔）
 	if !s.hasColumn("items", "file_paths") {
 		s.db.Exec(`ALTER TABLE items ADD COLUMN file_paths TEXT`)
 	}
 	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`)
 }
 
-// hasColumn 报告表是否存在指定列（用于旧库迁移）。
+// hasColumn 报告表是否存在指定列（旧库迁移用）。
 func (s *Store) hasColumn(table, column string) bool {
 	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
@@ -169,10 +145,10 @@ func (s *Store) hasColumn(table, column string) bool {
 	return false
 }
 
-// now returns current unix milliseconds.
+// now 返回当前 Unix 毫秒时间。
 func now() int64 { return time.Now().UnixMilli() }
 
-// joinPaths 把文件路径列表序列化为入库文本（\n 分隔，第十轮问题2）。
+// joinPaths 把路径列表序列化为入库文本（\n 分隔）。
 func joinPaths(paths []string) string { return strings.Join(paths, "\n") }
 
 // splitPaths 把入库文本反序列化为路径列表（空值返回 nil）。
@@ -183,13 +159,13 @@ func splitPaths(s string) []string {
 	return strings.Split(s, "\n")
 }
 
-// Record inserts a new item or updates an existing one (dedup by hash).
+// Record 插入新条目或按 hash 冲突更新（updated_at 刷新、copy_count+1，置顶状态不变）。
 func (s *Store) Record(it *Item) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := now()
-	// Use item's timestamps if set, otherwise use now
+	// 条目自带时间戳则用之，否则用当前时间
 	ca := it.CreatedAt
 	if ca == 0 {
 		ca = now
@@ -210,14 +186,14 @@ func (s *Store) Record(it *Item) (int64, error) {
 	}
 	id, _ := res.LastInsertId()
 
-	// Trim excess items (keep pinned + most recent max)
+	// 裁剪超额未置顶条目（保留置顶与最近 max 条）
 	s.db.Exec(`DELETE FROM items WHERE id IN (
 		SELECT id FROM items WHERE pinned = 0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?
 	)`, s.max)
 	return id, nil
 }
 
-// List returns up to limit items, pinned first then by most recent.
+// List 返回至多 limit 条，置顶优先再按时间倒序。
 func (s *Store) List(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -247,7 +223,7 @@ func (s *Store) List(limit int) []Item {
 	return items
 }
 
-// Get returns a single item by ID.
+// Get 按 ID 返回单条。
 func (s *Store) Get(id int64) (Item, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -269,9 +245,7 @@ func (s *Store) Get(id int64) (Item, bool) {
 	return it, true
 }
 
-// ListMeta returns up to limit items like List, but without the image blob
-// （第十二轮内存优化）：列表只取元数据（含 img_w/img_h 占位尺寸），
-// 避免最多 200 张图片二进制全部常驻内存；图片按需经 GetImage 加载。
+// ListMeta 类似 List 但不含 image 二进制（只取宽高占位），图片按需经 GetImage 加载，避免图片字节常驻内存。
 func (s *Store) ListMeta(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -301,8 +275,7 @@ func (s *Store) ListMeta(limit int) []Item {
 	return items
 }
 
-// GetImage loads only the image blob of one item（第十二轮内存优化）：
-// 列表渲染时按需加载，配合 ui 侧 LRU 缓存避免图片常驻。
+// GetImage 按需加载单条图片二进制（配合 UI 侧 LRU 缓存避免常驻）。
 func (s *Store) GetImage(id int64) ([]byte, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -315,23 +288,21 @@ func (s *Store) GetImage(id int64) ([]byte, bool) {
 	return img, true
 }
 
-// Delete removes an item by ID.
+// Delete 按 ID 删除条目。
 func (s *Store) Delete(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("DELETE FROM items WHERE id = ?", id)
 }
 
-// Clear removes all unpinned items.
+// Clear 清除全部未置顶条目。
 func (s *Store) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("DELETE FROM items WHERE pinned = 0")
 }
 
-// ClearOlderThan 删除 updated_at 早于 cutoffMillis 的未置顶条目（退出时
-// 按「清除天数」清理历史，需求：默认 1 天，0=全部清除走 Clear）。
-// 返回删除的条目数（RowsAffected），数据库错误时返回 0 与 error。
+// ClearOlderThan 删除 updated_at 早于 cutoffMillis 的未置顶条目（退出清理用），返回删除数。
 func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -346,14 +317,14 @@ func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
 	return n, nil
 }
 
-// ClearAll removes all items including pinned.
+// ClearAll 清除全部条目（含置顶）。
 func (s *Store) ClearAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("DELETE FROM items")
 }
 
-// TogglePin flips the pinned state of an item.
+// TogglePin 翻转置顶状态。
 func (s *Store) TogglePin(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -367,8 +338,7 @@ func (s *Store) SetPinKey(id int64, key string) {
 	s.db.Exec("UPDATE items SET pin_key = ? WHERE id = ?", key, id)
 }
 
-// Update 更新条目的标题（Preview）、文本内容与置顶键（条目编辑器保存，§8）。
-// 仅更新传入的非空字段；pinKey 为空串时清除自定义键。
+// Update 更新条目标题（Preview）、文本与置顶键（条目编辑器保存用，§8）；pinKey 为空串时清除自定义键。
 func (s *Store) Update(id int64, preview, text, pinKey string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -376,16 +346,14 @@ func (s *Store) Update(id int64, preview, text, pinKey string) {
 		preview, text, pinKey, id)
 }
 
-// Touch 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、
-// copy_count 加一，来源字段（source_app/source_name）保持不变——列表点击
-// 复制时调用（需求3：点击复制项等同于再复制一次）。
+// Touch 记一次「重新复制」：刷新 updated_at（排到列表最前）、copy_count 加一，来源字段保持不变。
 func (s *Store) Touch(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("UPDATE items SET updated_at = ?, copy_count = copy_count + 1 WHERE id = ?", now(), id)
 }
 
-// Close closes the database.
+// Close 关闭数据库。
 func (s *Store) Close() {
 	s.db.Close()
 }

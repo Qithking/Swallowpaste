@@ -1,36 +1,23 @@
 package ui
 
-// 快捷键录制控件（r40）：替代偏好设置里的手动文本输入（手动输入
-// 格式易错且无法校验——用户原话「快捷键的设置不能修改为自动录制吗」）。
-//
-// 交互：点击控件进入录制态（边框 Accent 高亮 + 提示「按下组合键…」
-// 并自聚焦），按下组合键经 core.KeyEvent.Shortcut() 捕获为
-// RegisterHotKey 形式（如 "shift+meta+k"）立即保存；Esc 取消；
-// 失焦自动退出录制态；单独修饰键等待组合完成；无修饰键的普通按键
-// 不提交（全局快捷键必须带修饰键，防误录后全局拦截普通输入）。
-//
-// 存储格式与 desktop.RegisterHotKey / driver.NormalizeKey 完全兼容：
-// 旧配置值（cmd/mod 别名形式）显示与读取不受影响（NormalizeKey 幂等）。
+// 快捷键录制控件：点击录制组合键（Esc 取消/失焦退出），格式与 desktop.RegisterHotKey 兼容；无修饰键不提交防误录。
 
 import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// hotkeyRecorder 一个快捷键的录制控件。sig 为该快捷键的编辑信号
-// （NormalizeKey 形式，空=未设置），rec 标记是否录制中。
-// Render 用指针接收者：行控件以 &ps.xxxCtl 挂入设置分区。
+// hotkeyRecorder 一个快捷键的录制控件。
 type hotkeyRecorder struct {
-	cx     *core.Scope          // rec 信号挂载作用域（构造方传入）
-	apply  func()               // 应用/保存回调（调用方包装闭包保持间接引用）
+	cx     *core.Scope          // rec 信号挂载作用域
+	apply  func()               // 保存回调（间接引用）
 	sig    *core.Signal[string] // 快捷键值
 	rec    *core.Signal[bool]   // 录制中？
 	testID string
-	ref    core.Ref // 自身引用：录制态自聚焦以接收按键
+	ref    core.Ref // 录制态自聚焦以接收按键
 }
 
-// newHotkeyRecorder 构造录制控件（rec 信号挂在调用方传入的作用域上；
-// apply 用包装闭包传入以保持间接性——onApply 会重新赋值）。
+// newHotkeyRecorder 构造录制控件。
 func newHotkeyRecorder(cx *core.Scope, apply func(), sig *core.Signal[string], testID string) hotkeyRecorder {
 	return hotkeyRecorder{
 		cx:     cx,
@@ -41,8 +28,7 @@ func newHotkeyRecorder(cx *core.Scope, apply func(), sig *core.Signal[string], t
 	}
 }
 
-// start 进入录制态并自聚焦（点击不带来键盘焦点，须显式聚焦才能收到
-// OnKeyDown）。
+// start 进入录制态并自聚焦以接收按键。
 func (r *hotkeyRecorder) start() {
 	r.rec.Set(true)
 	r.ref.Focus()
@@ -73,10 +59,7 @@ func (r *hotkeyRecorder) onKey(e core.KeyEvent) bool {
 	return true
 }
 
-// Render 录制控件按钮化两态：常态为 ui.Button ButtonSecondary 同款
-// 的低透明度填充按钮（悬停/按下经 GroupStyle 自动反馈），录制中
-// 叠加 Accent 填充与描边；文字经 ContentFunc 响应式切换提示与键帽
-// 显示（⇧⌘K 样式），颜色随录制态在 Muted/Accent 间切换。
+// Render 两态按钮：常态低透明度填充（悬停/按下经 GroupStyle 自动反馈），录制中叠加 Accent 填充与描边；文字响应式切换提示与键帽显示，颜色随录制态切换。
 func (r *hotkeyRecorder) Render(cx *core.Scope) core.Node {
 	return core.View{
 		Ref:       &r.ref,
@@ -86,10 +69,7 @@ func (r *hotkeyRecorder) Render(cx *core.Scope) core.Node {
 		OnBlur:    func() { r.rec.Set(false) },
 		OnKeyDown: r.onKey,
 		StyleFunc: func() core.Style {
-			// 按钮化样式（用户反馈不像可点击按钮）：照 ui.Button
-			// ButtonSecondary 的填充模式（文字色低透明度填充，对任何
-			// 底色都成立），悬停/按下经 GroupStyle 自动反馈；录制态
-			// 叠加 Accent 填充与描边示活跃。
+			// 照 ui.Button ButtonSecondary 的填充模式（文字色低透明度填充，对任何底色都成立），录制态叠加 Accent 填充与描边示活跃。
 			colors := ui.ColorsOf(cx)
 			rest, hover, pressed := ui.Alpha(colors.Text(), 0.08), ui.Alpha(colors.Text(), 0.12), ui.Alpha(colors.Text(), 0.18)
 			borderColor, borderWidth := core.Color(0), core.Points(0)

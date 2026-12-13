@@ -1,9 +1,5 @@
-// appicon.go 测试：cachePath 路径安全（bundleIDPattern 拒绝路径穿越）、
-// 合法 bundle id 通过、parseOSAPath 清洗 osascript 输出、findIconFile 在
-// app bundle Resources 内取最大 .icns、scanLocateApp 扫描定位并持久化
-// 扫描表（临时目录）、已有扫描表时跳过全盘扫描、PNG 集成测试（读取真实
-// 已装应用图标，本机专用）。用 setTableForTest/resetTableForTest 操控
-// 全局扫描表，避免测试触发真实扫描。
+// appicon.go 测试：cachePath 路径安全（拒绝路径穿越）、parseOSAPath 清洗、findIconFile 取最大 .icns、扫描定位与持久化、PNG 集成测试（本机专用）。
+// 用 setTableForTest/resetTableForTest 操控全局扫描表，避免测试触发真实扫描。
 package appicon
 
 import (
@@ -85,9 +81,7 @@ func TestFindIconFile(t *testing.T) {
 	}
 }
 
-// TestScanLocateApp 验证（Bug2）：本地应用目录扫描可定位 bundle id。
-// osascript "path to application" 需向目标应用发送 Apple 事件，未授权时
-// 返回 -1743（本机实测 Edge/CatPaw/RDC/微信均失败），故优先本地扫描。
+// TestScanLocateApp 验证本地应用目录扫描可定位 bundle id；osascript 需向目标应用发 Apple 事件且未授权返回 -1743，故优先本地扫描。
 func TestScanLocateApp(t *testing.T) {
 	if _, err := os.Stat("/Applications/Microsoft Edge.app"); err != nil {
 		t.Skip("本机未安装 Microsoft Edge.app，跳过")
@@ -112,9 +106,7 @@ waiting:
 	}
 }
 
-// TestScanTablePersistence 验证（第七轮问题1）：扫描表可持久化到磁盘并
-// 读回。应用目录数百个 .app 的 plutil 全盘扫描是秒级子进程风暴，跨进程
-// 持久化后重启不再重建（面板秒开的关键）。
+// TestScanTablePersistence 验证扫描表持久化往返与损坏/缺失容错：全盘扫描是秒级子进程风暴，跨进程持久化后重启不再重建（面板秒开的关键）。
 func TestScanTablePersistence(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "scan_table.json")
 	table := map[string]string{
@@ -146,8 +138,7 @@ func TestScanTablePersistence(t *testing.T) {
 	}
 }
 
-// TestPNGWithReadyTableSkipsScan 验证（第七轮问题1）：表就绪时 PNG 不再
-// 触发全盘扫描，快速返回（该 bundle 图标未生成时为 nil，行渲染不阻塞）。
+// TestPNGWithReadyTableSkipsScan 验证表就绪时 PNG 不触发全盘扫描、快速返回（该 bundle 图标未生成时为 nil，行渲染不阻塞）。
 func TestPNGWithReadyTableSkipsScan(t *testing.T) {
 	setTableForTest(map[string]string{
 		"com.test.seed": "/nonexistent/App.app", // 表命中但应用不存在 → 快速 nil
@@ -167,10 +158,7 @@ func TestPNGWithReadyTableSkipsScan(t *testing.T) {
 	}
 }
 
-// TestPNGIntegration 依赖本机 macOS 环境（osascript/sips），
-// 验证 Finder 图标可取到合法 PNG 并落缓存。
-// 扫描表异步构建（秒级，不阻塞渲染路径）：用就绪回调条件等待，首轮
-// PNG 允许返回 nil，表就绪后必须解析成功。
+// TestPNGIntegration 本机集成测试（osascript/sips）：Finder 图标可取到合法 PNG 并落缓存；扫描表异步构建，用就绪回调条件等待，首轮 PNG 允许 nil。
 func TestPNGIntegration(t *testing.T) {
 	Warmup()
 

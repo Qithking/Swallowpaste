@@ -1,16 +1,13 @@
 package ui
 
-// 第十二轮内存优化 TDD：imageCache 为图片二进制的 LRU 缓存。
-// 列表条目只存 ImageW/ImageH 元数据，图片按需经 store.GetImage 加载后
-// 缓存，避免最多 200 张图片二进制全部常驻 items signal。
+// imageCache TDD：图片二进制 LRU 缓存——列表条目只存 ImageW/ImageH 元数据，图片按需经 store.GetImage 加载后缓存，避免大量图片二进制常驻 items signal。
 
 import (
 	"sync"
 	"testing"
 )
 
-// TestImageCacheLRU 验证：未命中查询、命中不重查、访问刷新淘汰顺序、
-// 超上限淘汰最久未用、失败标记防重复查询、并发安全。
+// TestImageCacheLRU 验证：未命中查询、命中不重查、访问刷新淘汰顺序、超上限淘汰最久未用、失败标记防重复查询、并发安全。
 func TestImageCacheLRU(t *testing.T) {
 	c := newImageCache(2)
 
@@ -81,8 +78,7 @@ func TestImageCacheConcurrent(t *testing.T) {
 	}
 }
 
-// TestImageCacheClear 验证（第十六轮内存优化）：面板隐藏时清空缓存——
-// 条目、访问序与失败标记全部清空，之后 get 未命中、可重新加载。
+// TestImageCacheClear 验证面板隐藏时清空缓存：条目、访问序与失败标记全部清空，之后 get 未命中、可重新写入。
 func TestImageCacheClear(t *testing.T) {
 	c := newImageCache(4)
 	c.put(1, []byte("a"))

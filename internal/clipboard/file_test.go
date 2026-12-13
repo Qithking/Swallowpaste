@@ -1,7 +1,5 @@
-// file.go 文件 URL 提取测试：file:// 文本与 public.file-url 表示都识别为
-// KindFile 条目（其余文本仍是 KindText）、路径百分号解码、多行 URL 合并为
-// 多文件条目、混合剪贴板（文本+文件）各记一条、伴随 URL 文本并入文件条目
-// 不产重复文本条目、非法/远程/相对路径拒绝。真实文件用 t.TempDir 构造。
+// file.go 文件 URL 提取测试：file:// 文本与 public.file-url 表示识别为文件条目、路径百分号解码、多行 URL 合并多文件条目、
+// 混合剪贴板只记一条、伴随 URL 文本不产重复条目、非法/远程/相对路径拒绝。真实文件用 t.TempDir 构造。
 package clipboard
 
 import (
@@ -14,8 +12,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// extractOne 调 extractItem 并要求恰好产出一条，返回该条目（单条目场景
-// 测试辅助；第十一轮起 extractItem 返回切片）。
+// extractOne 调 extractItem 并要求恰好产出一条（单条目场景辅助）。
 func extractOne(t *testing.T, reps []core.ClipboardRepresentation) history.Item {
 	t.Helper()
 	got := extractItem(reps)
@@ -76,8 +73,7 @@ func TestExtractFileURLRepresentation(t *testing.T) {
 		t.Errorf("item = %+v", item)
 	}
 
-	// 二进制 plist 形式的 file-url（bplist 开头）不可解析，且无其他可提取
-	// 表示时整体跳过
+	// 二进制 plist 形式的 file-url 不可解析，无其他可提取表示时整体跳过
 	if got := extractItem([]core.ClipboardRepresentation{
 		{Type: "public.file-url", Data: []byte("bplist00...\x00\x01")},
 	}); len(got) > 0 {
@@ -115,9 +111,7 @@ func TestBuildFileItem(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMultiFiles 验证（第十轮问题2）：Finder 复制多个文件时
-// NSPasteboard 有多个 item（各含 public.file-url），extractItems 应收集
-// 全部路径为一个 KindFile 条目（FilePath=首个，Files=全集，去重保序）。
+// TestExtractItemsMultiFiles 验证 Finder 多文件复制（多个 item 各含 public.file-url）收集为一条文件条目（去重保序）。
 func TestExtractItemsMultiFiles(t *testing.T) {
 	items := []core.ClipboardItem{
 		{Representations: []core.ClipboardRepresentation{
@@ -158,8 +152,7 @@ func TestExtractItemsMultiFiles(t *testing.T) {
 	}
 }
 
-// TestExtractItemsSingleFileText 验证（回归）：单行 file:// 文本仍识别为
-// 单文件条目，Files 回填 [FilePath]。
+// TestExtractItemsSingleFileText 回归验证：单行 file:// 文本仍识别为单文件条目，Files 回填 [FilePath]。
 func TestExtractItemsSingleFileText(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -178,10 +171,7 @@ func TestExtractItemsSingleFileText(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMultiFileCRSeparatedNames 验证（第二十九轮）：访达复制多个
-// 文件时，剪贴板文本表示是**用回车 \r 分隔**的文件名列表（不是 \n）——
-// 必须被识别为「文件伴随表示」而抑制，否则会误判成「文本 + 文件」混合条目
-// （列表出现文件名行、预览出现 4 行）。
+// TestExtractItemsMultiFileCRSeparatedNames 验证访达多文件复制的文本表示是 \r 分隔的文件名列表，应被抑制而非误判为混合条目。
 func TestExtractItemsMultiFileCRSeparatedNames(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{
 		{Representations: []core.ClipboardRepresentation{
@@ -211,9 +201,7 @@ func TestExtractItemsMultiFileCRSeparatedNames(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMixedTextAndFiles 验证（第二十八轮）：一次复制只产生一条
-// 数据——剪贴板同时含独立文本与多个文件时只记**一条**条目：Kind=KindFile，
-// 文本存 Text 字段、文件路径存 Files 字段（后端分开存，复制时再一起取出）。
+// TestExtractItemsMixedTextAndFiles 验证独立文本与多文件并存只记一条混合条目（文本存 Text、路径存 Files）。
 func TestExtractItemsMixedTextAndFiles(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{
 		{Representations: []core.ClipboardRepresentation{
@@ -236,7 +224,7 @@ func TestExtractItemsMixedTextAndFiles(t *testing.T) {
 		got[0].Files[0] != "/tmp/report-a.pdf" || got[0].Files[1] != "/tmp/report-b.pdf" {
 		t.Fatalf("条目应收集全部文件路径，got %+v", got)
 	}
-	// 混合条目：文本与文件同存一条（第二十八轮）
+	// 混合条目：文本与文件同存一条
 	if got[0].Text != "项目说明文档" {
 		t.Fatalf("Text = %q, want 独立文本 %q", got[0].Text, "项目说明文档")
 	}
@@ -245,8 +233,7 @@ func TestExtractItemsMixedTextAndFiles(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMixedSingleFile 验证（第二十八轮）：文本 + 单文件同样记
-// 一条混合条目（文本存 Text、路径存 Files），不额外记文本条目。
+// TestExtractItemsMixedSingleFile 验证文本 + 单文件同样记一条混合条目。
 func TestExtractItemsMixedSingleFile(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -265,9 +252,7 @@ func TestExtractItemsMixedSingleFile(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMixedStripsFileReps 验证（第二十八轮）：文本里夹带
-// file:// URL 行或与文件路径相同的行时，这些属于「文件表示」应被剔除，
-// 剩下的才是用户复制的独立文本（混合条目的文本部分）。
+// TestExtractItemsMixedStripsFileReps 验证 file:// 行与文件路径行属「文件表示」应剔除，剩下才是独立文本。
 func TestExtractItemsMixedStripsFileReps(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -283,7 +268,7 @@ func TestExtractItemsMixedStripsFileReps(t *testing.T) {
 	}
 }
 
-// TestExtractItemsPureTextUnchanged 验证（回归）：无文件时仍是纯文本条目。
+// TestExtractItemsPureTextUnchanged 回归验证：无文件时仍是纯文本条目。
 func TestExtractItemsPureTextUnchanged(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -295,9 +280,7 @@ func TestExtractItemsPureTextUnchanged(t *testing.T) {
 	}
 }
 
-// TestExtractItemsTextWithFileRep 验证（单文件变体，第二十八轮）：文本与
-// 单个 file-url 同剪贴板时只记**一条**条目（混合条目：文本存 Text、路径存
-// Files）——一次复制只产生一条数据（需求）。
+// TestExtractItemsTextWithFileRep 验证文本与单 file-url 共存只记一条混合条目（一次复制只产生一条数据）。
 func TestExtractItemsTextWithFileRep(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
@@ -319,10 +302,7 @@ func TestExtractItemsTextWithFileRep(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMultiFileNamesConcatText 验证：访达/微信多文件复制时，剪贴板
-// 文本表示是文件名无分隔符拼接（"Maccy.app.zippreview_png.png"），每个 item
-// 也各带自己那份文件名文本——两种形态都只记一条多文件条目（全路径集合），
-// 不额外记文件名文本条目（需求：每次复制只产生一条数据）。
+// TestExtractItemsMultiFileNamesConcatText 验证多文件复制文本为文件名拼接或各 item 自带文件名的两种形态都只记一条。
 func TestExtractItemsMultiFileNamesConcatText(t *testing.T) {
 	// 形态1：文本是所有文件名无分隔符拼接
 	got := extractItems([]core.ClipboardItem{
@@ -360,9 +340,7 @@ func TestExtractItemsMultiFileNamesConcatText(t *testing.T) {
 	}
 }
 
-// TestExtractItemsMultiFileSecondPollNoTextEntry 验证：访达多文件复制可能
-// 分两次写入剪贴板（先文件引用、后附带文件名文本）——第二次轮询不得新增
-// 文件名文本条目，否则一次复制在列表里会出现两条。
+// TestExtractItemsMultiFileSecondPollNoTextEntry 验证访达分两次写入剪贴板（先文件引用、后附带文件名文本）时第二次轮询不新增文本条目。
 func TestExtractItemsMultiFileSecondPollNoTextEntry(t *testing.T) {
 	// 第一次：只有文件引用
 	first := extractItems([]core.ClipboardItem{
@@ -391,11 +369,7 @@ func TestExtractItemsMultiFileSecondPollNoTextEntry(t *testing.T) {
 	}
 }
 
-// ─── 第十四轮（TDD 红灯）───
-
-// TestResolveInodeAlias 验证（第十四轮需求）：macOS 内核文件引用路径
-// （/.file/id=<inode>，微信等应用写入剪贴板的 file URL 形式）解析为真实
-// 文件系统全路径；非引用路径与解析失败（文件已删除等）原样返回。
+// TestResolveInodeAlias 验证内核文件引用路径解析为真实全路径；非引用路径与解析失败原样返回。
 func TestResolveInodeAlias(t *testing.T) {
 	// 非内核引用路径：原样返回（不触碰文件系统）
 	if got := resolveInodeAlias("/tmp/a.txt"); got != "/tmp/a.txt" {
@@ -408,9 +382,7 @@ func TestResolveInodeAlias(t *testing.T) {
 		t.Fatalf("不可解析的引用路径应回退原地址，got %q", got)
 	}
 
-	// 内核调用链验证：realPathViaFGetpath 对真实存在的文件返回其真实路径
-	// （覆盖 open + fcntl(F_GETPATH) 主路径；/.file/id= 的真实解析由同一
-	// 内核调用完成，真实 inode 别名无法在单测构造，交用户实测微信复制）
+	// 内核调用链验证：realPathViaFGetpath 对真实文件返回真实路径（真实 inode 别名无法在单测构造）
 	dir := t.TempDir()
 	path := filepath.Join(dir, "真实文件.docx")
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
@@ -420,8 +392,7 @@ func TestResolveInodeAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fcntl F_GETPATH 不应报错: %v", err)
 	}
-	// F_GETPATH 返回物理路径（/var/folders 是 /private/var/folders 的
-	// 软链），与 EvalSymlinks 的结果语义一致
+	// F_GETPATH 返回物理路径（/var/folders 是软链），与 EvalSymlinks 语义一致
 	want, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
@@ -436,8 +407,7 @@ func TestResolveInodeAlias(t *testing.T) {
 	}
 }
 
-// TestExtractItemsInodeAliasFileURL 验证（第十四轮需求）：内核引用 file URL
-// 无法解析时仍产出文件条目并保留原地址（显示层负责隐藏内部 id）。
+// TestExtractItemsInodeAliasFileURL 验证引用 URL 无法解析时仍产出文件条目并保留原地址（显示层负责隐藏内部 id）。
 func TestExtractItemsInodeAliasFileURL(t *testing.T) {
 	got := extractItems([]core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{

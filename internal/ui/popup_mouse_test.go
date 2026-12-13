@@ -1,18 +1,6 @@
 package ui
 
-// 第三十一轮（r31）回归测试：
-//
-// 1. 主面板透明度：衬底不透明度 0.55 → 0.35（用户要求「透明度再高一些」，
-//    澄清为「更透，能看到壁纸」）。
-// 2. 鼠标在复制列表项上左右移动：移动方向与菜单/主面板对齐方向一致时
-//    （即推向预览将要出现的那一侧），自动展开预览面板。
-//
-// 第三十二轮（r32）优化：原判定用「累计位移 + 20pt 阈值」，鼠标随便在
-// 列表上晃一下就会展开。改为：
-//   - 净位移（以进入该行时的位置为锚点，来回移动互相抵消）
-//   - 阈值提高到 60pt（主列宽 350pt 的 1/6，明确的推动意图）
-//   - 垂直偏移超过 20pt 视为纵向浏览列表 → 重新锚定
-//   - 换行（进入另一行）重新锚定
+// 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板衬底不透明度约 0.90。
 
 import (
 	"testing"
@@ -28,8 +16,7 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证：主面板衬底不透明度约 0.90
-// （r44 用户手调：0.88 → 0.90）。
+// TestPanelTintMoreTransparent 验证面板衬底不透明度约 0.90。
 func TestPanelTintMoreTransparent(t *testing.T) {
 	if a := colorAlpha(panelTintLight); a < 0.89 || a > 0.91 {
 		t.Fatalf("亮色衬底透明度应约 0.90，got %.3f", a)
@@ -51,11 +38,7 @@ func newMouseTestPopup(t *testing.T) (*PopupState, *nsgotest.App) {
 	return st, app
 }
 
-// TestMousePushExpandsPreview 验证（r31 需求2 / r32 优化）：鼠标在列表项上
-// 朝预览将要出现的一侧**推动足够距离**时，自动展开预览面板。
-//
-// 方向规则：alignRight=false（左对齐，预览列在主列左侧）→ 向左推动触发；
-// alignRight=true（右对齐，预览列在主列右侧）→ 向右推动触发。
+// TestMousePushExpandsPreview 验证：鼠标在列表项上朝预览将要出现的一侧推动足够距离时自动展开预览面板。方向规则：左对齐（预览列在主列左侧）向左推动触发，右对齐（预览列在主列右侧）向右推动触发。
 func TestMousePushExpandsPreview(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -74,8 +57,7 @@ func TestMousePushExpandsPreview(t *testing.T) {
 	}
 }
 
-// TestMouseSmallMoveDoesNotExpand 验证（r32 优化）：随手在列表项上移动
-// 一点点（远小于 60pt 阈值）不应展开预览。
+// TestMouseSmallMoveDoesNotExpand 验证：随手在列表项上小幅移动（远小于 60pt 阈值）不应展开预览。
 func TestMouseSmallMoveDoesNotExpand(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -94,8 +76,7 @@ func TestMouseSmallMoveDoesNotExpand(t *testing.T) {
 	}
 }
 
-// TestMouseWrongDirectionDoesNotExpand 验证（r31 需求2）：推动方向与预览
-// 将要出现的一侧相反时，不展开预览。
+// TestMouseWrongDirectionDoesNotExpand 验证：推动方向与预览将要出现的一侧相反时，不展开预览。
 func TestMouseWrongDirectionDoesNotExpand(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -114,8 +95,7 @@ func TestMouseWrongDirectionDoesNotExpand(t *testing.T) {
 	}
 }
 
-// TestMousePushRightAlignedExpandsPreview 验证（r31 需求2）：右对齐时
-// （图标在屏幕左半区，预览列在主列右侧）向右推动才展开预览。
+// TestMousePushRightAlignedExpandsPreview 验证：右对齐时（图标在屏幕左半区，预览列在主列右侧）向右推动才展开预览。
 func TestMousePushRightAlignedExpandsPreview(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -133,8 +113,7 @@ func TestMousePushRightAlignedExpandsPreview(t *testing.T) {
 	}
 }
 
-// TestMouseBackAndForthDoesNotExpand 验证（r32 优化）：净位移判定——来回
-// 推动总距离够但净位移不够，不应展开（累计位移会误触发）。
+// TestMouseBackAndForthDoesNotExpand 验证净位移判定：来回推动总距离够但净位移不够，不应展开（累计位移判定会误触发）。
 func TestMouseBackAndForthDoesNotExpand(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -154,8 +133,7 @@ func TestMouseBackAndForthDoesNotExpand(t *testing.T) {
 	}
 }
 
-// TestMouseVerticalBrowsingDoesNotExpand 验证（r32 优化）：纵向浏览列表
-// （垂直偏移超过容差）视为浏览而非推动，重新锚定，不展开预览。
+// TestMouseVerticalBrowsingDoesNotExpand 验证：纵向浏览列表（垂直偏移超过容差）视为浏览而非推动，重新锚定，不展开预览。
 func TestMouseVerticalBrowsingDoesNotExpand(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -174,8 +152,7 @@ func TestMouseVerticalBrowsingDoesNotExpand(t *testing.T) {
 	}
 }
 
-// TestMouseEnterResetsAnchor 验证（r32 优化）：进入新行时锚点重置——换行
-// 浏览不会被当成一次连续推动。
+// TestMouseEnterResetsAnchor 验证：进入新行时锚点重置——换行浏览不会被当成一次连续推动。
 func TestMouseEnterResetsAnchor(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -196,8 +173,7 @@ func TestMouseEnterResetsAnchor(t *testing.T) {
 	}
 }
 
-// TestRowViewsHaveMouseMoveHandler 验证（r31 需求2）：文本行与图片行都挂上
-// 鼠标移动回调——否则横向移动不会触发自动展开。
+// TestRowViewsHaveMouseMoveHandler 验证：文本行、文件行与图片行都挂上鼠标移动回调，否则横向移动不会触发自动展开。
 func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	// 图片行会异步取图片二进制：需要真实 store（HOME 指向临时目录隔离）
 	t.Setenv("HOME", t.TempDir())
@@ -223,11 +199,9 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	}
 }
 
-// ─── 需求第5条完善：预览展开后反方向推动关闭预览 ───
+// ─── 预览展开后反方向推动关闭预览 ───
 
-// TestMousePushOppositeDirectionClosesPreview 验证（需求第5条完善）：
-// 预览已展开时，朝**反方向**（远离预览列）推动足够距离 → 关闭预览。
-// 左对齐时预览在主列左侧，向右推动 → 关闭。
+// TestMousePushOppositeDirectionClosesPreview 验证：预览已展开时，朝反方向（远离预览列）推动足够距离 → 关闭；左对齐时预览在主列左侧，向右推动关闭。
 func TestMousePushOppositeDirectionClosesPreview(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -247,8 +221,7 @@ func TestMousePushOppositeDirectionClosesPreview(t *testing.T) {
 	}
 }
 
-// TestMousePushOppositeDirectionClosesRightAligned 验证（需求第5条完善）：
-// 右对齐时预览在主列右侧，向左推动（反方向）→ 关闭。
+// TestMousePushOppositeDirectionClosesRightAligned 验证：右对齐时预览在主列右侧，向左推动（反方向）关闭。
 func TestMousePushOppositeDirectionClosesRightAligned(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")
@@ -268,8 +241,7 @@ func TestMousePushOppositeDirectionClosesRightAligned(t *testing.T) {
 	}
 }
 
-// TestMouseSmallMoveDoesNotClosePreview 验证（需求第5条完善）：
-// 预览已展开时，小幅移动（远小于阈值）不应关闭。
+// TestMouseSmallMoveDoesNotClosePreview 验证：预览已展开时，小幅移动（远小于阈值）不应关闭。
 func TestMouseSmallMoveDoesNotClosePreview(t *testing.T) {
 	st, app := newMouseTestPopup(t)
 	item := testItem(1, "条目甲")

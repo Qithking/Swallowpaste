@@ -11,10 +11,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// TestExtractItemsFileURLWithCompanionFileName 验证：剪贴板同时含文件 URL
-// 与同名文件名字本（Finder/微信复制文件时的伴随表示）时，只产出一条文件
-// 条目（全路径），不额外记一条文件名文本条目——否则列表同一行会出现
-// 「id 一行 + 文件名一行」。
+// TestExtractItemsFileURLWithCompanionFileName 验证文件 URL 与同名文件名文本共存只产出一条文件条目（全路径），不单记文件名。
 func TestExtractItemsFileURLWithCompanionFileName(t *testing.T) {
 	path := "/tmp/测试 文档.docx"
 	got := extractItems([]core.ClipboardItem{{
@@ -34,8 +31,7 @@ func TestExtractItemsFileURLWithCompanionFileName(t *testing.T) {
 	}
 }
 
-// TestExtractItemsFileURLWithUnrelatedText 验证：文件 URL 与无关文本共存时
-// 只记文件条目（一次复制只产生一条数据）——文件存在时不再额外记文本条目。
+// TestExtractItemsFileURLWithUnrelatedText 验证文件 URL 与无关文本共存只记文件条目。
 func TestExtractItemsFileURLWithUnrelatedText(t *testing.T) {
 	path := "/tmp/a.docx"
 	got := extractItems([]core.ClipboardItem{{
@@ -52,8 +48,7 @@ func TestExtractItemsFileURLWithUnrelatedText(t *testing.T) {
 	}
 }
 
-// TestResolveFileReferencePathUnresolvable 验证：无法解析的引用路径返回空串
-//（调用方据此回退占位显示，绝不把 /.file/id= 内部地址暴露给用户）。
+// TestResolveFileReferencePathUnresolvable 验证无法解析的引用路径返回空串（绝不暴露 /.file/id= 内部地址）。
 func TestResolveFileReferencePathUnresolvable(t *testing.T) {
 	if got := ResolveFileReferencePath("/.file/id=999999999.1"); got != "" {
 		t.Fatalf("无法解析的引用路径应返回空串，got %q", got)

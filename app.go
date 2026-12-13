@@ -1,6 +1,5 @@
-// Command swallowpaste is a macOS clipboard history manager built with NSGo.
-// It follows the Maccy UI interaction model: tray icon, popup with search,
-// history list, preview sidebar, and keyboard-first navigation.
+// Command swallowpaste 是基于 NSGo 的 macOS 剪贴板历史管理器：
+// 托盘图标 + 弹出面板（搜索/历史列表/预览侧栏），键盘优先操作。
 package main
 
 import (
@@ -24,41 +23,33 @@ var trayIconLight []byte
 var trayIconDark []byte
 
 func main() {
-	// HideDock starts the app out of the Dock (equivalent to LSUIElement=true).
-	// This is a tray-only app — no Dock icon, no main window.
+	// HideDock 使应用不出现在 Dock（等价 LSUIElement=true），纯托盘应用
 	nsgo.Run(func(cx *core.Scope) {
-		// Load settings
+		// 加载设置
 		s := settings.Load()
 
-		// Open history database
+		// 打开历史库
 		store := history.OpenStore(s.MaxItems)
 
-		// Keep the app running after all windows close (tray app)
+		// 所有窗口关闭后保持运行（托盘应用）
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 
-		// Build the popup panel (hidden initially)
+		// 构建弹出面板（初始隐藏）
 		panel := ui.NewPopupPanel(cx, store, s)
 
-		// 启动预热应用图标扫描表：优先毫秒级读持久化 JSON，无则后台
-		// 全盘扫描（秒级），不阻塞主线程；就绪回调触发 UI 补画图标
+		// 预热应用图标扫描表：优先毫秒级读持久化 JSON，否则后台全盘扫描，不阻塞主线程
 		appicon.Warmup()
 
-		// Start clipboard poller — refresh the popup's item list
-		// whenever a new item is recorded
+		// 启动剪贴板轮询器：有新条目入库后刷新面板列表
 		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext)
 
-		// Choose tray icon by system appearance
+		// 按系统外观选择托盘图标
 		icon := trayIconLight
 		if cx.Dark() {
 			icon = trayIconDark
 		}
 
-		// Create tray icon with custom Swallowpaste PNG icon.
-		// 不使用 Panel 托管模式（平台 showAt(trayID) 沿图标居中显示面板，
-		// 再经 watchShown→AfterFunc(0) 异步重摆，产生居中→左对齐的跳动）。
-		// 改用 OnClick 手动 Toggle：clicked() 先更新 tray.bounds 再调
-		// OnClick → Toggle → showAligned → ShowAt(alignedAnchor)，面板
-		// 从隐藏直接以正确左/右对齐位置显示，无跳动。
+		// 不用 Panel 托管模式（showAt 沿图标居中→异步重摆有跳动），OnClick 手动 Toggle 使面板直接以对齐位置显示
 		tray := desktop.NewTray(cx, desktop.TrayOptions{
 			Icon:     icon,
 			Template: false,
@@ -69,19 +60,17 @@ func main() {
 			},
 		})
 
-		// 面板显示时对齐托盘图标下方（用户要求）
+		// 面板显示时对齐托盘图标下方
 		panel.SetTray(tray)
 
-		// 应用菜单栏图标设置（MenuIcon：应用图标/系统剪切板图标/剪刀图标），
-		// 并把亮暗适配后的应用图标字节缓存进 ui，切换回「应用图标」时用
+		// 应用菜单栏图标设置，并缓存亮暗适配后的应用图标字节供切换回「应用图标」用
 		panel.ApplyMenuIcon(tray, icon)
 
-		// 暂停状态变化时更新托盘 Tooltip（规范 §3 禁用态）
+		// 暂停状态变化时更新托盘 Tooltip（禁用态提示）
 		baseTooltip := "Swallowpaste — clipboard history"
 		panel.UpdateTrayIcon(tray, baseTooltip)
 
-		// Register global hotkey (default ⇧⌘C)
-		// 规范 §11：回调驱动 toggle / cycle 状态机
+		// 注册全局热键（默认 ⇧⌘C），回调驱动 toggle/cycle 状态机
 		desktop.RegisterHotKey(cx, s.Hotkey(), func() {
 			panel.OnHotKey()
 		})

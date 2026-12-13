@@ -7,12 +7,10 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// TestMain gives the platform the main thread under nsgo test -target.
+// TestMain 在 nsgo test -target 下把主线程让给平台。
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
-// TestSmoke is a basic smoke test that the app's root function builds
-// without panicking. The full app requires macOS pasteboard and tray APIs
-// not available in test mode.
+// TestSmoke 冒烟测试：根函数构建不 panic（完整应用依赖 macOS 剪贴板与托盘 API，测试模式不可用）。
 func TestSmoke(t *testing.T) {
 	root := func(cx *core.Scope) core.Node {
 		return core.Text{Content: "Swallowpaste", TestID: "title"}

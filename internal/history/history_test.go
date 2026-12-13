@@ -1,9 +1,6 @@
 // history.go Store 全功能测试（内存 SQLite，newTestStore 辅助建库）：
-// 记录去重（同 hash 刷新 updated_at、copy_count+1、置顶保持）、列表排序
-// （置顶优先 + 时间倒序）、条数上限与超额裁剪（保留置顶）、列表元数据
-// 不含图片二进制（ListMeta/List 分离）、删除/单条获取/清空（保留置顶）/
-// 全清、条目更新（编辑器保存）与置顶键（分配/清除）、图片二进制按需存取
-// （GetImage）、多文件条目（Files 序列化往返）。
+// 覆盖记录去重与时间戳刷新、列表排序与条数裁剪（保留置顶）、ListMeta/List 分离、
+// 删除清空（保留置顶）、条目更新与置顶键、图片按需存取、多文件往返。
 package history
 
 import (
@@ -89,22 +86,20 @@ func TestRecordUpdatesTimestamp(t *testing.T) {
 	}
 	s.Record(item)
 
-	// Record again after a moment
+	// 再次记录
 	s.Record(item)
 
 	items := s.List(200)
 	if len(items) != 1 {
 		t.Fatalf("expected 1 item, got %d", len(items))
 	}
-	// updated_at should be >= created_at
+	// updated_at 应 >= created_at
 	if items[0].UpdatedAt < items[0].CreatedAt {
 		t.Errorf("updated_at (%d) < created_at (%d)", items[0].UpdatedAt, items[0].CreatedAt)
 	}
 }
 
-// TestTouchRefreshesTimeAndCount 验证「重新复制」语义：Touch 刷新
-// updated_at、copy_count 加一，条目按时间排到列表最前，来源字段不变
-// （需求3：点击复制列表中的复制项，等同于再复制一次）。
+// TestTouchRefreshesTimeAndCount 验证「重新复制」语义：Touch 刷新 updated_at、copy_count 加一、条目排到最前、来源字段不变。
 func TestTouchRefreshesTimeAndCount(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
@@ -160,7 +155,7 @@ func TestListOrdering(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
 
-	// Insert items in order, with distinct timestamps
+	// 按顺序插入带不同时间戳的条目
 	for i := 0; i < 5; i++ {
 		s.Record(&Item{
 			Kind:      KindText,
@@ -176,7 +171,7 @@ func TestListOrdering(t *testing.T) {
 	if len(items) != 5 {
 		t.Fatalf("expected 5 items, got %d", len(items))
 	}
-	// Most recent first (highest updated_at)
+	// 最新在前
 	if items[0].Hash != "hashE" {
 		t.Errorf("expected first item hash=hashE, got %q", items[0].Hash)
 	}
@@ -259,14 +254,14 @@ func TestTogglePin(t *testing.T) {
 		Hash:    "pin-hash",
 	})
 
-	// Pin
+	// 置顶
 	s.TogglePin(id)
 	it, _ := s.Get(id)
 	if !it.Pinned {
 		t.Fatal("expected item to be pinned")
 	}
 
-	// Unpin
+	// 取消置顶
 	s.TogglePin(id)
 	it, _ = s.Get(id)
 	if it.Pinned {
@@ -317,16 +312,16 @@ func TestListPinnedFirst(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
 
-	// Insert 3 items
+	// 插入 3 条
 	id1, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
 	s.Record(&Item{Kind: KindText, Text: "b", Preview: "b", Hash: "h2"})
 	s.Record(&Item{Kind: KindText, Text: "c", Preview: "c", Hash: "h3"})
 
-	// Pin the first (oldest) item
+	// 置顶最早一条
 	s.TogglePin(id1)
 
 	items := s.List(200)
-	// Pinned item should be first despite being oldest
+	// 置顶条目应排最前（尽管最旧）
 	if items[0].Hash != "h1" {
 		t.Errorf("expected pinned item first, got %q", items[0].Hash)
 	}
@@ -339,7 +334,7 @@ func TestClear(t *testing.T) {
 	id1, _ := s.Record(&Item{Kind: KindText, Text: "a", Preview: "a", Hash: "h1"})
 	s.Record(&Item{Kind: KindText, Text: "b", Preview: "b", Hash: "h2"})
 
-	// Pin one
+	// 置顶一条
 	s.TogglePin(id1)
 
 	s.Clear()
@@ -369,8 +364,7 @@ func TestClearAll(t *testing.T) {
 	}
 }
 
-// TestClearOlderThan 验证退出清理语义：只删除 updated_at 早于截止时间的
-// 未置顶条目，置顶条目与较新的未置顶条目保留。
+// TestClearOlderThan 验证退出清理语义：只删早于截止时间的未置顶条目，置顶与较新的保留。
 func TestClearOlderThan(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
@@ -418,7 +412,7 @@ func TestTrimExcess(t *testing.T) {
 	}
 
 	items := s.List(200)
-	// Should only have 3 (the most recent: C, D, E)
+	// 只保留最近 3 条（C、D、E）
 	if len(items) != 3 {
 		t.Fatalf("expected 3 items after trim, got %d", len(items))
 	}
@@ -441,11 +435,11 @@ func TestTrimKeepsPinned(t *testing.T) {
 	s := newTestStore(t, 2) // keep 2 unpinned
 	defer s.Close()
 
-	// Insert and pin first item
+	// 插入并置顶第一条
 	id1, _ := s.Record(&Item{Kind: KindText, Text: "pinned", Preview: "pinned", Hash: "h1"})
 	s.TogglePin(id1)
 
-	// Insert 4 more (unpinned) — only 2 should survive
+	// 再插入 4 条未置顶——只保留 2 条
 	for i := 0; i < 4; i++ {
 		s.Record(&Item{
 			Kind:    KindText,
@@ -460,14 +454,13 @@ func TestTrimKeepsPinned(t *testing.T) {
 	if len(items) != 3 {
 		t.Fatalf("expected 3 items (1 pinned + 2 unpinned), got %d", len(items))
 	}
-	// First should be pinned
+	// 首条应为置顶
 	if !items[0].Pinned {
 		t.Error("expected first item to be pinned")
 	}
 }
 
-// TestUpdate 验证条目编辑器的 Update 方法（§8）：
-// 更新标题、内容与置顶键后，查询结果应反映新值。
+// TestUpdate 验证条目编辑器的 Update（§8）：更新标题、内容与置顶键后查询应反映新值。
 func TestUpdate(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
@@ -511,9 +504,7 @@ func TestUpdateClearPinKey(t *testing.T) {
 	}
 }
 
-// TestListMetaNoImageData 验证（第十二轮内存优化）：ListMeta 返回条目
-// 含除 image 二进制外的全部元数据（含 img_w/img_h 占位尺寸），列表渲染
-// 不再把最多 200 张图片二进制全部载入内存。
+// TestListMetaNoImageData 验证 ListMeta 不含 image 二进制（仅宽高占位），列表渲染不再全量载入图片。
 func TestListMetaNoImageData(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()
@@ -552,7 +543,7 @@ func TestListMetaNoImageData(t *testing.T) {
 	}
 }
 
-// TestGetImage 验证（第十二轮内存优化）：GetImage 仅按需加载单条图片二进制。
+// TestGetImage 验证 GetImage 仅按需加载单条图片二进制。
 func TestGetImage(t *testing.T) {
 	s := newTestStore(t, 200)
 	defer s.Close()

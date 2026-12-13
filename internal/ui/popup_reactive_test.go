@@ -1,19 +1,6 @@
 package ui
 
-// 第六轮 bug 回归测试（TDD 红灯）：
-//
-// Bug3（快捷键徽章重复）：base.List 的 cell 按位置复用且 Row 只在 cell
-// 创建时执行一次（core/list.go newCell 的 t.within 无 renderEffect），
-// 数据变化后行内容与徽章停留在创建时的快照，出现「前几行重复快捷键 /
-// 新条目不显示」。
-//
-// Bug4（预览按钮无效）：窗口内容函数只挂载一次（core/element.go
-// Func.Render 直接调用），buildContent 中 preview.Get() 是非响应读取，
-// preview 信号变化不触发重建。
-//
-// Bug1（托盘对齐回退）：托盘 ClickBounds 首次原生点击前不可用
-// （core/window.go），showAligned 回退到系统默认窗口位置（居中偏左），
-// 应回退到主显示器可见区域右上角（贴菜单栏下缘，托盘图标所在侧）。
+// 弹窗响应式回归测试：列表 cell 复用后内容刷新、preview/settings 信号变化触发重建、悬停预览跟随、锚点反推对齐、拖动高度与搜索/编辑/剪贴板等状态交互。
 
 import (
 	"bytes"
@@ -36,8 +23,7 @@ import (
 
 // newTestPopupState 构造仅含列表渲染所需字段的最小 PopupState。
 func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
-	// settingsSig 与 s 保持一致：buildContent 跟踪读取该信号（第九轮：
-	// 设置保存后整体重建），测试环境无 reloadSettings 写入路径
+	// settingsSig 与 s 保持一致：buildContent 跟踪读取该信号（设置保存后整体重建），测试环境无 reloadSettings 写入路径
 	s := settings.Settings{ShowAppIcons: false, PopupWidth: 350}
 	return &PopupState{
 		cx:       cx,
@@ -45,18 +31,17 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
 		s:           s,
 		settingsSig: core.NewSignal(cx, s),
-		// 面板最大高度信号（第十七轮）：buildContent 内容根 MaxHeight 跟踪读，
-		// 测试设置未配 PopupHeight，钳到下限 240（不影响内容布局断言）
-		panelH:    core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-		dark:      cx.Dark(),
-		items:     core.NewSignalFunc(cx, items, nil),
-		search:    core.NewSignal(cx, ""),
-		preview:   core.NewSignal(cx, false),
+		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
+		panelH:     core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		dark:       cx.Dark(),
+		items:      core.NewSignalFunc(cx, items, nil),
+		search:     core.NewSignal(cx, ""),
+		preview:    core.NewSignal(cx, false),
 		alignRight: core.NewSignal(cx, false),
-		iconReady: core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump: core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
-		imgBump:   core.NewSignal(cx, 0),     // imageData 跟踪读取（第十二轮懒加载）
-		imgCache:  newImageCache(imageCacheMax),
+		iconReady:  core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump:  core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		imgBump:    core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
+		imgCache:   newImageCache(imageCacheMax),
 	}
 }
 
@@ -64,9 +49,7 @@ func testItem(id int64, preview string) history.Item {
 	return history.Item{ID: id, Kind: history.KindText, Preview: preview, Text: preview}
 }
 
-// TestListRowUpdatesOnInsert 验证（Bug3）：数据变化后列表各行内容跟随更新。
-// 场景贴近真实：条目数达到上限后 count 恒定，新条目插入到最前并把末条
-// 挤出 → 所有 cell 按位置复用，行内容必须跟随当前数据刷新。
+// TestListRowUpdatesOnInsert 验证：数据变化后列表各行内容跟随更新——条目数达上限后 count 恒定，新条目插入最前把末条挤出，所有 cell 按位置复用，行内容必须跟随当前数据刷新。
 func TestListRowUpdatesOnInsert(t *testing.T) {
 	var items *core.Signal[[]history.Item]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -97,7 +80,7 @@ func TestListRowUpdatesOnInsert(t *testing.T) {
 	}
 }
 
-// TestPreviewToggleReacts 验证（Bug4）：点击预览按钮后左侧预览面板出现。
+// TestPreviewToggleReacts 验证：点击预览按钮后左侧预览面板出现。
 func TestPreviewToggleReacts(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{testItem(1, "预览条目")})
@@ -117,9 +100,7 @@ func TestPreviewToggleReacts(t *testing.T) {
 	}
 }
 
-// TestPreviewFollowsHover 验证（第七轮问题3）：预览面板打开时，鼠标悬停
-// 复制列表某行后预览应显示该行内容；且预览正文文本与列表行预览不同，
-// 保证断言只命中预览正文。
+// TestPreviewFollowsHover 验证：预览面板打开时鼠标悬停某行后预览显示该行内容；预览正文文本与列表行预览不同，保证断言只命中预览正文。
 func TestPreviewFollowsHover(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{
@@ -147,9 +128,7 @@ func TestPreviewFollowsHover(t *testing.T) {
 	}
 }
 
-// TestLeftAlignedAnchor 验证（第七轮问题1）：左对齐锚点反推。
-// 平台 PlaceBottom 公式 panel.X = anchor.X + (anchor.W - panelW)/2，
-// 要使面板左缘等于图标左缘，锚点必须平移 icon.X + (panelW - iconW)/2。
+// TestLeftAlignedAnchor 验证左对齐锚点反推：平台 PlaceBottom 公式 panel.X = anchor.X + (anchor.W - panelW)/2，要使面板左缘等于图标左缘，锚点必须平移 icon.X + (panelW - iconW)/2。
 func TestLeftAlignedAnchor(t *testing.T) {
 	icon := core.Bounds{
 		Origin: core.Point{X: 1800, Y: 10},
@@ -168,8 +147,7 @@ func TestLeftAlignedAnchor(t *testing.T) {
 	}
 }
 
-// TestRightAlignedAnchor 验证右对齐锚点反推：面板右缘对齐图标右缘。
-// 图标在屏幕左半部分时使用右对齐。预览关时 extend=0。
+// TestRightAlignedAnchor 验证右对齐锚点反推：面板右缘对齐图标右缘（图标在屏幕左半部分时用右对齐），预览关时 extend=0。
 func TestRightAlignedAnchor(t *testing.T) {
 	icon := core.Bounds{
 		Origin: core.Point{X: 100, Y: 10},
@@ -191,8 +169,7 @@ func TestRightAlignedAnchor(t *testing.T) {
 	}
 }
 
-// TestAlignedAnchorPreviewExtendRight 验证右对齐预览展开：预览在主列右侧扩展，
-// 主列右缘保持与图标右缘重合（主界面不动）。面板右缘 = 图标右缘 + 预览列宽。
+// TestAlignedAnchorPreviewExtendRight 验证右对齐预览展开：主列右缘保持与图标右缘重合（主界面不动），预览列向右扩展。
 func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
 	icon := core.Bounds{
 		Origin: core.Point{X: 100, Y: 10},
@@ -218,8 +195,7 @@ func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
 	}
 }
 
-// TestFallbackAnchorBounds 验证（Bug1）：托盘位置未知时的回退锚点取主显示器
-// 可见区域右上角（贴菜单栏下缘），与菜单栏托盘图标的所在位置一致。
+// TestFallbackAnchorBounds 验证：托盘位置未知时的回退锚点取主显示器可见区域右上角（贴菜单栏下缘）。
 func TestFallbackAnchorBounds(t *testing.T) {
 	displays := []core.DisplayInfo{
 		{
@@ -255,13 +231,9 @@ func TestFallbackAnchorBounds(t *testing.T) {
 	fallbackAnchorBounds(nil)
 }
 
-// ─── 第八轮（TDD 红灯）───
+// ─── 悬停防重渲染与锚点扩展回归 ───
 
-// TestHoverSameRowSkipsCursorUpdate 验证（第八轮问题1）：鼠标悬停在当前
-// 高亮行上时不得重复 SetCursor。base.Selection.SetCursor 无条件 bump
-// version（同值也通知），而行选中态/预览内容都是 tracked 读——静止悬停
-// 反复触发 mouseEntered 时全列表重渲染，表现为内容闪动。
-// probe：Dynamic 跟踪读光标 version，重渲染一次计数一次。
+// TestHoverSameRowSkipsCursorUpdate 验证：悬停当前高亮行不得重复 SetCursor——SetCursor 同值也 bump version，静止悬停反复触发会全列表重渲染闪动；probe 计数重渲染次数。
 func TestHoverSameRowSkipsCursorUpdate(t *testing.T) {
 	probeCount := 0
 	var st *PopupState
@@ -293,9 +265,7 @@ func TestHoverSameRowSkipsCursorUpdate(t *testing.T) {
 	}
 }
 
-// TestLeftAlignedAnchorPreviewExtend 验证（第八轮问题2）：预览展开时保持
-// 主界面不动、预览列向左扩展。面板实际宽 = 主列宽 + 预览列宽（350+300），
-// 面板左缘应落在 icon.X - 预览列宽，使主列左缘仍与图标左缘重合。
+// TestLeftAlignedAnchorPreviewExtend 验证：预览展开时主界面不动、预览列向左扩展（面板左缘 = icon.X - 预览列宽，主列左缘仍与图标左缘重合）。
 func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 	icon := core.Bounds{
 		Origin: core.Point{X: 1800, Y: 10},
@@ -304,7 +274,7 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 	const mainW, previewW = 350.0, 300.0
 	a := leftAlignedAnchor(icon, mainW+previewW, previewW)
 
-	// 平台 PlaceBottom 公式（nsgo internal/driver/geometry.go）反算面板左缘
+	// 平台 PlaceBottom 公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2
 	if panelX != icon.Origin.X-previewW {
 		t.Fatalf("预览展开时面板左缘应在 %v（图标左缘 - 预览列宽），got %v", icon.Origin.X-previewW, panelX)
@@ -318,19 +288,16 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 	}
 }
 
-// TestPreviewColumnWidth 验证（第八轮问题3）：预览列宽 280。
+// TestPreviewColumnWidth 验证：预览列宽 280。
 func TestPreviewColumnWidth(t *testing.T) {
 	if previewWidthPt != 280 {
 		t.Fatalf("预览面板宽度应为 280，got %v", previewWidthPt)
 	}
 }
 
-// ─── 第九轮回归测试 ───
+// ─── 跨行悬停与布局回归 ───
 
-// TestHoverAcrossRowsKeepsRowNodes 验证（第九轮问题1）：鼠标跨行移动时，
-// 未选中行的文字节点不得重建（NodeID 保持不变）。根因：行内容 Dynamic
-// 反应式读取 selector.Cursor()，光标一动全列表行内容重建（肉眼闪动）。
-// 修复后文字颜色由 base.List 原生 Selected 子样式提供（样式切换不重建节点）。
+// TestHoverAcrossRowsKeepsRowNodes 验证：鼠标跨行移动时未选中行的文字节点不得重建（NodeID 不变）——行内容 Dynamic 读光标会导致全列表行重建闪动，修复后选中色由 base.List 原生 Selected 子样式提供。
 func TestHoverAcrossRowsKeepsRowNodes(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{
@@ -360,9 +327,7 @@ func TestHoverAcrossRowsKeepsRowNodes(t *testing.T) {
 	}
 }
 
-// TestMainColumnFixedWidth 验证（第九轮问题2+3）：主列宽度任何时候不变。
-// 预览关：主列恒 350；预览开：预览列 300 在左、主列仍 350（向左扩展，
-// 不改变主列宽度）。
+// TestMainColumnFixedWidth 验证：主列宽度任何时候不变——预览关恒 350，预览开预览列向左扩展、主列仍 350。
 func TestMainColumnFixedWidth(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{
@@ -402,9 +367,7 @@ func TestMainColumnFixedWidth(t *testing.T) {
 	}
 }
 
-// TestPreviewPanelStructure 验证（第九轮问题4）：预览面板不显示标题、
-// 直接显示内容；无编辑按钮；放复制按钮和删除按钮。
-// 标题与列表行同文本，用节点计数区分：修复前标题+列表行=2，修复后仅列表行=1。
+// TestPreviewPanelStructure 验证：预览面板不显示标题（标题与列表行同文本，按节点计数区分）、直接显示内容、无编辑按钮、有复制/删除按钮。
 func TestPreviewPanelStructure(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{
@@ -431,11 +394,9 @@ func TestPreviewPanelStructure(t *testing.T) {
 	}
 }
 
-// ─── 第二十轮回归测试 ───
+// ─── 预览交互回归 ───
 
-// TestPreviewTextSelectable 验证（第二十轮问题2）：预览面板中间部分的
-// 文本内容支持用户选择复制——core.Text 设置 Selectable: SelectableOn，
-// 用户可鼠标选择文本并 ⌘C 复制。
+// TestPreviewTextSelectable 验证：预览面板文本设置 SelectableOn，支持用户选择复制。
 func TestPreviewTextSelectable(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st := newTestPopupState(cx, []history.Item{
@@ -459,10 +420,7 @@ func TestPreviewTextSelectable(t *testing.T) {
 	}
 }
 
-// TestPanelHeightChangeDoesNotRefireShow 验证（第二十轮问题1）：拖动把手
-// panelH.Set 不应触发 onPanelShown（否则 showAligned 反复重摆面板 → 闪烁）。
-// panelH 只在 StyleFunc（renderEffect）中读取，不触发 buildContent Dynamic
-// 重建，也不会让 watchShown 重新执行。
+// TestPanelHeightChangeDoesNotRefireShow 验证：拖动把手的 panelH.Set 不应触发 onPanelShown——panelH 只在 StyleFunc（renderEffect）中读取，不触发 buildContent 重建，否则 showAligned 反复重摆面板导致闪烁。
 func TestPanelHeightChangeDoesNotRefireShow(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -485,19 +443,9 @@ func TestPanelHeightChangeDoesNotRefireShow(t *testing.T) {
 	}
 }
 
-// ─── 第十三轮回归测试 ───
+// ─── 预览开关与显示钩子回归 ───
 
-// TestPreviewToggleNotClosedByWatchShown 验证（第十三轮回归 + 第三十四轮根治）：
-// 面板显示期间点击预览按钮，预览必须保持展开。
-//
-// 第十三轮原始回归链条：togglePreview → preview.Set(true) 触发外层 buildContent
-// 全量重建（nsgo mountDynamic 每次 clear+mount），watchShown 哨兵随树重建重新
-// 执行，此时 panel.Visible() 为 true 又误触发 onPanelShown → resetForShow
-// 把刚展开的预览关闭。
-//
-// 第三十四轮根治：外层 Dynamic 不再读 preview/alignRight（只读 settingsSig），
-// preview.Set 不会触发外层重建，watchShown 不可能被误执行。本测试直接验证
-// togglePreview 的行为——展开后 preview.Get() 为 true，不会被 onPanelShown 干扰。
+// TestPreviewToggleNotClosedByWatchShown 验证：面板显示期间点击预览按钮预览必须保持展开（外层 Dynamic 不读 preview 信号，preview.Set 不会引发树重建而误触发 watchShown → onPanelShown 收起预览）。
 func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var st *PopupState
@@ -534,10 +482,9 @@ func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
 	}
 }
 
-// ─── 第十轮回归测试 ───
+// ─── 显示重置与快捷键回归 ───
 
-// TestResetForShow 验证（第十轮问题1）：面板每次显示时展开状态重置为初始
-// 状态——搜索词清空、预览收起、编辑器关闭。
+// TestResetForShow 验证：面板每次显示时展开状态重置为初始态——搜索词清空、预览收起、编辑器关闭。
 func TestResetForShow(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -569,12 +516,7 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
-// TestPanelHiddenResetsPreview 第三十轮：关闭主界面时预览面板必须自动收起。
-//
-// 回归链条（用户报告的「再次打开时预览面板闪关」）：预览展开状态跨
-// 「关闭→再打开」保留 → 再次打开时面板先按展开态渲染出预览列 → 紧接着
-// onPanelShown 的 resetForShow 才把预览收起 → 用户看到预览闪一下又消失。
-// 修复：面板隐藏（onPanelHidden）时即收起预览，下次打开是初始态。
+// TestPanelHiddenResetsPreview 验证：关闭主界面时预览面板必须自动收起（否则展开态跨关闭保留，再次打开先按展开态渲染再被 resetForShow 收起，出现闪关）。
 func TestPanelHiddenResetsPreview(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -599,16 +541,7 @@ func TestPanelHiddenResetsPreview(t *testing.T) {
 	}
 }
 
-// TestDigitShortcutsFireWhileSearchFocused 第四十二轮：搜索框聚焦时 ⌘1-9 无效。
-//
-// 用户报告「复制列表前 9 项对应的快捷键无效」。真正根因（r44 真机取证 +
-// 框架源码实锤）：绑定注册在托盘应用的应用根作用域，根不属于任何
-// surface，不带 AllSurfaces 的绑定进不了任何 keymap——所有面板快捷键
-// 全灭（r42 的「KeyAuto 编辑键让位」与 r43 的「UIKeyCommand 需 Title」
-// 均为误诊：mod+1 不是编辑键，macOS 派发走 KeyMatcher 与 Title 无关）。
-// 最终修复（r44 审查拍板）：绑定改挂面板内容作用域（仅面板聚焦时生效，
-// §12.2），mod+1..9 用 KeyAuto 零值。nsgotest 单 surface 不模拟平台
-// ItemKeymap 派发，本测试只守卫绑定与选中接线；平台级派发靠真机验收。
+// TestDigitShortcutsFireWhileSearchFocused 验证：搜索框聚焦时按 ⌘1 应选中第 1 条；平台级派发（ItemKeymap）nsgotest 不模拟，真机验收把关。
 func TestDigitShortcutsFireWhileSearchFocused(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -620,8 +553,7 @@ func TestDigitShortcutsFireWhileSearchFocused(t *testing.T) {
 	app.Resize(800, 600)
 	app.Settle()
 
-	// 显式聚焦搜索框（真实面板中 AutoFocus 始终聚焦；nsgotest 不模拟
-	// 平台的编辑键让位机制，本测试守卫 ⌘1 绑定与选中接线的正确性）
+	// 显式聚焦搜索框（真实面板中 AutoFocus 始终聚焦；nsgotest 不模拟平台的编辑键让位机制，本测试守卫 ⌘1 绑定与选中接线的正确性）
 	app.Focus("id:popup-search")
 	app.Settle()
 
@@ -635,8 +567,7 @@ func TestDigitShortcutsFireWhileSearchFocused(t *testing.T) {
 	}
 }
 
-// TestPanelShownSkipsWhenHidden 第三十轮：面板已关闭时调度到的
-// onPanelShown 不应再执行 showAligned（否则会把刚关闭的面板重新弹出）。
+// TestPanelShownSkipsWhenHidden 验证：面板已关闭时调度到的 onPanelShown 不应再执行 showAligned（否则会把刚关闭的面板重新弹出）。
 func TestPanelShownSkipsWhenHidden(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -662,8 +593,7 @@ func TestPanelShownSkipsWhenHidden(t *testing.T) {
 	}
 }
 
-// TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行每文件一行显示
-// file:/// 全路径；超长路径中间省略，多行都渲染出来（不只第一行）。
+// TestMultiFileRowShowsAllPaths 验证：多文件条目在列表行每文件一行显示 file:/// 全路径；超长路径中间省略，多行都渲染出来。
 func TestMultiFileRowShowsAllPaths(t *testing.T) {
 	item := history.Item{
 		ID:       1,
@@ -682,7 +612,7 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	// 多文件合并成一行（需求4）：路径用「，」连接成一行，整串超长时中间省略
+	// 多文件合并成一行：路径用「，」连接成一行，整串超长时中间省略
 	line := fileRowLines(item.Files)
 	if strings.Contains(line, "\n") {
 		t.Fatalf("多文件应显示为一行，got %q", line)
@@ -698,13 +628,11 @@ func TestMultiFileRowShowsAllPaths(t *testing.T) {
 	}
 }
 
-// TestClickFileItemCopiesFiles 验证（第十轮问题3 + 第十一轮幂等确认）：点击
-// 文件条目复制全部文件本身（含 3 个文件时复制这 3 个），点击文本条目复制
-// 文本。内部标识：history.Item.Kind（非内容猜测）。
+// TestClickFileItemCopiesFiles 验证：点击文件条目复制全部文件本身（已删除的源文件跳过），点击文本条目复制文本；条目类型按 history.Item.Kind 判定。
 func TestClickFileItemCopiesFiles(t *testing.T) {
 	var st *PopupState
 	var cx *core.Scope
-	// 真实临时文件（需求4：文件不存在则跳过，故需真实存在）
+	// 真实临时文件（文件不存在则跳过，故需真实存在）
 	dir := t.TempDir()
 	var paths []string
 	for _, name := range []string{"a.svg", "b.png", "c.txt"} {
@@ -739,7 +667,7 @@ func TestClickFileItemCopiesFiles(t *testing.T) {
 		t.Fatalf("点击文件条目应复制全部 3 个文件，got %v（问题3：文件条目点击无动作）", app.ClipboardFiles)
 	}
 
-	// 源文件已删除的条目跳过，其余仍复制（需求4）
+	// 源文件已删除的条目跳过，其余仍复制
 	missing := history.Item{
 		ID:       3,
 		Kind:     history.KindFile,
@@ -768,13 +696,9 @@ func TestClickFileItemCopiesFiles(t *testing.T) {
 	}
 }
 
-// ─── 第十八轮（TDD 红灯）───
+// ─── 拖动高度与列表样式回归 ───
 
-// TestPanelHeightChangeKeepsRowNodes 验证（第十八轮问题1）：拖动把手
-// panelH.Set 只做样式级更新（MaxHeight 经 StyleFunc 在 renderEffect 中读取），
-// 不得重建列表行节点。r17 实现 MaxHeight 在 buildContent Dynamic 内直接读，
-// 每次 GestureChanged 的 Set 触发 mountDynamic 全量 clear+mount（整树重建）
-// ——拖动卡顿的根因。
+// TestPanelHeightChangeKeepsRowNodes 验证：拖动把手的 panelH.Set 只做样式级更新（MaxHeight 经 StyleFunc 在 renderEffect 中读取），不得重建列表行节点——若在 buildContent Dynamic 内直接读会整树重建导致拖动卡顿。
 func TestPanelHeightChangeKeepsRowNodes(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -804,9 +728,7 @@ func TestPanelHeightChangeKeepsRowNodes(t *testing.T) {
 	}
 }
 
-// TestRowMarginsTightened 验证（第十八轮问题2）：列表边距三层收紧——
-// 列表容器 (6,6)→(4,4)、行 cell (0,5)→(0,2)、行内容 (0,8)→(0,4)，
-// 每侧总边距 19pt→10pt。
+// TestRowMarginsTightened 验证：列表边距三层收紧——列表容器内边距 (4,4)、行 cell (0,2)、行内容 (0,4)。
 func TestRowMarginsTightened(t *testing.T) {
 	var st *PopupState
 	var list base.List
@@ -832,10 +754,7 @@ func TestRowMarginsTightened(t *testing.T) {
 	}
 }
 
-// TestRowHoverShowsAccentBackground 验证（第十八轮问题3）：蓝色选中背景
-// 样式（accentBg）应用在 hover 状态上——鼠标悬停行显示同款蓝背景（用户
-// 澄清：「状态」=蓝色背景样式，改为 hover 时显示）。样式级状态切换，
-// 与 Selected 同机制，不重建行。
+// TestRowHoverShowsAccentBackground 验证：蓝色选中背景样式（accentBg）应用在 hover 状态——样式级状态切换与 Selected 同机制，不重建行。
 func TestRowHoverShowsAccentBackground(t *testing.T) {
 	var st *PopupState
 	var list base.List
@@ -858,10 +777,7 @@ func TestRowHoverShowsAccentBackground(t *testing.T) {
 	}
 }
 
-// TestClickRowCopiesAndCloses 验证（第十八轮问题2）：单击列表行直接复制
-// 该条目内容并清空搜索词（面板关闭逻辑与 activateWith 尾部一致，测试环境
-// panel 为 nil 时跳过 Hide）。base.List 桌面语义单击仅选中，行 View 的
-// OnPress 补上单击复制。
+// TestClickRowCopiesAndCloses 验证：单击列表行直接复制该条目内容并清空搜索词（base.List 桌面语义单击仅选中，行 View 的 OnPress 补上单击复制；测试环境 panel 为 nil 时跳过 Hide）。
 func TestClickRowCopiesAndCloses(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -888,12 +804,9 @@ func TestClickRowCopiesAndCloses(t *testing.T) {
 	}
 }
 
-// ─── 第十九轮（TDD 红灯）───
+// ─── 拖动节流回归 ───
 
-// TestDragThrottleFiresOnInterval 验证（第十九轮）：拖动节流器纯逻辑——
-// 间隔内 fire 拦截（吞掉高频手势事件，降低 frame 变化频率：每次面板 frame
-// 变化都触发主线程同步等待引擎 ≤16ms + 全画布毛玻璃重绘 + 系统 hit test，
-// 单轮成本超过帧预算导致拖动掉帧），到达间隔放行并记录时间。
+// TestDragThrottleFiresOnInterval 验证拖动节流器纯逻辑：间隔内 fire 拦截（单轮 frame 变化触发同步等待+全画布重绘成本超帧预算，拖动掉帧），到达间隔放行并记录时间。
 func TestDragThrottleFiresOnInterval(t *testing.T) {
 	var th dragThrottle
 	if dragThrottleInterval < 20*time.Millisecond {
@@ -912,11 +825,7 @@ func TestDragThrottleFiresOnInterval(t *testing.T) {
 	}
 }
 
-// TestDragPanThrottlesUpdatesButEndsExactly 验证（第十九轮 + 第二十轮闪动修复）：
-// 把手 OnPan 用 PagePosition.Y（surface 坐标系，相对内容顶边）的增量驱动
-// 高度——避免 Translation 的窗口坐标系原点移动误差（闪动根因）。
-// GestureChanged 在节流间隔内不 Set；间隔到达后放行；GestureEnded 无条件
-// Set 最终值并存盘。
+// TestDragPanThrottlesUpdatesButEndsExactly 验证：把手 OnPan 用 PagePosition.Y 增量驱动高度（避免 Translation 窗口坐标系原点移动误差）；GestureChanged 节流间隔内不 Set、间隔到达放行，GestureEnded 无条件 Set 最终值并存盘。
 func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	// GestureEnded 会 settings.Save，HOME 指向临时目录避免碰真实配置
 	t.Setenv("HOME", t.TempDir())
@@ -940,9 +849,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatalf("首个 Changed 应立即 Set：起始 240+60=300，got %v", got)
 	}
 
-	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300，lastPageY 不更新。
-	// （显式拨 last 为当前时刻：Settle 真实耗时不可控可能超过间隔，
-	// 拨回保证本次断言只考察「间隔内拦截」这一行为）
+	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300，lastPageY 不更新（显式拨 last 为当前时刻：Settle 真实耗时可能超过间隔，拨回保证本次断言只考察「间隔内拦截」）
 	st.drag.last = time.Now()
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
@@ -950,8 +857,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatalf("节流间隔内的 Changed 不应 Set（保持 300），got %v", got)
 	}
 
-	// 拨动节流时间到间隔之外：放行。lastPageY 仍为 60（上次放行时），
-	// deltaY = 180-60 = 120，h = 300+120 = 420
+	// 拨动节流时间到间隔之外放行：lastPageY 仍为 60（上次放行时），deltaY = 180-60 = 120，h = 300+120 = 420
 	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 180}})
 	app.Settle()
@@ -970,7 +876,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 }
 
-// ─── 第二十轮（r20）───
+// ─── 图片条目复制回归 ───
 
 // pngFixture 生成一张最小 PNG，用于图片条目复制测试。
 func pngFixture(t *testing.T) []byte {
@@ -981,8 +887,7 @@ func pngFixture(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-// TestClickImageRowCopiesImageData 验证（第二十轮问题 2）：点击图片条目
-// （单击复制）应把图片数据写入剪贴板。用户报告点击复制图片类条目无效。
+// TestClickImageRowCopiesImageData 验证：点击图片条目（单击复制）应把图片数据写入剪贴板。
 func TestClickImageRowCopiesImageData(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	data := pngFixture(t)
@@ -1002,13 +907,9 @@ func TestClickImageRowCopiesImageData(t *testing.T) {
 	}
 }
 
-// ─── 第二十轮回归：PagePosition 增量驱动不振荡 ───
+// ─── 拖动增量驱动回归 ───
 
-// TestDragPagePositionDeltaNoOscillation 回归（第二十轮闪动根因）：
-// 模拟真实拖动序列——鼠标下移后窗口高度增加，此时 Translation 因窗口
-// 坐标系原点下移而补偿（减小），但 PagePosition（surface 坐标系，相对
-// 内容顶边）不变。用 PagePosition 增量驱动时 panelH 不振荡；用 Translation
-// 绝对值（dragStartH+Translation）会振荡（回到 dragStartH）。
+// TestDragPagePositionDeltaNoOscillation 验证：模拟真实拖动序列（窗口高度增加使 Translation 因坐标系原点下移而补偿、PagePosition 不变），PagePosition 增量驱动 panelH 不振荡，Translation 绝对值驱动会振荡。
 func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var st *PopupState
@@ -1034,11 +935,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 		t.Fatalf("鼠标下移 60 后 panelH 应为 300，got %v", got)
 	}
 
-	// 窗口高度增加 60（PlaceBottom 顶边固定，底边下移）：
-	// Translation.Y 补偿为 0（窗口坐标系原点下移抵消鼠标位移），
-	// 但 PagePosition.Y 不变（相对内容顶边）。
-	// 用 PagePosition 增量驱动：deltaY=0 → panelH 保持 300（不振荡）。
-	// 用 Translation 绝对值会振荡回 240。
+	// 窗口高度增加 60：Translation.Y 补偿为 0（坐标系原点下移抵消鼠标位移）、PagePosition.Y 不变；PagePosition 增量驱动 panelH 保持 300（不振荡）
 	st.drag.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
 	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 0}, PagePosition: core.Point{Y: 60}})
 	app.Settle()
@@ -1055,11 +952,9 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	}
 }
 
-// ─── 第二十轮回归：拖动时内容根宽度稳定 ───
+// ─── 拖动宽度稳定回归 ───
 
-// TestPanelHChangeKeepsContentWidth 回归（第二十轮问题3）：连续改变 panelH
-// 时内容根宽度必须恒定（350pt）。若宽度波动，fitPanel 重算 panelOrigin 时
-// X = anchor.X + (anchor.W - size.W)/2 会左右跳，表现为拖动闪动。
+// TestPanelHChangeKeepsContentWidth 验证：连续改变 panelH 时内容根宽度必须恒定——若宽度波动，fitPanel 重算 panelOrigin 会左右跳，表现为拖动闪动。
 func TestPanelHChangeKeepsContentWidth(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -1093,10 +988,7 @@ func TestPanelHChangeKeepsContentWidth(t *testing.T) {
 	}
 }
 
-// TestSkipNextPollRace 第二十轮问题1回归：skipNextPoll 由 UI goroutine 在
-// performAction 中写入、poller goroutine 经 ConsumeIgnoreNext 读取并清除，
-// 裸 bool 无同步（Go 内存模型下读侧可见旧值 → poller 记录应用自己写入的
-// 内容 → 列表出现来源错误的新条目）。-race 下本测试必须零数据竞争。
+// TestSkipNextPollRace 验证：skipNextPoll 跨 goroutine（UI 写 / poller 经 ConsumeIgnoreNext 读并清除），必须无数据竞争（裸 bool 会让 poller 记录应用自己写入的内容）；-race 下零竞争。
 func TestSkipNextPollRace(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -1134,11 +1026,7 @@ func TestSkipNextPollRace(t *testing.T) {
 	wg.Wait()
 }
 
-// TestClickImageFileItemCopiesImage 第二十四轮回归：点击图片文件条目应把
-// 图片内容（public.png 等）写进剪贴板——粘贴到聊天/文档得到图片本身。
-// 之前的实现写 public.file-url 表示：nsgo 把含 '/' 的类型名当 MIME 查
-// UTType，查不到就在 clearContents 之前返回错误，剪贴板原封不动，粘贴
-// 得到的仍是旧内容（本轮问题2「点击复制无法使用」的根因）。
+// TestClickImageFileItemCopiesImage 验证：点击图片文件条目应把图片内容（public.png 等）写进剪贴板——含 '/' 的类型名会被 nsgo 当 MIME 查 UTType 失败，导致整个写入在 clearContents 前报错。
 func TestClickImageFileItemCopiesImage(t *testing.T) {
 	dir := t.TempDir()
 	pngPath := filepath.Join(dir, "shot.png")
@@ -1187,10 +1075,7 @@ func TestClickImageFileItemCopiesImage(t *testing.T) {
 	}
 }
 
-// TestClickMixedItemCopiesTextAndFile 第二十八轮：点击「文本 + 文件」混合
-// 条目应把文本与文件**一起**写进剪贴板——一个 item 同时携带
-// public.utf8-plain-text 与 public.file-url，粘贴到文本框得到文本、粘贴到
-// 访达得到文件（后端只存一条数据，复制时再一起取出）。
+// TestClickMixedItemCopiesTextAndFile 验证：点击「文本 + 文件」混合条目应把两者一起写进剪贴板——一个 item 同时携带 public.utf8-plain-text 与 public.file-url 表示。
 func TestClickMixedItemCopiesTextAndFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "note.txt")
@@ -1248,10 +1133,7 @@ func TestClickMixedItemCopiesTextAndFile(t *testing.T) {
 	}
 }
 
-// TestSkipNextPollWindow 验证「点击复制自写内容」的跳过标记按时间窗口判定：
-// 窗口内生效（poller 跳过本次记录 → 原条目来源保持一致、不产生新条目）；
-// 消费后不重复生效；窗口外失效（写入内容未变化时滞留的标记不会吞掉后续
-// 外部复制）。
+// TestSkipNextPollWindow 验证跳过标记按时间窗口判定：窗口内生效（poller 跳过本次记录）、消费后不重复生效、窗口外失效（滞留标记不吞掉后续外部复制）。
 func TestSkipNextPollWindow(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

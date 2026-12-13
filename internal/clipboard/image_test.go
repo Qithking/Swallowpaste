@@ -1,7 +1,5 @@
-// image.go 图片归一化测试：normalizeImage 从剪贴板表示提取 PNG（TIFF 转
-// PNG）、超尺寸降采样到 maxStoredDim、透明像素打白底、PNG 优先于 TIFF、
-// 不支持的格式跳过；extractItem 单 item 薄委托（多条目见 file_test.go）。
-// 全部用内存构造的图片字节（png.Encode/ximage 生成），不依赖系统剪贴板。
+// image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、PNG 优先于 TIFF、不支持格式跳过。
+// 全部用内存构造的图片字节，不依赖系统剪贴板；extractItem 单 item 薄委托（多条目见 file_test.go）。
 package clipboard
 
 import (
@@ -130,8 +128,7 @@ func TestExtractOversizedImageDownsampled(t *testing.T) {
 }
 
 func TestExtractSkipsUnsupported(t *testing.T) {
-	// presence-only 空数据、未知格式都不可提取
-	// （file:// 现已支持，见 file_test.go）
+	// presence-only 空数据、未知格式都不可提取（file:// 现已支持，见 file_test.go）
 	items := []core.ClipboardRepresentation{
 		{Type: "com.apple.pasteboard.promised-file-url", Data: nil},
 		{Type: "dyn.ah62d4rv4ge8043a", Data: nil},

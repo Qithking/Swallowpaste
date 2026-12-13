@@ -17,9 +17,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// TestResolveFileReferenceRoundTrip 验证：由 Foundation 生成的真实文件引用
-// URL（file:///.file/id=...）能被解析回原文件全路径——这是 Finder 复制文件
-// 时剪贴板上唯一的路径表示。
+// TestResolveFileReferenceRoundTrip 验证 Foundation 生成的真实文件引用 URL 能解析回原文件全路径（Finder 复制文件时的唯一路径表示）。
 func TestResolveFileReferenceRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "德缘社区 文件.docx")
@@ -47,9 +45,7 @@ func TestResolveFileReferenceRoundTrip(t *testing.T) {
 	}
 }
 
-// TestExtractItemsFileReferenceWithCompanionText 验证 Finder 复制文件的完整
-// 提取链路：别名 file-url 解析为真实全路径，同 item 的文件名伴随文本不再
-// 单独记一条，最终列表只剩一条全路径文件条目。
+// TestExtractItemsFileReferenceWithCompanionText 验证完整提取链路：别名 file-url 解析为真实全路径，伴随文件名不单记。
 func TestExtractItemsFileReferenceWithCompanionText(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "Popamp-1.4.2-macos-universal.dmg")

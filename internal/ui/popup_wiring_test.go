@@ -1,15 +1,7 @@
 package ui
 
-// 本轮（偏好设置左右布局重构）接线测试：
-//   - sortItemsForDisplay：存储页「排序方式」三档（last_copy 与 ListMeta
-//     默认 SQL 顺序 pinned DESC, updated_at DESC 一致；first_copy/copy_count
-//     降序），置顶条目保持在前且相对顺序不变，并列时以 UpdatedAt 降序为
-//     次序（sort.SliceStable）
-//   - themeDark：dark/light 显式生效、system 跟随系统外观
-//   - hotkeyOrDefault：空白回退默认快捷键
-//   - quitCleanupAt：退出清理（days=1 只删早于阈值的未置顶；days=0 全清
-//     未置顶；置顶保留；关闭开关不动数据）；ClearSystemClipboard 开启时
-//     写入空文本 item（测试环境为 nsgotest 假剪贴板，仅验证不 panic）
+// 接线测试：sortItemsForDisplay 三档排序（置顶在前、并列以 UpdatedAt 降序）、themeDark 三分支（system 跟随系统）、hotkeyOrDefault 空白回退默认。
+// quitCleanupAt 按天数阈值删未置顶（days=0 全清、置顶保留、开关关闭不动数据）；ClearSystemClipboard 写入空文本（假剪贴板仅验证不 panic）。
 
 import (
 	"bytes"
@@ -45,12 +37,9 @@ func assertIDs(t *testing.T, got, want []int64) {
 	}
 }
 
-// TestSortItemsForDisplay 验证三种排序：置顶在前且相对顺序不变、
-// 未置顶按 sortBy 排序、并列时以 UpdatedAt 降序为次序。
+// TestSortItemsForDisplay 验证三种排序：置顶在前且相对顺序不变、未置顶按 sortBy 排序、并列时以 UpdatedAt 降序为次序。
 func TestSortItemsForDisplay(t *testing.T) {
-	// 输入顺序模拟 ListMeta 输出（pinned DESC, updated_at DESC）：
-	// 置顶 P1/P2，未置顶 A（最旧创建、最近更新）、B、D（B/D 上次复制时间
-	// 并列）、C（最新创建、最久未更新）
+	// 输入顺序模拟 ListMeta 输出（pinned DESC, updated_at DESC）：置顶 P1/P2，未置顶 A（最旧创建、最近更新）、B、D（B/D 上次复制时间并列）、C（最新创建、最久未更新）
 	src := []history.Item{
 		{ID: 1, Preview: "P1", Pinned: true, CreatedAt: 800, UpdatedAt: 800, CopyCount: 1},
 		{ID: 2, Preview: "P2", Pinned: true, CreatedAt: 200, UpdatedAt: 200, CopyCount: 1},
@@ -68,8 +57,7 @@ func TestSortItemsForDisplay(t *testing.T) {
 	got = sortItemsForDisplay(src, "first_copy")
 	assertIDs(t, ids(got), []int64{1, 2, 6, 4, 5, 3})
 
-	// copy_count：未置顶按 CopyCount 降序；A/D 并列(1) 时以 UpdatedAt
-	// 降序为次序 → A(900) 在 D(500) 前
+	// copy_count：未置顶按 CopyCount 降序；A/D 并列(1) 时以 UpdatedAt 降序为次序 → A(900) 在 D(500) 前
 	got = sortItemsForDisplay(src, "copy_count")
 	assertIDs(t, ids(got), []int64{1, 2, 4, 6, 3, 5})
 
@@ -90,8 +78,7 @@ func TestSortItemsForDisplay(t *testing.T) {
 	assertIDs(t, ids(src), []int64{1, 2, 3, 4, 5, 6})
 }
 
-// TestThemeDark 验证主题三分支：dark 显式暗色、light 显式亮色、
-// system（及未知值）跟随系统外观。
+// TestThemeDark 验证主题三分支：dark 显式暗色、light 显式亮色、system（及未知值）跟随系统外观。
 func TestThemeDark(t *testing.T) {
 	if !themeDark("dark", false) {
 		t.Error("theme=dark 应为暗色（不随系统）")
@@ -132,8 +119,7 @@ func newCleanupTestState(cx *core.Scope, store *history.Store, s settings.Settin
 	return st
 }
 
-// TestQuitCleanupAtByDays 验证退出清理按天数阈值删除：旧的未置顶被删、
-// 较新未置顶与旧置顶保留。
+// TestQuitCleanupAtByDays 验证退出清理按天数阈值删除：旧的未置顶被删、较新未置顶与旧置顶保留。
 func TestQuitCleanupAtByDays(t *testing.T) {
 	store := history.OpenStoreAt(t.TempDir()+"/history.db", 200)
 	defer store.Close()
@@ -210,8 +196,7 @@ func TestQuitCleanupDisabled(t *testing.T) {
 	}
 }
 
-// TestQuitCleanupClearsClipboard 验证 ClearSystemClipboard 开启时走
-// 清空剪贴板路径（nsgotest 假剪贴板，仅验证不 panic 且开关关闭时不写）。
+// TestQuitCleanupClearsClipboard 验证 ClearSystemClipboard 开启时走清空剪贴板路径（nsgotest 假剪贴板，仅验证不 panic 且开关关闭时不写）。
 func TestQuitCleanupClearsClipboard(t *testing.T) {
 	store := history.OpenStoreAt(t.TempDir()+"/history.db", 200)
 	defer store.Close()
@@ -222,8 +207,7 @@ func TestQuitCleanupClearsClipboard(t *testing.T) {
 	})
 }
 
-// TestTrayIconPNGs 验证菜单栏模板图标：掩码规整、PNG 可解码、尺寸
-// 18×18 且含实心像素，sync.Once 缓存复用同一切片。
+// TestTrayIconPNGs 验证菜单栏模板图标：掩码规整、PNG 可解码、尺寸 18×18 且含实心像素，sync.Once 缓存复用同一切片。
 func TestTrayIconPNGs(t *testing.T) {
 	for _, m := range [][]string{clipboardTrayMask, scissorsTrayMask} {
 		if len(m) != trayIconSize {
@@ -274,8 +258,7 @@ func TestTrayIconPNGs(t *testing.T) {
 	}
 }
 
-// startCleanupApp 启动测试窗口：构建后立即调用一次 quitCleanup
-// （模拟退出前的清理钩子），mutate 用于改写清理相关设置。
+// startCleanupApp 启动测试窗口：构建后立即调用一次 quitCleanup（模拟退出前的清理钩子），mutate 用于改写清理相关设置。
 func startCleanupApp(t *testing.T, store *history.Store, mutate func(settings.Settings) settings.Settings) *nsgotest.App {
 	s := mutate(settings.Default())
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {

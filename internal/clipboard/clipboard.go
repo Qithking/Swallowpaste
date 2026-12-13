@@ -1,25 +1,5 @@
-// Package clipboard polls the system clipboard for changes and records new
-// items into the history store. 轮询以 ClipboardChangeCount 序列号门控
-// （第十二轮内存优化）：内容未变的 tick 完全不读取表示数据；序列号
-// 不可用（-1）时回退为每 tick 读取并以内容哈希判重。
-//
-// 本文件职责：轮询主循环与搜索过滤（文件/图片提取在 file.go、image.go）。
-// 调用关系：app.go main 启动 StartPoller（运行在 UI goroutine 的作用域上，
-// 单链 AfterFunc 重排，无独立线程）；提取出的条目写入 history.Store，
-// onRecord 回调通知 UI 刷新列表。
-// 内容清单：
-//   - countGate / changed：序列号门控，内容未变的 tick 零数据读取
-//   - StartPoller：主循环——序列号变化时 ReadClipboardItems 取快照 →
-//     extractItems 提取条目（可多条）→ 逐条补 FrontmostApp 来源（来源
-//     图标用）→ 全量哈希判重（mu 保护的 lastHash，整体跳过）→
-//     store.Record 入库（Record 内还有按 hash 的 SQL 级去重兜底）→
-//     onRecord()；paused / consumeIgnoreNext 由 UI 侧提供（暂停与
-//     「仅忽略下一次复制」，规范 §3）
-//   - durationFromMS：轮询间隔解析（≤0 取默认 500ms，下限 200ms）
-//   - buildItem / contentHash / truncate：文本条目构造、SHA-256 哈希、
-//     预览截断（80 字符加省略号）
-//   - FilterItems / fuzzyMatch：四种搜索模式过滤（exact/fuzzy/regex/
-//     mixed，规范 §6.3），供 UI 搜索框实时调用
+// Package clipboard 轮询系统剪贴板并把新条目写入历史库（文件/图片提取在 file.go、image.go）。
+// 轮询以 ClipboardChangeCount 序列号门控：内容未变的 tick 零数据读取；序列号不可用（-1）时回退每 tick 读取并以内容哈希判重。
 package clipboard
 
 import (
@@ -36,9 +16,7 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// countGate 跟踪剪贴板序列号，判断内容是否变化（第十二轮内存优化）。
-// 平台返回 -1（序列号不可用）时恒视为变化，回退全量读取旧逻辑；
-// 首个有效序列号视为变化，用于建立基线。
+// countGate 跟踪剪贴板序列号判断内容是否变化；-1（不可用）恒视为变化回退全量读取，首个有效序列号建立基线。
 type countGate struct {
 	last int64
 	seen bool
@@ -56,18 +34,8 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller watches the clipboard by periodically checking its change
-// count and reading its items only when content changed. onRecord is called
-// on the UI goroutine after each new item is stored, so the UI can refresh
-// its list.
-//
-// paused returns true when recording is suspended (§3 ignoreEvents).
-// consumeIgnoreNext returns true once when only the next copy should be
-// skipped (§3 ignoreOnlyNextEvent), then auto-clears.
-//
-// 变化检测以 ClipboardChangeCount 序列号门控（第十二轮内存优化）：内容
-// 未变的 tick 不读取任何表示数据——图片剪贴板免每次全量搬运与解码/编码
-// 开销；序列号不可用（-1）时回退为每 tick 全量读取并以内容哈希判重。
+// StartPoller 周期检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord（UI goroutine）刷新列表。
+// paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
@@ -75,7 +43,7 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	var gate countGate
 	interval := durationFromMS(s.CheckIntervalMS)
 
-	// scheduleNext re-schedules a single check after interval.
+	// scheduleNext 在 interval 后重排单次检查
 	var scheduleNext func()
 	scheduleNext = func() {
 		if cx.Disposed() {
@@ -94,10 +62,9 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 					scheduleNext()
 					return
 				}
-				// Read clipboard items directly: text and image representations,
-				// independent of the clipboardItems environment flag.
+				// 直接读取文本与图片表示，不依赖 clipboardItems 环境开关
 				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
-					// Always schedule the next tick regardless of result
+					// 无论结果如何都排下一次
 					scheduleNext()
 
 					if err != nil || len(items) == 0 {
@@ -111,14 +78,12 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 					if consumeIgnoreNext != nil && consumeIgnoreNext() {
 						return
 					}
-					// 提取条目（可多条）：遍历全部剪贴板 item（第十轮问题2：多
-					// 文件复制时每个文件是一个 item；第十一轮：混合文本+文件各记一条）
+					// 提取条目（可多条）：多文件复制时每个文件是一个 item
 					got := extractItems(items)
 					if len(got) == 0 {
 						return
 					}
-					// 记录复制时的前端应用（bundle id + 名称），用于来源图标；
-					// 多条目 hash 串用于剪贴板内容未变时整体跳过
+					// 记录复制时的前端应用（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
 					hash := ""
 					for i := range got {
 						if app := cx.FrontmostApp(); app.ID != "" {
@@ -147,14 +112,13 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		})
 	}
 
-	// Kick off the first check immediately (not after interval)
+	// 首次检查立即启动（不等 interval）
 	cx.AfterFunc(200*time.Millisecond, func() {
 		scheduleNext()
 	})
 }
 
-// durationFromMS converts milliseconds to a time.Duration, with a minimum
-// of 200ms and default of 500ms when non-positive.
+// durationFromMS 把毫秒转 Duration：≤0 取默认 500ms，下限 200ms。
 func durationFromMS(ms int) time.Duration {
 	if ms <= 0 {
 		ms = 500
@@ -165,7 +129,7 @@ func durationFromMS(ms int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// buildItem creates a history.Item from clipboard text.
+// buildItem 从剪贴板文本构造文本条目。
 func buildItem(text string) history.Item {
 	return history.Item{
 		Kind:    history.KindText,
@@ -175,13 +139,13 @@ func buildItem(text string) history.Item {
 	}
 }
 
-// contentHash returns a hex SHA-256 hash.
+// contentHash 返回数据的十六进制 SHA-256 哈希。
 func contentHash(data []byte) string {
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 
-// truncate returns s truncated to maxChars with an ellipsis.
+// truncate 把 s 截断到 maxChars 并加省略号。
 func truncate(s string, maxChars int) string {
 	runes := []rune(s)
 	if len(runes) <= maxChars {
@@ -190,9 +154,7 @@ func truncate(s string, maxChars int) string {
 	return string(runes[:maxChars-1]) + "…"
 }
 
-// FilterItems 按搜索模式过滤条目（规范 §6.3）：
-// exact（默认，不区分大小写子串）/ fuzzy（字符按序出现）/
-// regex（正则匹配）/ mixed（依次尝试 子串 → 正则 → 模糊，任一命中即返回）。
+// FilterItems 按搜索模式过滤条目（§6.3）：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次尝试子串→正则→模糊。
 func FilterItems(items []history.Item, query, mode string) []history.Item {
 	q := strings.ToLower(query)
 	if q == "" {
@@ -208,7 +170,7 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 		}
 		return FilterItems(items, query, "fuzzy")
 	}
-	// regex：无效正则在编译期报错，这里降级为子串匹配
+	// 无效正则降级为子串匹配
 	var re *regexp.Regexp
 	if mode == "regex" {
 		if compiled, err := regexp.Compile(query); err == nil {
@@ -238,7 +200,7 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 	return result
 }
 
-// fuzzyMatch checks if all characters of query appear in order in text.
+// fuzzyMatch 检查 query 的字符是否按序全部出现在 text 中。
 func fuzzyMatch(text, query string) bool {
 	ti, qi := 0, 0
 	for ti < len(text) && qi < len(query) {

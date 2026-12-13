@@ -1,24 +1,19 @@
 package ui
 
-// 第十二轮内存优化：图片二进制 LRU 缓存。
-// 列表条目（ListMeta）只含 ImageW/ImageH 元数据，图片二进制在渲染时
-// 按需经 store.GetImage 异步加载并缓存于此，上限 maxEntries 张，
-// 超出按最久未访问淘汰，避免图片常驻内存。
+// 图片二进制 LRU 缓存：条目只存 ImageW/ImageH 元数据，图片渲染时按需经 store.GetImage 加载并缓存于此，超上限淘汰最久未访问，避免图片常驻内存。
 
 import "sync"
 
 // imageCacheMax 条目数上限：可见行约 20 行 + 预览 1 张的余量。
 const imageCacheMax = 24
 
-// imageCache 线程安全的图片二进制 LRU 缓存。
-// order 维护访问序（尾部最近）；failed 记录加载失败（无图/已删）的
-// 条目，防止每次重渲染都重复查询 store。
+// imageCache 线程安全的图片二进制 LRU 缓存：order 维护访问序（尾部最近）；failed 防止加载失败条目每次重渲染都重复查询 store。
 type imageCache struct {
-	mu     sync.Mutex
-	max    int
+	mu      sync.Mutex
+	max     int
 	entries map[int64][]byte
-	order  []int64
-	failed map[int64]struct{}
+	order   []int64
+	failed  map[int64]struct{}
 }
 
 // newImageCache 创建上限为 max 的缓存。
@@ -80,8 +75,7 @@ func (c *imageCache) size() int {
 	return len(c.entries)
 }
 
-// Clear 清空全部条目与失败标记（第十六轮内存优化）：面板隐藏时调用，
-// 图片二进制不再驻留，下次显示时按需重新加载。
+// Clear 清空全部条目与失败标记（面板隐藏时调用，图片不再驻留内存，下次显示按需重载）。
 func (c *imageCache) Clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
