@@ -5,6 +5,7 @@
 #   Windows  dist/swallowpaste-{v}-windows_{x64,arm64}.exe（仅裸 exe，按架构重命名）
 #   Linux    dist/swallowpaste-{v}-linux_{x64,arm64}/ 裸二进制目录（含 .desktop/图标）→ zip
 name: Release
+run-name: release
 
 on:
   push:
