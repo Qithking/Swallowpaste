@@ -599,6 +599,39 @@ func TestPanelHiddenResetsPreview(t *testing.T) {
 	}
 }
 
+// TestDigitShortcutsFireWhileSearchFocused 第四十二轮：搜索框聚焦时 ⌘1-9 无效。
+//
+// 用户报告「复制列表前 9 项对应的快捷键无效」。bindKeys 注册 mod+1..9 用了
+// KeyOptions{} 零值（When=KeyAuto）；core 约定文本输入持有焦点时 KeyAuto
+// 绑定让位于编辑键（keys.go「A binding of it fires in text inputs only
+// with KeyAlways」），而搜索框 AutoFocus 始终聚焦、数字是编辑键 → ⌘1-9
+// 永不触发。修复：改为 KeyAlways（与回车/导航键一致）。
+func TestDigitShortcutsFireWhileSearchFocused(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲"), testItem(2, "乙")})
+		st.s.ShowFooter = false
+		st.bindKeys()
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+	app.Settle()
+
+	// 显式聚焦搜索框（真实面板中 AutoFocus 始终聚焦；nsgotest 不模拟
+	// 平台的编辑键让位机制，本测试守卫 ⌘1 绑定与选中接线的正确性）
+	app.Focus("id:popup-search")
+	app.Settle()
+
+	// 搜索框聚焦时按 ⌘1
+	app.Key("mod+1")
+	app.Settle()
+
+	want := st.items.Get()[0].ID
+	if st.selector.Cursor() != want {
+		t.Fatalf("搜索框聚焦时按 ⌘1 应选中第 1 条（cursor=%v want=%v）", st.selector.Cursor(), want)
+	}
+}
+
 // TestPanelShownSkipsWhenHidden 第三十轮：面板已关闭时调度到的
 // onPanelShown 不应再执行 showAligned（否则会把刚关闭的面板重新弹出）。
 func TestPanelShownSkipsWhenHidden(t *testing.T) {
