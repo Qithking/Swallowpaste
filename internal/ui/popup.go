@@ -146,14 +146,16 @@ type PopupState struct {
 	mouseAnchorX     float64
 	mouseAnchorY     float64
 	mouseAnchorRowID int64
+
+	// 检查更新进行中标志（仅主循环读写）：防手动点击与自动检查并发重复请求
+	checking bool
 }
 
 // updateResult 检查更新的展示状态。
 type updateResult struct {
 	Text    string
-	URL     string
-	Version string                 // 新版本 tag（如 v0.1.3），有值时表示发现新版本
-	Release *updater.ReleaseInfo    // 完整发布信息，用于更新对话框
+	Version string              // 新版本 tag（如 v0.1.3），有值时表示发现新版本
+	Release *updater.ReleaseInfo // 完整发布信息，用于更新对话框
 }
 
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
@@ -478,8 +480,8 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 
 	footerColor := p.textPrimary() // 参考图：菜单文字全部近黑色
 
-	// menuItem 构造一行菜单项：左文字（按钮）右快捷键
-	menuItem := func(label string, labelColor core.Color, shortcut string, onPress func(core.PressEvent)) core.Node {
+	// menuItem 构造一行菜单项：左文字（按钮）右快捷键，trailing 为右侧附加节点（如更新版本 badge）
+	menuItem := func(label string, labelColor core.Color, shortcut string, onPress func(core.PressEvent), trailing ...core.Node) core.Node {
 		// nsgo 的 Button 外观由 Style+Children 决定，Label 仅无障碍用，菜单文字必须作为 Children 提供
 		row := []core.Node{
 			base.Button{
@@ -502,6 +504,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 				},
 			})
 		}
+		row = append(row, trailing...)
 		return core.View{
 			Style: core.Style{
 				Direction: core.Row,
@@ -538,9 +541,22 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			menuItem("偏好设置...", footerColor, "⌘,", func(core.PressEvent) {
 				p.openPreferences()
 			}),
-			// 关于 — 打开关于窗口
-			menuItem("关于", footerColor, "", func(core.PressEvent) {
-				p.openAbout()
+			// 关于 — 打开关于窗口；发现新版本时右侧显示可点击的版本号 badge（打开更新对话框）。
+			// Dynamic 跟踪 updResult：检查结果变化时本行随之重建。
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				onPress := func(core.PressEvent) { p.openAbout() }
+				if res := p.updResult.Get(); res.Release != nil {
+					badge := base.Button{
+						TestID:  "footerUpdateBadge",
+						OnPress: func(core.PressEvent) { p.openUpdateDialog(res.Release) },
+						Style:   core.Style{FontSize: 13, Padding: core.Symmetric(0, 4), CornerRadius: core.Points(4), Cursor: core.CursorPointer},
+						Children: []core.Node{
+							core.Text{Content: res.Version, Style: core.Style{FontSize: 13, Color: core.RGBA(0x0a84ff, 1)}},
+						},
+					}
+					return menuItem("关于", footerColor, "", onPress, badge)
+				}
+				return menuItem("关于", footerColor, "", onPress)
 			}),
 			// 退出——退出前按设置清理历史/系统剪贴板
 			menuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {

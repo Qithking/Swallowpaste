@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"log"
 	"os/exec"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -67,31 +68,14 @@ func (p *PopupState) openAbout() {
 				// 检查更新按钮：用 base.Button 替代裸 View.OnPress（普通窗口中 OnPress 可能不触发）
 				base.Button{
 					TestID:  "checkUpdate",
-					OnPress: func(core.PressEvent) { p.checkUpdate() },
+					OnPress: func(core.PressEvent) { p.checkUpdate(false) },
 					Style:   core.Style{FontSize: 11, Padding: core.Symmetric(2, 8), CornerRadius: core.Points(6), Cursor: core.CursorPointer},
 					Children: []core.Node{
 						core.Text{Content: "检查更新", Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
 					},
 				},
-				// 检查结果行：有结果时显示
-				core.Show{
-					When: func() bool { return p.updResult.Get().Text != "" },
-					Then: func(cx *core.Scope) core.Node {
-						res := p.updResult.Get()
-						if res.URL != "" {
-							return base.Button{
-								OnPress: func(core.PressEvent) {
-									_ = exec.Command("open", res.URL).Start()
-								},
-								Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
-								Children: []core.Node{
-									core.Text{Content: res.Text, Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
-								},
-							}
-						}
-						return core.Text{Content: res.Text, Style: core.Style{FontSize: 11, Color: p.textSecondary()}}
-					},
-				},
+				// 检查结果行：发现新版本可点击打开更新对话框（其余为状态文本）
+				p.updateResultRow(11),
 				// GitHub 仓库链接
 				base.Button{
 					OnPress: func(core.PressEvent) {
@@ -121,6 +105,29 @@ func currentVersionLabel() string {
 	return "开发版"
 }
 
+// updateResultRow 检查结果行（关于窗口/设置页共用，仅字号不同）：Dynamic 显式跟踪
+// updResult 信号——检查更新入口所在窗口由它驱动重建，保证「检查中→结果」在入口窗口可见；
+// 发现新版本（有 Release）时渲染为可点击按钮打开更新对话框，其余为状态文本。
+func (p *PopupState) updateResultRow(fontSize core.Points) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		res := p.updResult.Get()
+		if res.Text == "" {
+			return core.View{}
+		}
+		if res.Release != nil {
+			return base.Button{
+				TestID:  "updateResult",
+				OnPress: func(core.PressEvent) { p.openUpdateDialog(res.Release) },
+				Style:   core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
+				Children: []core.Node{
+					core.Text{Content: res.Text, Style: core.Style{FontSize: fontSize, Color: core.RGBA(0x0a84ff, 1)}},
+				},
+			}
+		}
+		return core.Text{Content: res.Text, Style: core.Style{FontSize: fontSize, Color: p.textSecondary()}}
+	})
+}
+
 // aboutControls 偏好设置「关于」分组的两个控件：版本信息与检查更新。
 func (p *PopupState) aboutControls() (core.Node, core.Node) {
 	version := core.Text{
@@ -132,46 +139,37 @@ func (p *PopupState) aboutControls() (core.Node, core.Node) {
 		Children: []core.Node{
 			base.Button{
 				TestID:  "checkUpdate",
-				OnPress: func(core.PressEvent) { p.checkUpdate() },
+				OnPress: func(core.PressEvent) { p.checkUpdate(false) },
 				Style:   core.Style{FontSize: 12, Padding: core.Symmetric(4, 12), CornerRadius: core.Points(6), Cursor: core.CursorPointer},
 				Children: []core.Node{
 					core.Text{Content: "检查更新", Style: core.Style{FontSize: 12}},
 				},
 			},
-			// 结果行
-			core.Show{
-				When: func() bool { return p.updResult.Get().Text != "" },
-				Then: func(cx *core.Scope) core.Node {
-					res := p.updResult.Get()
-					if res.URL != "" {
-						return base.Button{
-							OnPress: func(core.PressEvent) {
-								if res.URL != "" {
-									_ = exec.Command("open", res.URL).Start()
-								}
-							},
-							Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
-							Children: []core.Node{
-								core.Text{Content: res.Text, Style: core.Style{FontSize: 12, Color: core.RGBA(0x0a84ff, 1)}},
-							},
-						}
-					}
-					return core.Text{Content: res.Text, Style: core.Style{FontSize: 12, Color: p.textSecondary()}}
-				},
-			},
+			// 结果行：发现新版本可点击打开更新对话框（其余为状态文本）
+			p.updateResultRow(12),
 		},
 	}
 	return version, check
 }
 
-// checkUpdate 通过 updater 接口检查新版本。开发构建下直接提示无法检查。
-func (p *PopupState) checkUpdate() {
-	// 开发构建无版本基准
+// checkUpdate 通过 updater 接口检查新版本。silent=false 为手动检查（显示「检查中」与失败原因）；
+// silent=true 为面板显示时的自动检查（不打扰：仅发现新版本时记录结果并弹出确认对话框）。
+func (p *PopupState) checkUpdate(silent bool) {
+	// 无版本基准（内嵌版本解析失败且非发布构建）
 	if currentVersion() == "" {
-		p.updResult.Set(updateResult{Text: "开发版无法检查更新"})
+		if !silent {
+			p.updResult.Set(updateResult{Text: "开发版无法检查更新"})
+		}
 		return
 	}
-	p.updResult.Set(updateResult{Text: "检查中…"})
+	// 检查进行中防重入：自动检查与手动点击可能并发触发
+	if p.checking {
+		return
+	}
+	p.checking = true
+	if !silent {
+		p.updResult.Set(updateResult{Text: "检查中…"})
+	}
 	go func() {
 		var res updateResult
 		if p.updater == nil || p.updater.Checker == nil {
@@ -183,7 +181,6 @@ func (p *PopupState) checkUpdate() {
 			} else if updater.NewerSemver(info.TagName, currentVersion()) {
 				res = updateResult{
 					Text:    "发现新版本 " + info.TagName,
-					URL:     info.HTMLURL,
 					Version: info.TagName,
 					Release: info,
 				}
@@ -192,6 +189,12 @@ func (p *PopupState) checkUpdate() {
 			}
 		}
 		p.cx.Post(func() {
+			p.checking = false
+			// 自动检查静默：失败或已是最新不打扰，发现新版本才弹确认对话框
+			if silent && res.Release == nil {
+				return
+			}
+			log.Printf("[update] %s", res.Text)
 			p.updResult.Set(res)
 			// 发现新版本时打开更新对话框
 			if res.Release != nil {
@@ -201,18 +204,33 @@ func (p *PopupState) checkUpdate() {
 	}()
 }
 
-// currentVersion 当前版本号：取应用身份里的 version（nsgo build 经 ldflags 注入 nsgo.yaml 的
-// version，与 GitHub 发布 tag 同源）；开发构建（nsgo dev / go build）无版本返回空串。
+// autoCheckUpdate 面板每次显示时的自动检查（设置开启才检查，静默模式）。
+func (p *PopupState) autoCheckUpdate() {
+	if p.s.CheckForUpdatesAuto {
+		p.checkUpdate(true)
+	}
+}
+
+// embeddedVersion 应用内嵌的 nsgo.yaml version（main 包 embed 解析后注入）。
+// 与 GitHub 发布 tag 同源（release.sh 打 tag 前回写 nsgo.yaml），开发构建据此
+// 显示真实版本号并具备检查更新基准。
+var embeddedVersion string
+
+// SetEmbeddedVersion 注入 nsgo.yaml 的 version 字段。
+func SetEmbeddedVersion(v string) { embeddedVersion = v }
+
+// currentVersion 当前版本号：发布构建取 ldflags 注入的应用身份（nsgo.yaml 的 version）；
+// 开发构建回退到内嵌解析的 embeddedVersion（同为 nsgo.yaml，与 GitHub tag 同源）。
 func currentVersion() string {
 	return currentVersionFrom(core.App())
 }
 
-// currentVersionFrom 由应用身份得出版本基准（拆出便于测试）：仅发布构建且有版本号时返回版本。
+// currentVersionFrom 由应用身份得出版本基准（拆出便于测试）。
 func currentVersionFrom(app core.AppInfo) string {
 	if !app.Development && app.Version != "" {
 		return app.Version
 	}
-	return ""
+	return embeddedVersion
 }
 
 // newerSemver 判断 latest 是否比 cur 更新（委托给 updater 包）。

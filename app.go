@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
@@ -30,7 +31,20 @@ var trayIconDark []byte
 //go:embed assets/app-icon.png
 var appIcon []byte
 
+//go:embed nsgo.yaml
+var nsgoManifestYAML []byte
+
+// nsgoManifest 仅取 nsgo.yaml 的 version 字段（release.sh 打 tag 前回写，与 GitHub tag 同源）。
+type nsgoManifest struct {
+	Version string `yaml:"version"`
+}
+
 func main() {
+	// 内嵌 nsgo.yaml 版本：开发构建也显示真实版本号并具备检查更新基准（与 GitHub tag 同源）
+	var m nsgoManifest
+	if err := yaml.Unmarshal(nsgoManifestYAML, &m); err == nil && m.Version != "" {
+		ui.SetEmbeddedVersion(m.Version)
+	}
 	// 调试日志输出到文件（macOS GUI 应用 stderr 不到统一日志系统）
 	if logDir := filepath.Join(os.Getenv("HOME"), "Library", "Logs"); logDir != "" {
 		if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {

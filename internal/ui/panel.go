@@ -206,6 +206,8 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
 	p.scrollToTop(cx)
+	// 自动检查更新：设置开启时每次显示面板静默检查一次，发现新版本弹确认对话框
+	p.autoCheckUpdate()
 }
 
 // resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起、编辑器关闭；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。

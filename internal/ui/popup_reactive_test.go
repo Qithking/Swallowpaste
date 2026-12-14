@@ -43,6 +43,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		thumbBump:     core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
 		imgBump:       core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
 		imgCache:      newImageCache(imageCacheMax),
+		updResult:     core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
 		updateDialogSig: core.NewSignal(cx, false), // 更新对话框开关信号
 	}
 }
