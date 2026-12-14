@@ -36,6 +36,7 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			sysDark:         cx.Dark(),
 			settingsSig:     core.NewSignal(cx, s),
 			panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+			panelNowH:       core.NewSignal[float64](cx, 0),
 			items:           core.NewSignalFunc(cx, []history.Item{}, nil),
 			search:          core.NewSignal(cx, ""),
 			preview:         core.NewSignal(cx, false),

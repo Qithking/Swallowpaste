@@ -116,6 +116,7 @@ func newUpdateTestPopupState(cx *core.Scope) *PopupState {
 		s:               s,
 		settingsSig:     core.NewSignal(cx, s),
 		panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		panelNowH:       core.NewSignal[float64](cx, 0),
 		dark:            cx.Dark(),
 		items:           core.NewSignalFunc(cx, []history.Item{}, nil),
 		search:          core.NewSignal(cx, ""),

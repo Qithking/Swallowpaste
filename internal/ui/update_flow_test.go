@@ -67,7 +67,7 @@ func TestCheckUpdateFailureShowsResult(t *testing.T) {
 }
 
 // TestResultRowOpensUpdateDialog 发现新版本的结果行点击后应重新打开更新对话框
-//（而非打开 GitHub 发布页）。
+// （而非打开 GitHub 发布页）。
 func TestResultRowOpensUpdateDialog(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -96,7 +96,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 }
 
 // TestEmbeddedVersionShown 内嵌 nsgo.yaml 版本后，开发构建也应显示真实版本号
-//（与 GitHub 发布 tag 同源），而非「开发版」。
+// （与 GitHub 发布 tag 同源），而非「开发版」。
 func TestEmbeddedVersionShown(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -114,7 +114,7 @@ func TestEmbeddedVersionShown(t *testing.T) {
 }
 
 // TestCheckUpdateWithEmbeddedVersion 内嵌版本后开发构建也具备检查更新能力
-//（版本基准与 GitHub tag 同源）。
+// （版本基准与 GitHub tag 同源）。
 func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })

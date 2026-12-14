@@ -34,9 +34,9 @@ func (p *PopupState) openAbout() {
 	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
 	version := currentVersionLabel()
 	p.aboutWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
-		Title: "关于 Swallowpaste",
-		Width: 280,
-		Height: 300,
+		Title:       "关于 Swallowpaste",
+		Width:       280,
+		Height:      300,
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(cx *core.Scope) core.Node {
 		return core.View{
@@ -240,5 +240,3 @@ func newerSemver(latest, cur string) bool {
 func semverParts(v string) [3]int {
 	return updater.SemverParts(v)
 }
-
-
