@@ -127,7 +127,7 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 	}
 
 	row := p.rowView(children, p.hoverFollow(it), it.ID)
-	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	row.TestID = "row-" + strconv.Itoa(index) // 测试选择器挂载点：popup_reactive_test 经 id:row-N 悬停/按下
 	// 单击行直接复制并关闭面板：base.List 桌面语义单击仅选中（双击才 activate），行 View OnPress 补上单击复制，双击序列第一次按压即复制关面板，双击自然失效为单击行为
 	row.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
 	return row
@@ -200,7 +200,7 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 		h = 0
 	}
 	row := p.rowViewH(children, p.hoverFollow(it), h, it.ID)
-	row.TestID = "row-" + strconv.Itoa(index) // 测试定位：悬停跟随
+	row.TestID = "row-" + strconv.Itoa(index) // 测试选择器挂载点：popup_reactive_test 经 id:row-N 悬停/按下
 	return row
 }
 

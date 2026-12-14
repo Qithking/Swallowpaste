@@ -29,7 +29,11 @@ func (p *PopupState) preloadImages() {
 		}
 		sem <- struct{}{}
 		go func() {
-			defer func() { <-sem; p.imgBump.Set(p.imgBump.Get() + 1) }()
+			defer func() {
+				<-sem
+				// bump 必须回主循环再 Set：后台 goroutine 直接 Set 会与主线程响应式图并发变更撞车（subscribers 索引越界 panic），表现为点击托盘图标后面板显示约 2 秒即崩溃退出
+				p.cx.Post(func() { p.imgBump.Set(p.imgBump.Get() + 1) })
+			}()
 			if b, ok := p.store.GetImage(id); ok {
 				p.imgCache.put(id, b)
 			}

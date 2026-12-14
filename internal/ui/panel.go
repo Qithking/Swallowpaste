@@ -2,7 +2,6 @@
 package ui
 
 import (
-	"log"
 	"runtime/debug"
 	"time"
 
@@ -44,7 +43,6 @@ func (pp *PopupPanel) showAligned() {
 }
 
 func (p *PopupState) showAligned() {
-	log.Printf("[DEBUG-c4f2] showAligned 入口: panel=%v tray=%v", p.panel != nil, p.tray != nil)
 	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
 	// 上轮内存的回收延迟到这次打开执行
 	p.imgCache.Clear()
@@ -58,26 +56,19 @@ func (p *PopupState) showAligned() {
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
 			anchor, place = alignedAnchor(b, panelW, extend, p.alignRight.Get(), displays)
-			log.Printf("[DEBUG-c4f2] showAligned: 使用托盘图标边界对齐")
 		} else {
 			p.alignRight.Set(false)
-			log.Printf("[DEBUG-c4f2] showAligned: ClickBounds 不可用，使用 fallback anchor")
 		}
 	} else {
 		p.alignRight.Set(false)
-		log.Printf("[DEBUG-c4f2] showAligned: 无托盘图标，使用 fallback anchor")
 	}
 	if p.panel == nil {
-		log.Printf("[DEBUG-c4f2] showAligned: panel 为 nil，返回")
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
 	if p.panel.Visible() {
-		log.Printf("[DEBUG-c4f2] showAligned: 面板已可见，MoveTo")
 		_ = p.panel.MoveTo(anchor, place)
 	} else {
-		log.Printf("[DEBUG-c4f2] showAligned: 面板不可见，ShowAt")
 		_ = p.panel.ShowAt(anchor, place)
-		log.Printf("[DEBUG-c4f2] showAligned: ShowAt 返回后 panel.Visible=%v", p.panel.Visible())
 	}
 	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
@@ -185,14 +176,12 @@ func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, di
 func (p *PopupState) watchShown() core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		visible := p.panel != nil && p.panel.Visible()
-		log.Printf("[DEBUG-c4f2] watchShown: visible=%v shownFired=%v", visible, p.shownFired)
 		if visible && !p.shownFired {
 			p.shownFired = true
 			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 			cx.AfterFunc(0, func() { p.onPanelShown(cx) })
 		} else if !visible {
 			if p.shownFired {
-				log.Printf("[DEBUG-c4f2] watchShown: 面板从可见变为不可见，调度 onPanelHidden")
 				cx.AfterFunc(0, p.onPanelHidden)
 			}
 			p.shownFired = false
@@ -203,9 +192,7 @@ func (p *PopupState) watchShown() core.Node {
 
 // onPanelShown 面板每次显示时：重置展开状态（搜索词清空、预览收起、编辑器关闭）、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子，Toggle/OnHotKey 已有同样逻辑幂等无害。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板，继续走会把刚关闭的面板重新弹出）。
 func (p *PopupState) onPanelShown(cx *core.Scope) {
-	log.Printf("[DEBUG-c4f2] onPanelShown 调用: panel=%v visible=%v", p.panel != nil, p.panel != nil && p.panel.Visible())
 	if p.panel != nil && !p.panel.Visible() {
-		log.Printf("[DEBUG-c4f2] onPanelShown: 面板已不可见，返回")
 		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
 	}
 	p.resetForShow()
@@ -213,7 +200,6 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
 	p.scrollToTop(cx)
-	log.Printf("[DEBUG-c4f2] onPanelShown 完成")
 }
 
 // resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起、编辑器关闭；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。
@@ -227,7 +213,6 @@ func (p *PopupState) resetForShow() {
 
 // onPanelHidden 面板隐藏时：①收起预览——若跨「关闭→再打开」保留，再次打开会先按展开态渲染出预览列再被 resetForShow 收起，用户看到预览闪烁，隐藏时就收起则下次打开即初始态；②回落内存——清空 Go 侧图片缓存、驱逐平台侧图片缓存（预算清零立即驱逐未固定条目），下一帧强制 GC 归还物理内存。经 watchShown 的显示→隐藏转变调度，幂等安全。
 func (p *PopupState) onPanelHidden() {
-	log.Printf("[DEBUG-c4f2] onPanelHidden 调用: panel=%v visible=%v", p.panel != nil, p.panel != nil && p.panel.Visible())
 	// 面板此刻仍不可见才收起预览：本钩子经 AfterFunc(0) 异步调度，若期间用户已重新打开面板，不应把刚展开的预览又关掉
 	if p.panel == nil || !p.panel.Visible() {
 		if p.preview.Get() {
@@ -343,13 +328,10 @@ func (pp *PopupPanel) Refresh() {
 // Toggle 切换弹窗显隐（规范 §11 toggle 模式），每次显示时重新从数据库加载最新数据。
 func (pp *PopupPanel) Toggle() {
 	if pp.Window == nil {
-		log.Printf("[DEBUG-c4f2] Toggle: Window 为 nil，返回")
 		return
 	}
-	log.Printf("[DEBUG-c4f2] Toggle: Window.Visible=%v", pp.Window.Visible())
 	if pp.Window.Visible() {
 		pp.state.hidePanel()
-		log.Printf("[DEBUG-c4f2] Toggle: 已隐藏面板")
 		return
 	}
 	pp.state.resetForShow()
@@ -357,7 +339,6 @@ func (pp *PopupPanel) Toggle() {
 	pp.showAligned()
 	pp.state.selector.SetCursor(pp.state.firstItemID())
 	pp.state.scrollToTop(pp.state.cx)
-	log.Printf("[DEBUG-c4f2] Toggle: 面板显示完成 Window.Visible=%v", pp.Window.Visible())
 }
 
 // OnHotKey 全局快捷键 ⇧⌘C 回调（规范 §11 状态机）：弹窗关闭时按下 → 打开（opening）；打开且修饰键仍按住 → 循环下移（cycle）；打开但修饰键已松开 → 关闭（toggle）。
@@ -389,7 +370,6 @@ func (pp *PopupPanel) OnHotKey() {
 
 // hidePanel 关闭弹窗并清空搜索词；Go 侧主动关闭（Esc/托盘切换）立即可感知，直接回收内存（blur 关闭走 showAligned 打开前的兜底回收）。
 func (p *PopupState) hidePanel() {
-	log.Printf("[DEBUG-c4f2] hidePanel 调用")
 	p.search.Set("")
 	if p.previewTimer != nil {
 		p.previewTimer()
@@ -400,6 +380,5 @@ func (p *PopupState) hidePanel() {
 		p.imgCache.Clear()
 		p.cx.SetImageCacheLimit(0)
 		p.cx.AfterFunc(0, debug.FreeOSMemory)
-		log.Printf("[DEBUG-c4f2] hidePanel: 面板已隐藏")
 	}
 }
