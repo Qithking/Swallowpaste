@@ -31,7 +31,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.9) // 配合 BackdropRegular 压底但不盖 vibrancy
+	panelTintLight     = core.RGBA(0xf2f2f4, 0.92) // 配合 BackdropRegular 压底但不盖 vibrancy
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -39,7 +39,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.9) // 同上
+	panelTintDark     = core.RGBA(0x1e1e20, 0.92) // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度

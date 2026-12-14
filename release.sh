@@ -176,17 +176,8 @@ create_release() {
         return 1
     fi
 
-    # 版本回写提交必须进 main（tag 基于远程 main）：要求当前在 main 且不落后远程
-    current_branch=$(git branch --show-current)
-    if [ "$current_branch" != "main" ]; then
-        echo_error "发布正式版需在 main 分支进行 (当前: $current_branch)"
-        return 1
-    fi
-    if ! git merge-base --is-ancestor "refs/remotes/$remote_name/main" main; then
-        echo_error "本地 main 落后于远程 main，请先执行: git pull --ff-only $remote_name main"
-        return 1
-    fi
-
+    # 发布仅针对远程 main（tag 基于远程 main），不要求本地当前分支为 main：
+    # 版本回写稍后经临时 worktree 在 origin/main 上提交，不依赖本地分支状态
     current_version=$(get_current_version)
     echo_info "当前版本: $current_version"
 
@@ -241,17 +232,31 @@ create_release() {
         echo ""
     fi
 
-    # 回写 nsgo.yaml 版本号（去掉 tag 的 v 前缀），提交推送 main 后 tag 才包含新版本号
+    # 回写 nsgo.yaml 版本号（去掉 tag 的 v 前缀）：经临时 worktree 在 origin/main 上
+    # 提交推送——本地在任意分支（go/beta 等）、有未提交改动均可安全发布
     bare_version="${new_version#v}"
-    set_app_version "$bare_version"
-    if ! git diff --quiet -- nsgo.yaml; then
-        echo_info "回写 nsgo.yaml 版本号: $bare_version"
-        git add nsgo.yaml
-        git commit -m "chore: bump version to $bare_version"
-        git push "$remote_name" main
+    tmpdir=$(mktemp -d)
+    if ! git worktree add --detach "$tmpdir" "$remote_name/main" >/dev/null 2>&1; then
+        echo_error "创建临时 worktree 失败，无法回写版本号"
+        return 1
+    fi
+    # 直接 sed 改 worktree 内的 nsgo.yaml（set_app_version 固定改主工作区文件，此处不适用）
+    sed -i '' -E "s/^(version:[[:space:]]*)[0-9]+\.[0-9]+\.[0-9]+/\\1${bare_version}/" "$tmpdir/nsgo.yaml"
+    if ! git -C "$tmpdir" diff --quiet -- nsgo.yaml; then
+        echo_info "回写 nsgo.yaml 版本号: $bare_version（提交到远程 main）"
+        git -C "$tmpdir" add nsgo.yaml
+        git -C "$tmpdir" commit -m "chore: bump version to $bare_version"
+        if ! git -C "$tmpdir" push "$remote_name" HEAD:main; then
+            echo_error "版本回写提交推送失败，请检查远程仓库权限"
+            git worktree remove --force "$tmpdir" 2>/dev/null || true
+            rm -rf "$tmpdir"
+            return 1
+        fi
         # 刷新远程引用，保证 tag 基于含新版本号的 main
         git fetch "$remote_name" main --prune
     fi
+    git worktree remove --force "$tmpdir" 2>/dev/null || true
+    rm -rf "$tmpdir"
 
     echo_info "创建 tag: $new_version（基于远程 main）"
     git tag "$new_version" "$remote_name/main"
