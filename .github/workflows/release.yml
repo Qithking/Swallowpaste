@@ -95,20 +95,17 @@ jobs:
         run: |
           ARGS=""
           [ -n "$VERSION" ] && ARGS="-version $VERSION"
-          nsgo build $ARGS -skip-installers windows -target windows_x64,windows_arm64
-
-      - name: Rename binaries
-        shell: pwsh
-        run: |
-          # 两架构 exe 同名，按产物目录名（swallowpaste-{版本}-{架构}）重命名区分
-          Get-ChildItem dist -Directory -Filter "swallowpaste-*-windows_*" | ForEach-Object {
-            Copy-Item "$($_.FullName)/swallowpaste.exe" "dist/$($_.Name).exe"
-          }
+          # 不跳过安装器：生成 setup.exe + install.ps1，用户可一键安装
+          nsgo build $ARGS -target windows_x64,windows_arm64
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/*.exe
+          # 上传 setup.exe 安装器 + install.ps1 安装脚本 + sha256 校验文件
+          path: |
+            dist/releases/*-setup.exe
+            dist/releases/*-setup.exe.sha256
+            dist/releases/install.ps1
           if-no-files-found: error
 
   linux:
