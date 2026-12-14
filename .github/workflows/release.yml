@@ -99,6 +99,8 @@ jobs:
           [ -n "$VERSION" ] && ARGS="-version $VERSION"
           # 跳过 nsgo 自带的单对话框安装器，改用 NSIS 标准向导（见 packaging/windows-setup.nsi）
           nsgo build $ARGS -skip-installers windows -target windows_x64,windows_arm64
+          # 诊断：曾出现 NSIS 找不到产物 exe（File -> no files found），输出实际产物清单取证
+          ls -R dist
 
       - name: Install NSIS
         shell: bash
@@ -189,6 +191,27 @@ jobs:
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
+      # 生成发布变化说明：需要完整历史与 tags 才能做上个正式 tag → 本次 tag 的提交对比
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build release body
+        run: |
+          # --merged 限定只取当前 tag 可达的历史正式 tag：重发旧版本时不会取到更新的 tag
+          PREV=$(git tag --sort=-version:refname --merged "$GITHUB_REF_NAME" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          {
+            if [ -n "$PREV" ]; then
+              echo "## 本次发布变化（$PREV → $GITHUB_REF_NAME）"
+              echo ""
+              # 口径与 release.sh 本地展示一致：单行提交列表
+              git log --oneline --no-decorate "$PREV..$GITHUB_REF_NAME" | sed 's/^/- /'
+            else
+              echo "## 首次发布 $GITHUB_REF_NAME"
+            fi
+          } > body.md
+          cat body.md
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -197,6 +220,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: body.md
           files: artifacts/**
           prerelease: ${{ contains(github.ref_name, '-beta.') || contains(github.ref_name, '-rc.') }}
           generate_release_notes: true
