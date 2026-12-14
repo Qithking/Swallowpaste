@@ -267,19 +267,8 @@ create_release() {
 
     echo_success "已创建版本 $new_version 并推送!"
     echo ""
-    # 显示本次发布包含的提交变化（上一个版本 tag → 当前版本）
-    local prev_tag
-    prev_tag=$(git tag --sort=-version:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${new_version}$" | head -1)
-    if [ -n "$prev_tag" ]; then
-        echo "=== 本次发布变化（$prev_tag → $new_version）==="
-        echo ""
-        git log --oneline --no-decorate "${prev_tag}..${new_version}" 2>/dev/null || echo_info "无法获取提交日志"
-        echo ""
-        echo_info "共 $(git rev-list --count "${prev_tag}..${new_version}" 2>/dev/null || echo '?') 个提交"
-    else
-        echo_info "首次发布，无历史版本对比"
-    fi
-    echo ""
+    # 发布变化内容已由 release workflow（release.yml Build release body 步骤）生成，
+    # 写入 GitHub Releases 页面正文，本地不再重复展示
     echo_info "tag 推送完成后，若仓库已配置 GitHub Actions 将自动开始构建"
     echo_info "查看构建进度: https://github.com/$REPO_NAME/actions"
 }
