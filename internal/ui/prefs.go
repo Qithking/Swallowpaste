@@ -181,7 +181,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 				Children: []core.Node{core.View{
 					Children: ps.pageNodes(p),
 					StyleFunc: func() core.Style {
-						st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Pt(20)}
+						st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
 						if !ps.prefDark(p) {
 							// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
 							st.Background = core.RGBA(0xECECEC, 1)
@@ -221,9 +221,9 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 	}
 }
 
-// prefDark 偏好页暗色判定：跟随应用主题设置（settingsSig 信号跟踪，切换主题时页面样式实时重建）。
+// prefDark 偏好页暗色判定：应用主题设置（快照）叠加系统外观（cx.Dark 信号跟踪，系统切换时页面样式实时重建）。
 func (ps *prefsState) prefDark(p *PopupState) bool {
-	return themeDark(p.settingsSig.Get().Theme, p.sysDark)
+	return themeDark(p.s.Theme, ps.cx.Dark())
 }
 
 // pageNodes 单页全量节点：分类标题 + 分组卡片，与 ui.Settings 单页渲染等价。
@@ -232,7 +232,7 @@ func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
 	var nodes []core.Node
 	for _, cat := range ps.categories(p) {
 		title := ui.Text(cat.Title, 13, ui.Bold, colors.Text)
-		title.Role = ui.RoleHeader
+		title.Role = core.RoleHeader
 		nodes = append(nodes, title)
 		for _, group := range cat.Groups {
 			rows := make([]core.Node, 0, len(group.Items))

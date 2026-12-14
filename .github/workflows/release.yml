@@ -112,8 +112,17 @@ jobs:
         run: |
           # 版本号从实际产物目录提取（tag 触发与手动触发统一口径）
           DIR=$(ls -d dist/swallowpaste-*-windows_x64 | head -1)
+          if [ -z "$DIR" ]; then
+            echo "ERROR: 未找到 dist/swallowpaste-*-windows_x64 目录"
+            echo "dist 目录内容:"
+            ls -la dist/ 2>/dev/null || echo "(dist 不存在)"
+            exit 1
+          fi
           VER="${DIR#dist/swallowpaste-}"; VER="${VER%-windows_x64}"
           ROOT="$PWD"
+          echo "提取版本号: $VER"
+          echo "产物目录:"
+          ls -la "$DIR/"
           # 四段数字版本号（写入安装器文件属性）；不可解析（如手动触发空版本）则留空跳过
           FV=$(printf '%s' "$VER" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1.0/p')
           NOTICES="$ROOT/dist/swallowpaste-${VER}-windows_x64/THIRD_PARTY_NOTICES.txt"
@@ -124,7 +133,18 @@ jobs:
           NSIS="/c/Program Files (x86)/NSIS/makensis.exe"
           for t in x64 arm64; do
             EXE="$ROOT/dist/swallowpaste-${VER}-windows_${t}/swallowpaste.exe"
+            if [ ! -f "$EXE" ]; then
+              echo "ERROR: 找不到 $EXE"
+              echo "目录 $ROOT/dist/swallowpaste-${VER}-windows_${t}/ 内容:"
+              ls -la "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" 2>/dev/null || echo "(目录不存在)"
+              # 尝试在产物目录下搜索 swallowpaste.exe
+              echo "搜索 swallowpaste.exe:"
+              find "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" -name "swallowpaste.exe" 2>/dev/null || true
+              exit 1
+            fi
             OUT="$ROOT/dist/swallowpaste-${VER}-windows-${t}-setup.exe"
+            echo "构建 NSIS 安装器: $OUT"
+            echo "  EXEFILE=$EXE"
             "$NSIS" -V2 -DAPPVERSION="$VER" ${FV:+-DFILEVERSION="$FV"} \
               ${NOTICESARG:+-DNOTICESFILE="$NOTICES"} \
               -DAPPICON="$ROOT/assets/app-icon.ico" \
