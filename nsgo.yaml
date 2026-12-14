@@ -1,6 +1,6 @@
 name: swallowpaste
 id: dev.thking.swallowpaste
-version: 0.1.4
+version: 0.1.5
 
 # 应用图标：icns 用于 macOS，png 用于其他平台
 icon:
