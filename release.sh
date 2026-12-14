@@ -981,12 +981,22 @@ deploy_test() {
         return 1
     fi
 
-    # 精确定位 build 产出的 .app（版本号可能变，用 find 按结构匹配）
+    # 清理 dist 下其它版本的残留产物：nsgo build 只产当前版本目录，历史版本残留
+    # 会让按目录序的 find 命中旧 .app——部署旧图标/旧二进制（r63 新图标未生效即此因）
+    local version
+    version="$(get_app_version)"
+    find "$root/dist" -maxdepth 1 -name "swallowpaste-*" -type d \
+        ! -name "swallowpaste-${version}-*" -exec rm -rf {} + 2>/dev/null || true
+
+    # 定位 build 产出的 .app：优先精确匹配当前版本目录，兜底按结构 find
     local app_src
-    app_src=$(find "$root/dist" -path "*macos_arm64*/swallowpaste.app" -type d 2>/dev/null | head -1)
-    if [ -z "$app_src" ]; then
-        # 兜底：任何架构都可以，取第一个
-        app_src=$(find "$root/dist" -path "*/swallowpaste.app" -type d 2>/dev/null | head -1)
+    app_src="$root/dist/swallowpaste-${version}-macos_arm64/swallowpaste.app"
+    if [ ! -d "$app_src" ]; then
+        app_src=$(find "$root/dist" -path "*macos_arm64*/swallowpaste.app" -type d 2>/dev/null | head -1)
+        if [ -z "$app_src" ]; then
+            # 兜底：任何架构都可以，取第一个
+            app_src=$(find "$root/dist" -path "*/swallowpaste.app" -type d 2>/dev/null | head -1)
+        fi
     fi
     if [ -z "$app_src" ]; then
         echo_error "未找到构建产物 .app，检查 dist/ 目录"
