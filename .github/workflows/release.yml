@@ -129,26 +129,36 @@ jobs:
           NOTICESARG=""
           [ -f "$NOTICES" ] && NOTICESARG="-DNOTICESFILE=$NOTICES"
 
-          # makensis 路径/文件统一绝对路径注入（POSIX 版相对路径解析不可靠）
+          # makensis 是原生 Windows 程序，不能识别 MSYS POSIX 路径（/d/a/...），
+          # 必须用 cygpath -w 转为 Windows 格式（D:\a\...）再注入 -D 参数。
+          # 根因：MSYS2 对 -DFOO=/d/path 形式的参数不做自动路径转换，NSIS 收到
+          # POSIX 路径后当作当前驱动器根目录下的相对路径，File 指令找不到文件。
           NSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          ICON_WIN=$(cygpath -w "$ROOT/assets/app-icon.ico")
+          NSI_WIN=$(cygpath -w "$ROOT/packaging/windows-setup.nsi")
           for t in x64 arm64; do
             EXE="$ROOT/dist/swallowpaste-${VER}-windows_${t}/swallowpaste.exe"
             if [ ! -f "$EXE" ]; then
               echo "ERROR: 找不到 $EXE"
               echo "目录 $ROOT/dist/swallowpaste-${VER}-windows_${t}/ 内容:"
               ls -la "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" 2>/dev/null || echo "(目录不存在)"
-              # 尝试在产物目录下搜索 swallowpaste.exe
               echo "搜索 swallowpaste.exe:"
               find "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" -name "swallowpaste.exe" 2>/dev/null || true
               exit 1
             fi
             OUT="$ROOT/dist/swallowpaste-${VER}-windows-${t}-setup.exe"
-            echo "构建 NSIS 安装器: $OUT"
-            echo "  EXEFILE=$EXE"
+            EXE_WIN=$(cygpath -w "$EXE")
+            OUT_WIN=$(cygpath -w "$OUT")
+            echo "构建 NSIS 安装器 ($t): $OUT"
+            echo "  EXEFILE (Windows)=$EXE_WIN"
+            NOTICES_WIN=""
+            if [ -n "$NOTICESARG" ]; then
+              NOTICES_WIN=$(cygpath -w "$NOTICES")
+            fi
             "$NSIS" -V2 -DAPPVERSION="$VER" ${FV:+-DFILEVERSION="$FV"} \
-              ${NOTICESARG:+-DNOTICESFILE="$NOTICES"} \
-              -DAPPICON="$ROOT/assets/app-icon.ico" \
-              -DEXEFILE="$EXE" -DOUTFILE="$OUT" "$ROOT/packaging/windows-setup.nsi"
+              ${NOTICES_WIN:+-DNOTICESFILE="$NOTICES_WIN"} \
+              -DAPPICON="$ICON_WIN" \
+              -DEXEFILE="$EXE_WIN" -DOUTFILE="$OUT_WIN" "$NSI_WIN"
             sha256sum "$OUT" > "$OUT.sha256"
           done
 
