@@ -56,8 +56,9 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          # 用 if 而非 [ ] && 赋值：bash -eo pipefail 下手动触发版本为空时后者整体 exit 1 会中止步骤
           ARGS=""
-          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          if [ -n "$VERSION" ]; then ARGS="-version $VERSION"; fi
           nsgo build $ARGS -target macos_universal
 
       - uses: actions/upload-artifact@v4
@@ -78,7 +79,9 @@ jobs:
           cache: true
 
       - name: Install nsgo CLI
-        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${env:NSGO_VERSION}
+        # 统一三平台 shell 为 bash（windows 步骤缺省是 pwsh），环境变量引用写法与 macos/linux 一致
+        shell: bash
+        run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
 
       - name: Resolve version
         id: ver
@@ -95,8 +98,9 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          # 用 if 而非 [ ] && 赋值：bash -eo pipefail 下手动触发版本为空时后者整体 exit 1 会中止步骤
           ARGS=""
-          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          if [ -n "$VERSION" ]; then ARGS="-version $VERSION"; fi
           # 跳过 nsgo 自带的单对话框安装器，改用 NSIS 标准向导（见 packaging/windows-setup.nsi）
           nsgo build $ARGS -skip-installers windows -target windows_x64,windows_arm64
           # 诊断：曾出现 NSIS 找不到产物 exe（File -> no files found），输出实际产物清单取证
@@ -110,8 +114,8 @@ jobs:
       - name: Build NSIS setup installers
         shell: bash
         run: |
-          # 版本号从实际产物目录提取（tag 触发与手动触发统一口径）
-          DIR=$(ls -d dist/swallowpaste-*-windows_x64 | head -1)
+          # 版本号从实际产物目录提取（tag 触发与手动触发统一口径）；2>/dev/null 配合下方空值兜底
+          DIR=$(ls -d dist/swallowpaste-*-windows_x64 2>/dev/null | head -1)
           if [ -z "$DIR" ]; then
             echo "ERROR: 未找到 dist/swallowpaste-*-windows_x64 目录"
             echo "dist 目录内容:"
@@ -127,28 +131,39 @@ jobs:
           FV=$(printf '%s' "$VER" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1.0/p')
           NOTICES="$ROOT/dist/swallowpaste-${VER}-windows_x64/THIRD_PARTY_NOTICES.txt"
           NOTICESARG=""
-          [ -f "$NOTICES" ] && NOTICESARG="-DNOTICESFILE=$NOTICES"
+          # 用 if 而非 [ ] && 赋值：NOTICES 缺失时后者 exit 1 会中止 -e 脚本
+          if [ -f "$NOTICES" ]; then NOTICESARG="-DNOTICESFILE=$NOTICES"; fi
 
-          # makensis 路径/文件统一绝对路径注入（POSIX 版相对路径解析不可靠）
+          # makensis 是原生 Windows 程序，不能识别 MSYS POSIX 路径（/d/a/...），
+          # 必须用 cygpath -w 转为 Windows 格式（D:\a\...）再注入 -D 参数。
+          # 根因：MSYS2 对 -DFOO=/d/path 形式的参数不做自动路径转换，NSIS 收到
+          # POSIX 路径后当作当前驱动器根目录下的相对路径，File 指令找不到文件。
           NSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          ICON_WIN=$(cygpath -w "$ROOT/assets/app-icon.ico")
+          NSI_WIN=$(cygpath -w "$ROOT/packaging/windows-setup.nsi")
           for t in x64 arm64; do
             EXE="$ROOT/dist/swallowpaste-${VER}-windows_${t}/swallowpaste.exe"
             if [ ! -f "$EXE" ]; then
               echo "ERROR: 找不到 $EXE"
               echo "目录 $ROOT/dist/swallowpaste-${VER}-windows_${t}/ 内容:"
               ls -la "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" 2>/dev/null || echo "(目录不存在)"
-              # 尝试在产物目录下搜索 swallowpaste.exe
               echo "搜索 swallowpaste.exe:"
               find "$ROOT/dist/swallowpaste-${VER}-windows_${t}/" -name "swallowpaste.exe" 2>/dev/null || true
               exit 1
             fi
             OUT="$ROOT/dist/swallowpaste-${VER}-windows-${t}-setup.exe"
-            echo "构建 NSIS 安装器: $OUT"
-            echo "  EXEFILE=$EXE"
+            EXE_WIN=$(cygpath -w "$EXE")
+            OUT_WIN=$(cygpath -w "$OUT")
+            echo "构建 NSIS 安装器 ($t): $OUT"
+            echo "  EXEFILE (Windows)=$EXE_WIN"
+            NOTICES_WIN=""
+            if [ -n "$NOTICESARG" ]; then
+              NOTICES_WIN=$(cygpath -w "$NOTICES")
+            fi
             "$NSIS" -V2 -DAPPVERSION="$VER" ${FV:+-DFILEVERSION="$FV"} \
-              ${NOTICESARG:+-DNOTICESFILE="$NOTICES"} \
-              -DAPPICON="$ROOT/assets/app-icon.ico" \
-              -DEXEFILE="$EXE" -DOUTFILE="$OUT" "$ROOT/packaging/windows-setup.nsi"
+              ${NOTICES_WIN:+-DNOTICESFILE="$NOTICES_WIN"} \
+              -DAPPICON="$ICON_WIN" \
+              -DEXEFILE="$EXE_WIN" -DOUTFILE="$OUT_WIN" "$NSI_WIN"
             sha256sum "$OUT" > "$OUT.sha256"
           done
 
@@ -188,8 +203,9 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          # 用 if 而非 [ ] && 赋值：bash -eo pipefail 下手动触发版本为空时后者整体 exit 1 会中止步骤
           ARGS=""
-          [ -n "$VERSION" ] && ARGS="-version $VERSION"
+          if [ -n "$VERSION" ]; then ARGS="-version $VERSION"; fi
           nsgo build $ARGS -skip-installers linux -target linux_x64,linux_arm64
 
       - name: Zip binaries
@@ -215,6 +231,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # 显式拉取 tags：git tag --merged 依赖 tags 存在，避免依赖 checkout 实现细节
+          fetch-tags: true
 
       - name: Build release body
         run: |

@@ -161,12 +161,28 @@ type updateResult struct {
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
 	p.s = settings.Load()
-	// 主题切换即时生效：配色方法读 p.dark，须在 settingsSig.Set 触发 UI 重建之前更新
-	p.dark = themeDark(p.s.Theme, p.sysDark)
+	// 主题切换即时生效：cx.SetAppearance 设置应用级外观（影响原生控件：标题栏、滚动条、Switch/Select/Input 等），
+	// 须在 settingsSig.Set 触发 UI 重建之前调用，使重建后的原生控件以新外观渲染。
+	p.cx.SetAppearance(themeAppearance(p.s.Theme))
+	// p.dark 跟踪读 cx.Dark()：SetAppearance 后 cx.Dark() 返回新外观，p.dark 同步更新供配色方法使用。
+	p.dark = p.cx.Dark()
 	// 菜单栏图标切换即时生效
 	p.applyMenuIcon()
 	p.settingsSig.Set(p.s)
 	p.refresh()
+}
+
+// themeAppearance 将主题设置值映射为 nsgo Appearance 常量：
+// dark→AppearanceDark、light→AppearanceLight、system 及未知值→AppearanceSystem。
+func themeAppearance(theme string) core.Appearance {
+	switch theme {
+	case "dark":
+		return core.AppearanceDark
+	case "light":
+		return core.AppearanceLight
+	default:
+		return core.AppearanceSystem
+	}
 }
 
 // ─── 面板高度拖动 ───
@@ -179,6 +195,11 @@ const (
 
 // NewPopupPanel creates and opens (hidden) the popup panel.
 func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *PopupPanel {
+	// 启动即应用主题设置到 nsgo（与 reloadSettings 保存后的调用同口径）。
+	// 否则树级外观缺省跟随系统：系统暗色 + 应用浅色主题时，nsgo 原生控件
+	// （Input/Select/文字色等按 cx.Palette 在 Theme.Light/Dark 中选取）按暗色
+	// 调色板渲染，叠在自绘亮色界面（p.dark=false 的灰底白卡等）上明暗混搭。
+	cx.SetAppearance(themeAppearance(s.Theme))
 	state := &PopupState{
 		cx:       cx,
 		store:    store,
