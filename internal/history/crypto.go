@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"testing"
 )
 
 // errDecrypt 表示解密失败（密钥不匹配或数据损坏）；明文库迁移也用它区分「明文行 vs 已加密行」。
@@ -16,6 +18,12 @@ var errDecrypt = errors.New("history: 解密失败")
 // errSecretNotFound 表示系统密码管理中不存在目标条目（区别于锁定/拒绝授权等瞬时失败，
 // 只有条目不存在才允许首次生成密钥，防止瞬时失败时生成新密钥覆盖原条目）。
 var errSecretNotFound = errors.New("history: 密码管理条目不存在")
+
+// testKeyOnce/testKeyBytes 测试环境进程内共享密钥（同进程多次 OpenStore 同库一致）。
+var (
+	testKeyOnce  sync.Once
+	testKeyBytes []byte
+)
 
 // 系统密码管理条目标识（macOS Keychain / Windows 凭据管理器 / Linux Secret Service 共用）。
 const (
@@ -69,6 +77,23 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 // loadOrCreateKey 取回（或首次生成）32 字节数据库密钥：优先系统密码管理，不可用回退
 // 0600 密钥文件；两者都失败返回 nil（调用方降级内存库，不落明文）。
 func loadOrCreateKey() []byte {
+	// 测试环境（含无头 CI）不触碰系统密码管理：SecItemAdd 会弹授权框在无头环境永久阻塞
+	// （UI 测试经组件渲染触发 OpenStore 实测卡死）。用进程内共享一次性密钥，无跨进程持久需求。
+	if testing.Testing() {
+		testKeyOnce.Do(func() {
+			testKeyBytes = make([]byte, keyLen)
+			if _, err := rand.Read(testKeyBytes); err != nil {
+				testKeyBytes = nil
+			}
+		})
+		return testKeyBytes
+	}
+	return loadOrCreateSystemKey()
+}
+
+// loadOrCreateSystemKey 生产密钥获取链：系统密码管理读回 → 文件回退 → 首次生成
+// （单测直接测此函数，绕过测试短路）。
+func loadOrCreateSystemKey() []byte {
 	// 1) 系统密码管理读回
 	s, err := platformSecretGet()
 	if err == nil {

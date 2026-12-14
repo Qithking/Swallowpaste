@@ -98,7 +98,7 @@ func TestLoadOrCreateKeyNoRotateOnTransientFail(t *testing.T) {
 	platformSecretSet = func(string) error { setCalled = true; return nil }
 
 	// 无文件回退：降级内存库（nil），且绝不能写入新密钥（会覆盖原条目）
-	if k := loadOrCreateKey(); k != nil {
+	if k := loadOrCreateSystemKey(); k != nil {
 		t.Fatal("瞬时读失败且无文件回退应返回 nil")
 	}
 	if setCalled {
@@ -109,7 +109,7 @@ func TestLoadOrCreateKeyNoRotateOnTransientFail(t *testing.T) {
 	if err := writeKeyFileIfAbsent(testKey()); err != nil {
 		t.Fatalf("写入回退密钥文件失败: %v", err)
 	}
-	if k := loadOrCreateKey(); !bytes.Equal(k, testKey()) {
+	if k := loadOrCreateSystemKey(); !bytes.Equal(k, testKey()) {
 		t.Fatal("瞬时读失败且文件有旧密钥时应回退文件密钥")
 	}
 	if setCalled {
@@ -126,7 +126,7 @@ func TestLoadOrCreateKeyFirstRun(t *testing.T) {
 	var stored string
 	platformSecretSet = func(secret string) error { stored = secret; return nil }
 
-	k := loadOrCreateKey()
+	k := loadOrCreateSystemKey()
 	if k == nil || len(k) != keyLen {
 		t.Fatalf("首次生成应返回 %dB 密钥，got %v", keyLen, k)
 	}
