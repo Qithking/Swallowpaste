@@ -28,6 +28,14 @@ get_app_version() {
         sed -E 's/.*:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/' || echo "0.1.0"
 }
 
+# 发布时回写版本号到 nsgo.yaml：保证构建注入的应用版本与 GitHub 发布 tag 同步
+set_app_version() {
+    local version="$1"
+    local yaml
+    yaml="$(dirname "${BASH_SOURCE[0]}")/nsgo.yaml"
+    sed -i '' -E "s/^(version:[[:space:]]*)[0-9]+\.[0-9]+\.[0-9]+/\\1${version}/" "$yaml"
+}
+
 # 颜色输出
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -168,6 +176,17 @@ create_release() {
         return 1
     fi
 
+    # 版本回写提交必须进 main（tag 基于远程 main）：要求当前在 main 且不落后远程
+    current_branch=$(git branch --show-current)
+    if [ "$current_branch" != "main" ]; then
+        echo_error "发布正式版需在 main 分支进行 (当前: $current_branch)"
+        return 1
+    fi
+    if ! git merge-base --is-ancestor "refs/remotes/$remote_name/main" main; then
+        echo_error "本地 main 落后于远程 main，请先执行: git pull --ff-only $remote_name main"
+        return 1
+    fi
+
     current_version=$(get_current_version)
     echo_info "当前版本: $current_version"
 
@@ -215,6 +234,25 @@ create_release() {
     fi
 
     echo ""
+    # 工作区其他未提交改动不会进入本次发布的 tag，提前提示避免发布内容缺失
+    if [ -n "$(git status --porcelain)" ]; then
+        echo_warning "工作区有未提交改动，它们不会被包含在本次发布的 tag 中:"
+        git status --short
+        echo ""
+    fi
+
+    # 回写 nsgo.yaml 版本号（去掉 tag 的 v 前缀），提交推送 main 后 tag 才包含新版本号
+    bare_version="${new_version#v}"
+    set_app_version "$bare_version"
+    if ! git diff --quiet -- nsgo.yaml; then
+        echo_info "回写 nsgo.yaml 版本号: $bare_version"
+        git add nsgo.yaml
+        git commit -m "chore: bump version to $bare_version"
+        git push "$remote_name" main
+        # 刷新远程引用，保证 tag 基于含新版本号的 main
+        git fetch "$remote_name" main --prune
+    fi
+
     echo_info "创建 tag: $new_version（基于远程 main）"
     git tag "$new_version" "$remote_name/main"
 

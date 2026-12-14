@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os/exec"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -37,8 +36,8 @@ func (p *PopupState) openAbout() {
 	if showFront(p.aboutWin) {
 		return
 	}
-	// 版本号取构建信息；本地 go build 无版本标签时显示「开发版」
-	version := "版本 " + currentVersionLabel()
+	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
+	version := currentVersionLabel()
 	p.aboutWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title: "关于 Swallowpaste",
 		Width: 280,
@@ -199,10 +198,16 @@ func (p *PopupState) checkUpdate() {
 	}()
 }
 
-// currentVersion 当前版本号（构建信息）；无版本标签（本地 go build）返回空串。
+// currentVersion 当前版本号：取应用身份里的 version（nsgo build 经 ldflags 注入 nsgo.yaml 的
+// version，与 GitHub 发布 tag 同源）；开发构建（nsgo dev / go build）无版本返回空串。
 func currentVersion() string {
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
-		return strings.TrimPrefix(bi.Main.Version, "v")
+	return currentVersionFrom(core.App())
+}
+
+// currentVersionFrom 由应用身份得出版本基准（拆出便于测试）：仅发布构建且有版本号时返回版本。
+func currentVersionFrom(app core.AppInfo) string {
+	if !app.Development && app.Version != "" {
+		return app.Version
 	}
 	return ""
 }
@@ -218,12 +223,18 @@ func newerSemver(latest, cur string) bool {
 	return false
 }
 
-// semverParts 版本号拆为 [major, minor, patch]；缺段补 0，非数字段截断（如 1.2.3-beta 取 1.2.3）。
+// semverParts 版本号拆为 [major, minor, patch]；缺段补 0，段内非数字后缀截断（如 1.2.3-beta 取 1.2.3）。
 func semverParts(v string) [3]int {
 	var out [3]int
-	seg := strings.Split(strings.TrimPrefix(v, "v"), ".")
-	for i := 0; i < len(seg) && i < 3; i++ {
-		n, err := strconv.Atoi(seg[i])
+	for i, seg := range strings.Split(strings.TrimPrefix(v, "v"), ".") {
+		if i >= 3 {
+			break
+		}
+		// 段内截断第一个非数字字符起的后缀（3-beta → 3），而非丢弃整段
+		if end := strings.IndexFunc(seg, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
+			seg = seg[:end]
+		}
+		n, err := strconv.Atoi(seg)
 		if err != nil {
 			break
 		}
