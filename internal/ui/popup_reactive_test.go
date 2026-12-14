@@ -33,18 +33,20 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		s:           s,
 		settingsSig: core.NewSignal(cx, s),
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
-		panelH:     core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-		dark:       cx.Dark(),
-		items:      core.NewSignalFunc(cx, items, nil),
-		search:     core.NewSignal(cx, ""),
-		preview:    core.NewSignal(cx, false),
-		alignRight: core.NewSignal(cx, false),
-		iconReady:  core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump:     core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
-		imgBump:       core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
-		imgCache:      newImageCache(imageCacheMax),
-		updResult:     core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
-		updateDialogSig: core.NewSignal(cx, false), // 更新对话框开关信号
+		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
+		panelNowH:       core.NewSignal[float64](cx, 0),
+		dark:            cx.Dark(),
+		items:           core.NewSignalFunc(cx, items, nil),
+		search:          core.NewSignal(cx, ""),
+		preview:         core.NewSignal(cx, false),
+		alignRight:      core.NewSignal(cx, false),
+		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump:       core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
+		imgCache:        newImageCache(imageCacheMax),
+		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
+		updateDialogSig: core.NewSignal(cx, false),          // 更新窗口状态建立/销毁信号
 	}
 }
 
@@ -292,6 +294,64 @@ func TestAlignedAnchorTrayAtTopEdge(t *testing.T) {
 	}
 	if a.Origin.Y != 19 || a.Size.Height != 0 {
 		t.Fatalf("锚点 Y 应为 vf.Origin.Y-6=19、H=0，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	}
+}
+
+// TestSetAlignRightDynamicAlignment 验证 setAlignRight 按图标位置与屏幕可见区动态判定对齐方向（r76 需求2）：
+// 双向都放得下优先左对齐；左对齐放不下而右对齐放得下时改右对齐（图标贴近屏幕右缘的场景）；
+// 屏宽小于面板总宽时两个方向都溢出，取最坏溢出量较小的一侧；预览展开时按含预览列的总宽参与判定。
+func TestSetAlignRightDynamicAlignment(t *testing.T) {
+	mainDisplay := core.DisplayInfo{
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1117}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 1920, Height: 1092}},
+	}
+	// 窄屏（可见区宽 300 < 面板宽 350）：任一方向都无法完整显示
+	narrowDisplay := core.DisplayInfo{
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 300, Height: 325}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 300, Height: 275}},
+	}
+
+	cases := []struct {
+		name     string
+		displays []core.DisplayInfo
+		iconX    int
+		preview  bool
+		want     bool
+	}{
+		{"贴右缘_左对齐放不下改右对齐", []core.DisplayInfo{mainDisplay}, 1870, false, true},
+		{"居中_双向放得下优先左对齐", []core.DisplayInfo{mainDisplay}, 800, false, false},
+		{"贴左缘_左对齐放得下保持左对齐", []core.DisplayInfo{mainDisplay}, 10, false, false},
+		{"窄屏偏左_右侧溢出更多保持左对齐", []core.DisplayInfo{narrowDisplay}, 100, false, false},
+		{"窄屏偏右_左侧溢出更多改右对齐", []core.DisplayInfo{narrowDisplay}, 250, false, true},
+		{"预览展开贴右缘_含预览总宽判定改右对齐", []core.DisplayInfo{mainDisplay}, 1870, true, true},
+		{"预览展开居中_左对齐放得下保持左对齐", []core.DisplayInfo{mainDisplay}, 800, true, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var st *PopupState
+			nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				st = newTestPopupState(cx, nil)
+				if c.preview {
+					st.preview.Set(true) // 先设预览：panelMetrics 按预览开关计算面板总宽与扩展偏移
+				}
+				st.setAlignRight(core.Bounds{
+					Origin: core.Point{X: core.Points(c.iconX), Y: 2},
+					Size:   core.Size{Width: 24, Height: 24},
+				})
+				return st.buildList(cx, core.NewMemoFunc(cx, func() []history.Item { return nil }, nil))
+			}, nsgotest.Environment(core.Environment{
+				OS:       core.OSMacOS,
+				Idiom:    core.IdiomDesktop,
+				Displays: c.displays,
+			}))
+
+			if got := st.alignRight.Get(); got != c.want {
+				t.Fatalf("图标 X=%d 预览=%v 应 alignRight=%v，got %v", c.iconX, c.preview, c.want, got)
+			}
+		})
 	}
 }
 
@@ -792,6 +852,88 @@ func TestPanelHeightChangeKeepsRowNodes(t *testing.T) {
 	}
 	if before.ID != after.ID {
 		t.Fatal("panelH 变化重建了列表行节点（问题1：MaxHeight 在 Dynamic 内直接读导致整树重建，拖动卡顿；应改为 StyleFunc 样式级更新）")
+	}
+}
+
+// TestPreviewImageMaxHAdaptsToPanelHeight 验证：预览图片高度上限自适应面板当前内容高（panelNowH 实测）——
+// 未实测回退原固定上限 400，实测后 = 面板高 − 预览列固定占高，极矮面板保底 60；预览列 MaxHeight 跟随实测值钳制。
+func TestPreviewImageMaxHAdaptsToPanelHeight(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
+		})
+		st.imgCache.put(1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	_ = app
+
+	// 未实测（信号初值 0）：回退原固定上限 400
+	if got := st.previewImageMaxH(); got != 400 {
+		t.Fatalf("panelNowH 未实测时图片高度上限应为 400，got %v", got)
+	}
+	if st.previewColStyle().MaxHeight != (core.Length{}) {
+		t.Fatalf("panelNowH 未实测时预览列不应设 MaxHeight")
+	}
+
+	// 实测后：上限 = 面板高 − 预览列固定占高；预览列 MaxHeight = 面板当前内容高（FitContent 测量高不被预览撑高的钳制点）
+	app.Post(func() { st.panelNowH.Set(500) })
+	app.Settle()
+	if got := st.previewImageMaxH(); got != 500-previewChromeH {
+		t.Fatalf("panelNowH=500 时图片高度上限应为 %v，got %v", 500-previewChromeH, got)
+	}
+	if got := st.previewColStyle().MaxHeight; got != core.Pt(core.Points(500)) {
+		t.Fatalf("panelNowH=500 时预览列 MaxHeight 应为 500，got %v", got)
+	}
+
+	// 极矮面板保底 60
+	app.Post(func() { st.panelNowH.Set(150) })
+	app.Settle()
+	if got := st.previewImageMaxH(); got != 60 {
+		t.Fatalf("panelNowH=150 时图片高度上限应保底 60，got %v", got)
+	}
+}
+
+// TestPanelNowHChangeKeepsPreviewNodes 验证：panelNowH 变化（真实路径为根容器 OnLayout 实测回填）只做样式级
+// 更新——预览列与列表行节点不重建（若重建，面板高度每次变化都闪动一次，开合预览/拖高把手即复现）。
+func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
+			testItem(2, "第二条乙"),
+		})
+		st.imgCache.put(1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.s.ShowFooter = false
+		return st.buildContent(c)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	app.Post(func() {
+		// 模拟面板显示后的实测高度，再展开预览（图片预览列挂载）
+		st.panelNowH.Set(500)
+		st.preview.Set(true)
+	})
+	app.Settle()
+
+	beforeBtn := app.Find("id:previewCopy")
+	beforeRow := app.Find("text:第二条乙")
+	if beforeBtn == nil {
+		t.Fatal("预览展开后应有复制按钮")
+	}
+	if beforeRow == nil {
+		t.Fatal("预览展开后列表行应仍存在")
+	}
+
+	app.Post(func() { st.panelNowH.Set(700) })
+	app.Settle()
+
+	afterBtn := app.Find("id:previewCopy")
+	afterRow := app.Find("text:第二条乙")
+	if afterBtn == nil || beforeBtn.ID != afterBtn.ID {
+		t.Fatal("panelNowH 变化重建了预览列节点（应 previewColStyle/图片 StyleFunc restyle 不重建）")
+	}
+	if afterRow == nil || beforeRow.ID != afterRow.ID {
+		t.Fatal("panelNowH 变化重建了列表行节点（panelNowH 只允许被 StyleFunc 跟踪读取）")
 	}
 }
 

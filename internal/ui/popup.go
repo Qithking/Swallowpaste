@@ -70,10 +70,10 @@ type PopupState struct {
 	// updater 更新器实例（检查/下载/安装/重启），由 app.go 注入
 	updater *updater.Updater
 
-	// updateDialog 更新对话框状态（非 nil 时对话框打开）
-	updateDialog *updateDialogState
-
-	// updateDialogSig 更新对话框开关信号（跟踪变化触发重渲染）
+	// updateDialog 更新窗口状态（非 nil 时窗口已打开），updateWin 为独立更新窗口；
+	// updateDialogSig 跟踪窗口状态建立/销毁，驱动更新窗口内容重渲染
+	updateDialog    *updateDialogState
+	updateWin       *core.Window
 	updateDialogSig *core.Signal[bool]
 
 	// 附属窗口（关于 / 偏好设置），归属应用作用域
@@ -99,6 +99,10 @@ type PopupState struct {
 
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
+
+	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，
+	// 使预览开合不改变 FitContent 测量高（否则图片预览把面板撑高一截，开合切换时界面闪动）；同值 Set 去重，布局反馈环收敛
+	panelNowH *core.Signal[float64]
 
 	// dragStartH 拖动把手会话开始时的高度（GestureBegan 记录，松手存盘用）
 	dragStartH float64
@@ -154,7 +158,7 @@ type PopupState struct {
 // updateResult 检查更新的展示状态。
 type updateResult struct {
 	Text    string
-	Version string              // 新版本 tag（如 v0.1.3），有值时表示发现新版本
+	Version string               // 新版本 tag（如 v0.1.3），有值时表示发现新版本
 	Release *updater.ReleaseInfo // 完整发布信息，用于更新对话框
 }
 
@@ -232,6 +236,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.imgCache = newImageCache(imageCacheMax)
 	// 面板最大高度：启动取设置值并钳制到可拖动区间
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
+	// 面板当前内容高：根容器 OnLayout 实测回填（见字段注释）
+	state.panelNowH = core.NewSignal[float64](cx, 0)
 
 	content := func(cx *core.Scope) core.Node {
 		// 快捷键注册在面板内容作用域：仅面板聚焦时生效（§12.2）
@@ -370,7 +376,9 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑）
 			StyleFunc: p.rootStyleFunc,
-			Children:  []core.Node{mainColumn, previewBranch, p.mountUpdateDialog()},
+			// 实测面板内容高回填 panelNowH（预览列 MaxHeight 与预览图片高度自适应的数据源）；OnLayout 仅在移动/改尺寸后触发，同值 Set 去重不形成反馈环
+			OnLayout: func(b core.Bounds) { p.panelNowH.Set(float64(b.Size.Height)) },
+			Children: []core.Node{mainColumn, previewBranch},
 		}
 	})
 }

@@ -86,6 +86,9 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 			Padding:   core.Symmetric(10, 10),
 			Gap:       8,
 		},
+		// 预览列自然高钳制在面板当前内容高内（previewColStyle 跟踪读 panelNowH，样式级更新不重建子树）：
+		// FitContent 测量高不被预览内容撑高，开合预览与拖高把手时面板高度稳定（高度闪动根因）
+		StyleFunc: p.previewColStyle,
 		Children: []core.Node{
 			// 上：操作工具栏（固定，右对齐）
 			core.View{
@@ -132,17 +135,47 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 	}
 }
 
+// previewChromeH 预览列固定占高估算（pt）：上下内边距 20 + 两处间距 16 + 工具栏一行 + 底部元数据 4 行。
+// 图片可用高 = 面板当前内容高 − 该值；估算略偏大宁可图片小于可用区（留少量留白），避免溢出出现滚动条闪动。
+const previewChromeH = 150
+
+// previewImageMaxH 预览图片高度上限（pt）：按面板当前内容高（panelNowH 实测）自适应，
+// 未实测（首帧前/测试环境）回退原固定上限 400；下限保底 60 避免极矮面板把图片压没。
+func (p *PopupState) previewImageMaxH() float64 {
+	h := p.panelNowH.Get()
+	if h <= 0 {
+		return 400
+	}
+	if avail := h - previewChromeH; avail > 60 {
+		return avail
+	}
+	return 60
+}
+
+// previewColStyle 预览列样式函数（renderEffect 中执行，跟踪读 panelNowH）：把预览列自然高钳制在面板
+// 当前内容高内——预览开合与拖高把手只 restyle 本列不重建子树，FitContent 测量高不随预览内容剧变（高度闪动根因）。
+func (p *PopupState) previewColStyle() core.Style {
+	var st core.Style
+	if h := p.panelNowH.Get(); h > 0 {
+		st.MaxHeight = core.Pt(core.Points(h))
+	}
+	return st
+}
+
 // previewBody 预览中段：文本全文 / 图片大图 / 文件路径与缩略图，超出滚动。
 func (p *PopupState) previewBody(it *history.Item) core.Node {
 	var content core.Node
 	switch {
 	case it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0:
-		// 大图：适配预览列宽（列宽减去左右内边距），高度上限 400pt 超出滚动
-		dw, dh := imageDisplaySize(it.ImageW, it.ImageH, 400, previewWidthPt-20)
+		// 大图：适配预览列宽（列宽减去左右内边距），高度自适应面板可用空间（previewImageMaxH），超出滚动
 		content = core.Image{
 			Source:     core.ImageSource{Data: p.imageData(*it)},
 			ResizeMode: core.Contain,
-			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
+			// StyleFunc 跟踪读 panelNowH：面板高度变化只重算图片显示尺寸（restyle）不重建预览列
+			StyleFunc: func() core.Style {
+				dw, dh := imageDisplaySize(it.ImageW, it.ImageH, p.previewImageMaxH(), previewWidthPt-20)
+				return core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))}
+			},
 		}
 	case it.Kind == history.KindFile:
 		// 不生成任何缩略图，只显示路径（需求：文件预览不显示缩略图）
