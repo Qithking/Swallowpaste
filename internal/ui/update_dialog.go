@@ -1,8 +1,10 @@
-// Package ui 的更新对话框：发现新版本后弹出带进度条的模态对话框，
-// 显示下载进度与「安装并重启」按钮，点击后自动下载、安装并重启。
+// Package ui 的更新窗口：发现新版本后打开的独立对话窗口。
+// 打开后默认不下载，先显示「更新」按钮；点击后才开始下载（进度条，可取消）；
+// 下载完成后显示「安装并重启」按钮；出错可重试或关闭。标题栏关闭即取消下载并清理。
 package ui
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -16,31 +18,30 @@ import (
 type updatePhase int
 
 const (
-	phaseIdle         updatePhase = iota // 空闲
-	phaseDownloading                     // 下载中
-	phaseReady                           // 下载完成，等待安装
-	phaseInstalling                      // 安装中
-	phaseError                           // 出错
+	phaseIdle        updatePhase = iota // 初始：未开始下载
+	phaseDownloading                    // 下载中
+	phaseReady                          // 下载完成，等待安装
+	phaseInstalling                     // 安装中
+	phaseError                          // 出错
 )
 
-// updateDialogState 更新对话框状态。
+// updateDialogState 更新窗口状态（updateWin 非 nil 且窗口未关闭时存在）。
 type updateDialogState struct {
-	open     *core.Signal[bool]     // 对话框开关
 	phase    *core.Signal[updatePhase] // 当前阶段
-	progress *core.Signal[float64]    // 下载进度 0.0~1.0
-	progText *core.Signal[string]     // 进度文本（如「3.2 MB / 14.5 MB (22%)」）
-	errMsg   *core.Signal[string]     // 错误信息
+	progress *core.Signal[float64]     // 下载进度 0.0~1.0
+	progText *core.Signal[string]      // 进度文本（如「3.2 MB / 14.5 MB (22%)」）
+	errMsg   *core.Signal[string]      // 错误信息
 
+	cancel  context.CancelFunc   // 取消下载（非 nil 表示下载进行中）
 	info    *updater.ReleaseInfo // 发布信息
 	asset   updater.Asset        // 选中的下载资产
 	tmpFile string               // 下载的临时文件路径
 }
 
-// newUpdateDialogState 从发布信息初始化对话框状态。
+// newUpdateDialogState 从发布信息初始化更新窗口状态（默认 phaseIdle：不自动下载）。
 func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDialogState {
 	asset, _ := updater.SelectAsset(info)
 	return &updateDialogState{
-		open:     core.NewSignal(cx, true),
 		phase:    core.NewSignal(cx, phaseIdle),
 		progress: core.NewSignal(cx, 0.0),
 		progText: core.NewSignal(cx, ""),
@@ -50,43 +51,85 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 	}
 }
 
-// openUpdateDialog 打开更新对话框。
-func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
-	if p.updateDialog != nil && p.updateDialog.open.Get() {
-		return // 已有对话框打开
+// ensureUpdateDialog 建立更新窗口状态（已存在则复用），返回状态。
+// 建立后 Set(true) 触发窗口内容重渲染（state 信号才被内容树跟踪）。
+func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
+	if p.updateDialog == nil {
+		p.updateDialog = newUpdateDialogState(p.cx, info)
+		p.updateDialogSig.Set(true)
 	}
-	p.updateDialog = newUpdateDialogState(p.cx, info)
-	p.updateDialogSig.Set(true)
+	return p.updateDialog
 }
 
-// closeUpdateDialog 关闭更新对话框并清理。
-func (p *PopupState) closeUpdateDialog() {
-	if p.updateDialog == nil {
+// openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口。
+func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
+	if showFront(p.updateWin) {
 		return
 	}
-	p.updateDialog.open.Set(false)
-	// 清理临时文件
-	if p.updateDialog.tmpFile != "" {
-		updater.CleanupTemp(p.updateDialog.tmpFile)
-		p.updateDialog.tmpFile = ""
+	p.ensureUpdateDialog(info)
+	p.updateWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
+		Title:       "软件更新",
+		Width:       440,
+		Height:      320,
+		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
+	}, p.buildUpdateWindowContent)
+	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）
+	p.updateWin.OnClosing(p.cx, func(*core.WindowClosing) {
+		p.updateDialog = nil
+		p.updateWin = nil
+		p.abortDownload()
+		p.updateDialogSig.Set(false)
+	})
+}
+
+// closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件）。
+func (p *PopupState) closeUpdateDialog() {
+	if p.updateWin != nil {
+		w := p.updateWin
+		p.updateDialog = nil
+		p.updateWin = nil
+		p.abortDownload()
+		p.updateDialogSig.Set(false)
+		w.Close()
+		return
 	}
+	// 窗口尚未建立（如测试环境）：仅清理状态
 	p.updateDialog = nil
+	p.abortDownload()
 	p.updateDialogSig.Set(false)
 }
 
-// startDownload 开始下载安装包。
+// abortDownload 取消进行中的下载并清理临时文件（主循环调用）。
+func (p *PopupState) abortDownload() {
+	if p.updateDialog == nil {
+		return
+	}
+	ud := p.updateDialog
+	if ud.cancel != nil {
+		ud.cancel() // 下载 goroutine 收到取消后自行退出（结果回调按 ctx 取消忽略）
+		ud.cancel = nil
+	}
+	if ud.tmpFile != "" {
+		updater.CleanupTemp(ud.tmpFile)
+		ud.tmpFile = ""
+	}
+}
+
+// startDownload 开始下载安装包（phaseIdle/phaseError 时可触发）。
 func (p *PopupState) startDownload() {
 	if p.updateDialog == nil || p.updater == nil || p.updater.Downloader == nil {
 		return
 	}
 	ud := p.updateDialog
+	ctx, cancel := context.WithCancel(context.Background())
+	ud.cancel = cancel
 	ud.phase.Set(phaseDownloading)
 	ud.progress.Set(0)
 	ud.progText.Set("准备下载…")
 	ud.errMsg.Set("")
 
 	go func() {
-		path, err := p.updater.Downloader.Download(ud.asset.URL, ud.asset.Name, func(downloaded, total int64) {
+		path, err := p.updater.Downloader.Download(ctx, ud.asset.URL, ud.asset.Name, func(downloaded, total int64) {
 			pct := 0.0
 			if total > 0 {
 				pct = float64(downloaded) / float64(total)
@@ -97,19 +140,34 @@ func (p *PopupState) startDownload() {
 				ud.progText.Set(text)
 			})
 		})
-		if err != nil {
-			p.cx.Post(func() {
+		p.cx.Post(func() {
+			// 用户已取消：abortDownload 已切回 phaseIdle 并清理，此处不动状态
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
 				ud.phase.Set(phaseError)
 				ud.errMsg.Set("下载失败：" + err.Error())
-			})
-			return
-		}
-		p.cx.Post(func() {
+				return
+			}
 			ud.tmpFile = path
 			ud.phase.Set(phaseReady)
 			ud.progText.Set("下载完成，点击「安装并重启」继续")
 		})
 	}()
+}
+
+// cancelDownload 取消下载：中断下载、清半成品并回到「更新」按钮状态（窗口保留）。
+func (p *PopupState) cancelDownload() {
+	if p.updateDialog == nil {
+		return
+	}
+	p.abortDownload()
+	ud := p.updateDialog
+	ud.phase.Set(phaseIdle)
+	ud.progress.Set(0)
+	ud.progText.Set("")
+	ud.errMsg.Set("")
 }
 
 // installAndRestart 执行安装并重启。
@@ -118,7 +176,7 @@ func (p *PopupState) installAndRestart() {
 		return
 	}
 	ud := p.updateDialog
-	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile（与 closeUpdateDialog 竞争）
+	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile（与关闭窗口清理竞争）
 	tmpPath := ud.tmpFile
 	ud.phase.Set(phaseInstalling)
 	ud.progText.Set("正在安装…")
@@ -157,19 +215,18 @@ func (p *PopupState) retryDownload() {
 	p.startDownload()
 }
 
-// mountUpdateDialog 各窗口共用的对话框挂载点：Dynamic 跟踪对话框开关信号，
-// 打开时在该窗口内容树内渲染对话框。检查更新入口所在的窗口（关于/偏好设置/主面板）
-// 必须挂载它，否则对话框不在可见窗口的内容树中，用户看不到。
-func (p *PopupState) mountUpdateDialog() core.Node {
+// buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与
+// 阶段/进度信号响应式渲染。
+func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		p.updateDialogSig.Get()
-		return p.buildUpdateDialog()
+		return p.buildUpdateBody()
 	})
 }
 
-// buildUpdateDialog 构建更新对话框 Dialog。
-func (p *PopupState) buildUpdateDialog() core.Node {
-	if p.updateDialog == nil || !p.updateDialog.open.Get() {
+// buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
+func (p *PopupState) buildUpdateBody() core.Node {
+	if p.updateDialog == nil {
 		return core.View{}
 	}
 	ud := p.updateDialog
@@ -207,7 +264,7 @@ func (p *PopupState) buildUpdateDialog() core.Node {
 		}
 	}
 
-	// 进度条 + 进度文本（下载中/安装中/完成时显示）
+	// 进度条 + 进度文本（下载中/完成/安装中显示）
 	var progressArea core.Node
 	if phase == phaseDownloading || phase == phaseReady || phase == phaseInstalling {
 		pct := ud.progress.Get()
@@ -260,26 +317,27 @@ func (p *PopupState) buildUpdateDialog() core.Node {
 		}
 	}
 
-	// 按钮行
+	// 按钮行（分阶段：初始「更新」→ 下载中「取消」→ 完成「安装并重启」）
 	var buttons []core.Node
 	switch phase {
 	case phaseIdle:
-		// 初始状态：安装并重启按钮
+		// 初始状态：仅显示「更新」按钮，点击后才开始下载
 		buttons = append(buttons, base.Button{
-			TestID:  "installAndRestart",
+			TestID:  "updateStart",
 			OnPress: func(core.PressEvent) { p.startDownload() },
 			Style: core.Style{
 				FontSize: 13, Padding: core.Symmetric(4, 12),
 				CornerRadius: core.Points(6), Cursor: core.CursorPointer, Background: accentBg,
 			},
 			Children: []core.Node{
-				core.Text{Content: "安装并重启", Style: core.Style{FontSize: 13, Color: accentText}},
+				core.Text{Content: "更新", Style: core.Style{FontSize: 13, Color: accentText}},
 			},
 		})
 	case phaseDownloading:
-		// 下载中：取消按钮（禁用安装）
+		// 下载中：取消按钮（中断下载，回到「更新」按钮状态）
 		buttons = append(buttons, base.Button{
-			OnPress: func(core.PressEvent) { p.closeUpdateDialog() },
+			TestID:  "cancelDownload",
+			OnPress: func(core.PressEvent) { p.cancelDownload() },
 			Style: core.Style{
 				FontSize: 13, Padding: core.Symmetric(4, 12),
 				CornerRadius: core.Points(6), Cursor: core.CursorPointer,
@@ -333,7 +391,7 @@ func (p *PopupState) buildUpdateDialog() core.Node {
 	}
 
 	buttonRow := core.View{
-		Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 8},
+		Style:    core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 8},
 		Children: buttons,
 	}
 
@@ -343,24 +401,8 @@ func (p *PopupState) buildUpdateDialog() core.Node {
 		sizeText = fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, ud.asset.Size))
 	}
 
-	return base.Dialog{
-		Open: ud.open.Get,
-		OnOpenChange: func(open bool, _ base.Reason) {
-			if !open && ud.phase.Get() != phaseInstalling {
-				p.closeUpdateDialog()
-			}
-		},
-		Label:                  "软件更新",
-		NoCloseOnEscape:        ud.phase.Get() == phaseInstalling,
-		NoCloseOnBackdropPress: true,
-		PopupStyle: core.Style{
-			Width:        core.Pt(420),
-			MinHeight:    core.Pt(200),
-			Padding:      core.All(20),
-			Gap:          12,
-			Background:   p.panelTint(),
-			CornerRadius: core.Points(12),
-		},
+	return core.View{
+		Style: core.Style{Direction: core.Column, Padding: core.All(20), Gap: 12},
 		Children: []core.Node{
 			versionRow,
 			core.Show{

@@ -22,7 +22,7 @@ func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 			dark:            cx.Dark(),
 			search:          core.NewSignal(cx, ""),
 			updResult:       core.NewSignal(cx, updateResult{}),
-			updateDialogSig: core.NewSignal(cx, false), // 更新对话框开关（content 挂载点跟踪读取）
+			updateDialogSig: core.NewSignal(cx, false),
 		}
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)

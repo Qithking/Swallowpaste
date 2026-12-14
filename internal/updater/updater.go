@@ -3,6 +3,7 @@
 package updater
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,8 +38,9 @@ type Checker interface {
 }
 
 // Downloader 下载安装包到临时目录，回调进度（已下载字节，总字节）。
+// ctx 取消时中断下载并返回错误，半成品文件由实现自行清理。
 type Downloader interface {
-	Download(url string, filename string, progress func(downloaded, total int64)) (string, error)
+	Download(ctx context.Context, url string, filename string, progress func(downloaded, total int64)) (string, error)
 }
 
 // Installer 安装指定路径的安装包（平台特定）。
@@ -198,8 +200,12 @@ func NewDownloader() Downloader {
 	}
 }
 
-func (d *httpDownloader) Download(url, filename string, progress func(int64, int64)) (string, error) {
-	resp, err := d.client.Get(url)
+func (d *httpDownloader) Download(ctx context.Context, url, filename string, progress func(int64, int64)) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := d.client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -220,6 +226,7 @@ func (d *httpDownloader) Download(url, filename string, progress func(int64, int
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
+				os.Remove(dst) // 写入失败清理半成品
 				return "", werr
 			}
 			downloaded += int64(n)
@@ -231,6 +238,8 @@ func (d *httpDownloader) Download(url, filename string, progress func(int64, int
 			break
 		}
 		if err != nil {
+			// 取消（ctx.Canceled）或网络错误：清理半成品文件
+			os.Remove(dst)
 			return "", err
 		}
 	}

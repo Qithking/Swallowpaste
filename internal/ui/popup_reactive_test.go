@@ -33,18 +33,18 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		s:           s,
 		settingsSig: core.NewSignal(cx, s),
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
-		panelH:     core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-		dark:       cx.Dark(),
-		items:      core.NewSignalFunc(cx, items, nil),
-		search:     core.NewSignal(cx, ""),
-		preview:    core.NewSignal(cx, false),
-		alignRight: core.NewSignal(cx, false),
-		iconReady:  core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump:     core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
-		imgBump:       core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
-		imgCache:      newImageCache(imageCacheMax),
-		updResult:     core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
-		updateDialogSig: core.NewSignal(cx, false), // 更新对话框开关信号
+		panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		dark:            cx.Dark(),
+		items:           core.NewSignalFunc(cx, items, nil),
+		search:          core.NewSignal(cx, ""),
+		preview:         core.NewSignal(cx, false),
+		alignRight:      core.NewSignal(cx, false),
+		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		thumbBump:       core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
+		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
+		imgCache:        newImageCache(imageCacheMax),
+		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
+		updateDialogSig: core.NewSignal(cx, false),          // 更新窗口状态建立/销毁信号
 	}
 }
 
@@ -312,11 +312,11 @@ func TestSetAlignRightDynamicAlignment(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
+		name     string
 		displays []core.DisplayInfo
-		iconX   int
-		preview bool
-		want    bool
+		iconX    int
+		preview  bool
+		want     bool
 	}{
 		{"贴右缘_左对齐放不下改右对齐", []core.DisplayInfo{mainDisplay}, 1870, false, true},
 		{"居中_双向放得下优先左对齐", []core.DisplayInfo{mainDisplay}, 800, false, false},

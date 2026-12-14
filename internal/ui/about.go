@@ -90,8 +90,6 @@ func (p *PopupState) openAbout() {
 					Content: "Copyright © 2026 thking",
 					Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
 				},
-				// 更新对话框挂载点：检查更新入口在本窗口，对话框必须渲染在本窗口内才可见
-				p.mountUpdateDialog(),
 			},
 		}
 	})

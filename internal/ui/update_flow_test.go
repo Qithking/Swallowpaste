@@ -55,7 +55,7 @@ func TestCheckUpdateFailureShowsResult(t *testing.T) {
 		st.updater = &updater.Updater{Checker: &mockChecker{err: errors.New("connect timeout")}}
 		// 模拟设置页「关于」分组内容 + 更新对话框挂载点
 		_, check := st.aboutControls()
-		return core.View{Children: []core.Node{check, st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{check}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
@@ -77,7 +77,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 		st = newUpdateTestPopupState(cx)
 		st.updater = &updater.Updater{Checker: &mockChecker{info: releaseFixture()}}
 		_, check := st.aboutControls()
-		return core.View{Children: []core.Node{check, st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{check}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
@@ -90,8 +90,8 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	app.Press("id:updateResult")
 	app.Settle()
 
-	if st.updateDialog == nil || !st.updateDialog.open.Get() {
-		t.Fatal("点击结果行应重新打开更新对话框")
+	if st.updateDialog == nil {
+		t.Fatal("点击结果行应重新打开更新窗口")
 	}
 }
 
@@ -124,7 +124,7 @@ func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 		st = newUpdateTestPopupState(cx)
 		st.updater = &updater.Updater{Checker: &mockChecker{info: releaseFixture()}}
 		_, check := st.aboutControls()
-		return core.View{Children: []core.Node{check, st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{check}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
@@ -146,7 +146,7 @@ func TestAutoCheckOnPanelShown(t *testing.T) {
 		st = newUpdateTestPopupState(cx)
 		st.s.CheckForUpdatesAuto = true
 		st.updater = &updater.Updater{Checker: &mockChecker{info: releaseFixture()}}
-		return core.View{Children: []core.Node{st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Post(func() { st.autoCheckUpdate() })
@@ -155,8 +155,8 @@ func TestAutoCheckOnPanelShown(t *testing.T) {
 	if st.updResult.Get().Version != "v0.1.3" {
 		t.Fatalf("自动检查应记录新版本号, got %+v", st.updResult.Get())
 	}
-	if st.updateDialog == nil || !st.updateDialog.open.Get() {
-		t.Fatal("发现新版本应弹出更新确认对话框")
+	if st.updateDialog == nil {
+		t.Fatal("发现新版本应打开更新窗口")
 	}
 	if app.Exists("text:检查中…") {
 		t.Fatal("自动检查应为静默模式，不显示「检查中」")
@@ -170,7 +170,7 @@ func TestAutoCheckDisabled(t *testing.T) {
 		st = newUpdateTestPopupState(cx)
 		st.s.CheckForUpdatesAuto = false
 		st.updater = &updater.Updater{Checker: &mockChecker{info: releaseFixture()}}
-		return core.View{Children: []core.Node{st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Post(func() { st.autoCheckUpdate() })
@@ -190,7 +190,7 @@ func TestFooterUpdateBadge(t *testing.T) {
 		st.s.ShowFooter = true
 		// 预置发现新版本后的状态
 		st.updResult.Set(updateResult{Text: "发现新版本 v0.1.3", Version: "v0.1.3", Release: releaseFixture()})
-		return core.View{Children: []core.Node{st.buildFooter(cx), st.mountUpdateDialog()}}
+		return core.View{Children: []core.Node{st.buildFooter(cx)}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	if !app.Exists("text:v0.1.3") {
@@ -200,7 +200,7 @@ func TestFooterUpdateBadge(t *testing.T) {
 	app.Press("id:footerUpdateBadge")
 	app.Settle()
 
-	if st.updateDialog == nil || !st.updateDialog.open.Get() {
-		t.Fatal("点击版本号 badge 应打开更新对话框")
+	if st.updateDialog == nil {
+		t.Fatal("点击版本号 badge 应打开更新窗口")
 	}
 }

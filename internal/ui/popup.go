@@ -70,10 +70,10 @@ type PopupState struct {
 	// updater 更新器实例（检查/下载/安装/重启），由 app.go 注入
 	updater *updater.Updater
 
-	// updateDialog 更新对话框状态（非 nil 时对话框打开）
-	updateDialog *updateDialogState
-
-	// updateDialogSig 更新对话框开关信号（跟踪变化触发重渲染）
+	// updateDialog 更新窗口状态（非 nil 时窗口已打开），updateWin 为独立更新窗口；
+	// updateDialogSig 跟踪窗口状态建立/销毁，驱动更新窗口内容重渲染
+	updateDialog    *updateDialogState
+	updateWin       *core.Window
 	updateDialogSig *core.Signal[bool]
 
 	// 附属窗口（关于 / 偏好设置），归属应用作用域
@@ -154,7 +154,7 @@ type PopupState struct {
 // updateResult 检查更新的展示状态。
 type updateResult struct {
 	Text    string
-	Version string              // 新版本 tag（如 v0.1.3），有值时表示发现新版本
+	Version string               // 新版本 tag（如 v0.1.3），有值时表示发现新版本
 	Release *updater.ReleaseInfo // 完整发布信息，用于更新对话框
 }
 
@@ -370,7 +370,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑）
 			StyleFunc: p.rootStyleFunc,
-			Children:  []core.Node{mainColumn, previewBranch, p.mountUpdateDialog()},
+			Children:  []core.Node{mainColumn, previewBranch},
 		}
 	})
 }
