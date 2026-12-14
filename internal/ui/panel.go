@@ -94,19 +94,38 @@ func (p *PopupState) scrollToTop(cx *core.Scope) {
 	})
 }
 
-// setAlignRight 判断面板对齐方向：优先左对齐，仅当左对齐后面板左缘会超出屏幕左边界时才右对齐；extend 为预览展开时面板左缘需左移的量（预览关时为 0）。
+// setAlignRight 判断面板对齐方向：面板须完整落在图标所在屏幕可见区内——
+// 左对齐面板区间 [iconX-extend, iconX-extend+panelW]（预览列向左扩展，面板左缘对齐图标左缘），
+// 右对齐面板区间 [iconX+iconW+extend-panelW, iconX+iconW+extend]（预览列向右扩展，面板右缘对齐图标右缘）。
+// 两个方向都放得下时优先左对齐（从图标下方自然展开）；仅一侧放得下选该侧（图标贴近右缘时自动改右对齐）；
+// 两侧都溢出（屏宽小于面板总宽）取最坏溢出量较小的一侧（相等时保持左对齐）。
 func (p *PopupState) setAlignRight(icon core.Bounds) {
-	_, extend := p.panelMetrics()
+	panelW, extend := p.panelMetrics()
 	displays := p.cx.Env().Displays()
 	iconX := float64(icon.Origin.X)
+	iconW := float64(icon.Size.Width)
 	for _, d := range displays {
 		vf := d.VisibleFrame
 		screenLeft := float64(vf.Origin.X)
-		screenRight := float64(vf.Origin.X) + float64(vf.Size.Width)
+		screenRight := screenLeft + float64(vf.Size.Width)
 		// 图标在此屏幕范围内
 		if iconX >= screenLeft && iconX < screenRight {
-			// 左对齐时面板左缘 = icon.X - extend，若 >= 屏幕左边界则空间足够，左对齐
-			p.alignRight.Set(iconX-extend < screenLeft)
+			// 左对齐两侧溢出量（>0 表示超出屏幕边界）
+			leftOver := screenLeft - (iconX - extend)
+			rightOver := (iconX - extend) + panelW - screenRight
+			// 右对齐两侧溢出量（面板右缘 = iconX+iconW+extend）
+			rLeftOver := screenLeft - (iconX + iconW + extend - panelW)
+			rRightOver := (iconX + iconW + extend) - screenRight
+			switch {
+			case leftOver <= 0 && rightOver <= 0:
+				p.alignRight.Set(false) // 左对齐完整可见：优先左对齐
+			case rLeftOver <= 0 && rRightOver <= 0:
+				p.alignRight.Set(true) // 左对齐放不下、右对齐完整可见 → 右对齐
+			default:
+				// 两侧都溢出（屏宽小于面板总宽，两个方向都无法完整显示）：
+				// 总溢出量恒等于「面板宽 - 可见区宽」，故按最坏溢出量较小的一侧取齐，相等时保持左对齐
+				p.alignRight.Set(max(leftOver, rightOver) > max(rLeftOver, rRightOver))
+			}
 			return
 		}
 	}

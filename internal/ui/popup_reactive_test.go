@@ -295,6 +295,64 @@ func TestAlignedAnchorTrayAtTopEdge(t *testing.T) {
 	}
 }
 
+// TestSetAlignRightDynamicAlignment 验证 setAlignRight 按图标位置与屏幕可见区动态判定对齐方向（r76 需求2）：
+// 双向都放得下优先左对齐；左对齐放不下而右对齐放得下时改右对齐（图标贴近屏幕右缘的场景）；
+// 屏宽小于面板总宽时两个方向都溢出，取最坏溢出量较小的一侧；预览展开时按含预览列的总宽参与判定。
+func TestSetAlignRightDynamicAlignment(t *testing.T) {
+	mainDisplay := core.DisplayInfo{
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1117}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 1920, Height: 1092}},
+	}
+	// 窄屏（可见区宽 300 < 面板宽 350）：任一方向都无法完整显示
+	narrowDisplay := core.DisplayInfo{
+		Main:         true,
+		Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 300, Height: 325}},
+		VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 300, Height: 275}},
+	}
+
+	cases := []struct {
+		name    string
+		displays []core.DisplayInfo
+		iconX   int
+		preview bool
+		want    bool
+	}{
+		{"贴右缘_左对齐放不下改右对齐", []core.DisplayInfo{mainDisplay}, 1870, false, true},
+		{"居中_双向放得下优先左对齐", []core.DisplayInfo{mainDisplay}, 800, false, false},
+		{"贴左缘_左对齐放得下保持左对齐", []core.DisplayInfo{mainDisplay}, 10, false, false},
+		{"窄屏偏左_右侧溢出更多保持左对齐", []core.DisplayInfo{narrowDisplay}, 100, false, false},
+		{"窄屏偏右_左侧溢出更多改右对齐", []core.DisplayInfo{narrowDisplay}, 250, false, true},
+		{"预览展开贴右缘_含预览总宽判定改右对齐", []core.DisplayInfo{mainDisplay}, 1870, true, true},
+		{"预览展开居中_左对齐放得下保持左对齐", []core.DisplayInfo{mainDisplay}, 800, true, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var st *PopupState
+			nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				st = newTestPopupState(cx, nil)
+				if c.preview {
+					st.preview.Set(true) // 先设预览：panelMetrics 按预览开关计算面板总宽与扩展偏移
+				}
+				st.setAlignRight(core.Bounds{
+					Origin: core.Point{X: core.Points(c.iconX), Y: 2},
+					Size:   core.Size{Width: 24, Height: 24},
+				})
+				return st.buildList(cx, core.NewMemoFunc(cx, func() []history.Item { return nil }, nil))
+			}, nsgotest.Environment(core.Environment{
+				OS:       core.OSMacOS,
+				Idiom:    core.IdiomDesktop,
+				Displays: c.displays,
+			}))
+
+			if got := st.alignRight.Get(); got != c.want {
+				t.Fatalf("图标 X=%d 预览=%v 应 alignRight=%v，got %v", c.iconX, c.preview, c.want, got)
+			}
+		})
+	}
+}
+
 // ─── 悬停防重渲染与锚点扩展回归 ───
 
 // TestHoverSameRowSkipsCursorUpdate 验证：悬停当前高亮行不得重复 SetCursor——SetCursor 同值也 bump version，静止悬停反复触发会全列表重渲染闪动；probe 计数重渲染次数。

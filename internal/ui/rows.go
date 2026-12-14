@@ -23,7 +23,10 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 		p.listRef = &core.Ref{}
 	}
 	return base.List{
-		Ref: p.listRef,
+		// 复制列表区域最小高度 150pt：空列表/条目过少时面板不塌缩（FitContent 按内容高取窗口高）；
+		// FlexGrow:1 保持拖高面板时列表伸展填满（衔接 base.List 内部滚动区自身的 FlexGrow 链）。
+		Style: core.Style{MinHeight: core.Pt(150), FlexGrow: 1},
+		Ref:   p.listRef,
 		Count: func() int {
 			return len(filtered.Get())
 		},
