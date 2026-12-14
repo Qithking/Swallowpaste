@@ -138,6 +138,20 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 				if tiffData == nil {
 					tiffData = rep.Data
 				}
+			default:
+				// Windows 原生剪贴板格式（CF_UNICODETEXT / CF_HDROP / CF_DIB 等）
+				var wfd windowsFormatData
+				if extractWindowsFormats(rep.Type, rep.Data, &wfd) {
+					if wfd.Text != "" && itemText == "" {
+						itemText = wfd.Text
+					}
+					for _, p := range wfd.Paths {
+						addPath(p)
+					}
+					if wfd.PNGData != nil && pngData == nil {
+						pngData = wfd.PNGData
+					}
+				}
 			}
 		}
 		// 文本先收集，是否为「文件名罗列」在收集完所有路径后统一判定（需全局路径集合）
