@@ -7,6 +7,7 @@ package ui
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -26,13 +27,19 @@ func releaseFixture() *updater.ReleaseInfo {
 	}
 }
 
-// settleFor 等待异步 goroutine 完成并消化 Post 回调（多次 Settle 至条件满足或超时）。
+// settleFor 等待异步 goroutine 完成并消化 Post 回调（至条件满足或超时）。
+// 每轮带真实 sleep 让出调度：checkUpdate 在后台 goroutine 里跑 Check 并经 Post
+// 回主线程，CI 慢调度下纯 Settle 循环全速空转可能先于 goroutine 完成耗尽（v0.1.3
+// CI 上 TestAutoCheckOnPanelShown 偶发零值失败即此因），sleep 给 goroutine 调度机会。
+// 等不到时直接返回，由调用方断言给出具体失败原因。
 func settleFor(app *nsgotest.App, cond func() bool) {
-	for i := 0; i < 20; i++ {
-		app.Settle()
-		if cond() {
+	deadline := time.Now().Add(time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
 			return
 		}
+		app.Settle()
+		time.Sleep(time.Millisecond)
 	}
 }
 
