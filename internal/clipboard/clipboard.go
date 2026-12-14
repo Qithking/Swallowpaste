@@ -43,6 +43,50 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	var gate countGate
 	interval := durationFromMS(s.CheckIntervalMS)
 
+	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据
+	processItems := func(items []core.ClipboardItem) {
+		if len(items) == 0 {
+			return
+		}
+		// 暂停记录（§3 ignoreEvents）：跳过本次
+		if paused != nil && paused() {
+			return
+		}
+		// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
+		if consumeIgnoreNext != nil && consumeIgnoreNext() {
+			return
+		}
+		// 提取条目（可多条）：多文件复制时每个文件是一个 item
+		got := extractItems(items)
+		if len(got) == 0 {
+			return
+		}
+		// 记录复制时的前端应用（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
+		hash := ""
+		for i := range got {
+			if app := cx.FrontmostApp(); app.ID != "" {
+				got[i].SourceApp = app.ID
+				got[i].SourceName = app.Name
+			}
+			hash += got[i].Hash
+		}
+		mu.Lock()
+		same := hash == lastHash
+		lastHash = hash
+		mu.Unlock()
+		if same {
+			return
+		}
+
+		// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
+		for i := range got {
+			store.Record(&got[i])
+		}
+		if onRecord != nil {
+			onRecord()
+		}
+	}
+
 	// scheduleNext 在 interval 后重排单次检查
 	var scheduleNext func()
 	scheduleNext = func() {
@@ -62,51 +106,16 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 					scheduleNext()
 					return
 				}
-				// 直接读取文本与图片表示，不依赖 clipboardItems 环境开关
+				// 优先用 ReadClipboardItems 读取（macOS/Windows 支持）
 				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
-					// 无论结果如何都排下一次
 					scheduleNext()
 
-					if err != nil || len(items) == 0 {
+					if err != nil {
+						// Linux 等不支持 ReadClipboardItems 的平台：回退分离 API
+						readClipboardFallback(cx, processItems)
 						return
 					}
-					// 暂停记录（§3 ignoreEvents）：跳过本次
-					if paused != nil && paused() {
-						return
-					}
-					// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
-					if consumeIgnoreNext != nil && consumeIgnoreNext() {
-						return
-					}
-					// 提取条目（可多条）：多文件复制时每个文件是一个 item
-					got := extractItems(items)
-					if len(got) == 0 {
-						return
-					}
-					// 记录复制时的前端应用（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
-					hash := ""
-					for i := range got {
-						if app := cx.FrontmostApp(); app.ID != "" {
-							got[i].SourceApp = app.ID
-							got[i].SourceName = app.Name
-						}
-						hash += got[i].Hash
-					}
-					mu.Lock()
-					same := hash == lastHash
-					lastHash = hash
-					mu.Unlock()
-					if same {
-						return
-					}
-
-					// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
-					for i := range got {
-						store.Record(&got[i])
-					}
-					if onRecord != nil {
-						onRecord()
-					}
+					processItems(items)
 				})
 			})
 		})
