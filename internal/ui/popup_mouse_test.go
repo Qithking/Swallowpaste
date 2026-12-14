@@ -1,6 +1,6 @@
 package ui
 
-// 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板衬底不透明度约 0.90。
+// 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板衬底不透明度约 0.92。
 
 import (
 	"testing"
@@ -16,13 +16,13 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证面板衬底不透明度约 0.90。
+// TestPanelTintMoreTransparent 验证面板衬底不透明度约 0.92（RGBA 量化后 235/255≈0.922）。
 func TestPanelTintMoreTransparent(t *testing.T) {
-	if a := colorAlpha(panelTintLight); a < 0.89 || a > 0.91 {
-		t.Fatalf("亮色衬底透明度应约 0.90，got %.3f", a)
+	if a := colorAlpha(panelTintLight); a < 0.91 || a > 0.93 {
+		t.Fatalf("亮色衬底透明度应约 0.92，got %.3f", a)
 	}
-	if a := colorAlpha(panelTintDark); a < 0.89 || a > 0.91 {
-		t.Fatalf("暗色衬底透明度应约 0.90，got %.3f", a)
+	if a := colorAlpha(panelTintDark); a < 0.91 || a > 0.93 {
+		t.Fatalf("暗色衬底透明度应约 0.92，got %.3f", a)
 	}
 }
 

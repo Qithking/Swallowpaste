@@ -167,19 +167,28 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 	}
 }
 
-// content 用 nsgo 标准 ui.Settings 构建偏好设置界面（单页分组卡片布局）；控件为 macOS 原生样式、变更立即保存生效（无保存按钮）。
+// content 构建偏好设置界面（单页分组卡片布局）；亮色为灰底白卡（macOS 系统设置风格），暗色沿用窗口默认层级。
+// 控件为 macOS 原生样式、变更立即保存生效（无保存按钮）。
+// nsgo ui.Settings 不暴露卡片样式，故按其单页渲染（HideSidebar+HideHeading+Narrow）
+// 用 FormSection/FormRow 自组装，行 TestID 与原 ui.Settings 口径一致（settings-<分类>-<项>）。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
 		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
 		Children: []core.Node{
-			ui.Settings{
-				Categories:  ps.categories(p),
-				Title:       "偏好设置",
-				HideSearch:  true,
-				HideSidebar: true,
-				HideHeading: true,
-				Narrow:      func() bool { return true },
+			core.Scroll{
+				Style: ui.FillRest,
+				Children: []core.Node{core.View{
+					Children: ps.pageNodes(p),
+					StyleFunc: func() core.Style {
+						st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
+						if !ps.prefDark(p) {
+							// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
+							st.Background = core.RGBA(0xECECEC, 1)
+						}
+						return st
+					},
+				}},
 			},
 			// 底部状态条：保存成功/失败提示（右下小字，空提示时整条隐藏）
 			core.Show{
@@ -210,6 +219,45 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 			p.mountUpdateDialog(),
 		},
 	}
+}
+
+// prefDark 偏好页暗色判定：应用主题设置（快照）叠加系统外观（cx.Dark 信号跟踪，系统切换时页面样式实时重建）。
+func (ps *prefsState) prefDark(p *PopupState) bool {
+	return themeDark(p.s.Theme, ps.cx.Dark())
+}
+
+// pageNodes 单页全量节点：分类标题 + 分组卡片，与 ui.Settings 单页渲染等价。
+func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
+	colors := ui.ColorsOf(ps.cx)
+	var nodes []core.Node
+	for _, cat := range ps.categories(p) {
+		title := ui.Text(cat.Title, 13, ui.Bold, colors.Text)
+		title.Role = core.RoleHeader
+		nodes = append(nodes, title)
+		for _, group := range cat.Groups {
+			rows := make([]core.Node, 0, len(group.Items))
+			for _, item := range group.Items {
+				rows = append(rows, ui.FormRow{
+					Title:   item.Title,
+					Detail:  item.Description,
+					Control: item.Control,
+					TestID:  "settings-" + cat.ID + "-" + item.ID,
+				})
+			}
+			nodes = append(nodes, ui.FormSection{
+				Title:    group.Title,
+				Children: rows,
+				CardStyleFunc: func() core.Style {
+					if ps.prefDark(p) {
+						return core.Style{} // 暗色：沿用 FormSection 默认（文字色 4.5% 叠加的原层级）
+					}
+					// 亮色：白卡 + 淡描边（灰底上的层级）
+					return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
+				},
+			})
+		}
+	}
+	return nodes
 }
 
 // categories 偏好设置分类（对照需求 4 分区：通用/外观/存储/快捷键设置；spec 外设置项已按需求删除）。
