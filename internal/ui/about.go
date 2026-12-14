@@ -2,20 +2,14 @@
 package ui
 
 import (
-	"encoding/json"
-	"net/http"
 	"os/exec"
-	"strconv"
-	"strings"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-)
 
-// latestReleaseAPI GitHub 最新发布查询地址：检查更新以此为版本基准。
-const latestReleaseAPI = "https://api.github.com/repos/Qithking/Swallowpaste/releases/latest"
+	"github.com/thking/swallowpaste/internal/updater"
+)
 
 // showFront 已有未关闭窗口时显示并前置聚焦，返回 true 表示已复用。
 func showFront(w *core.Window) bool {
@@ -41,10 +35,7 @@ func (p *PopupState) openAbout() {
 	p.aboutWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title: "关于 Swallowpaste",
 		Width: 280,
-		// Height 零值会取主窗口默认尺寸（约 700pt 高，内容下方大片空白），
-		// 显式按内容高度收紧
-		Height: 264,
-		// 仅保留关闭按钮：禁止缩放/最小化/最大化（macOS 上 NoMaximize 同时禁全屏）
+		Height: 300,
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(cx *core.Scope) core.Node {
 		return core.View{
@@ -73,48 +64,53 @@ func (p *PopupState) openAbout() {
 					Content: "版本 " + version,
 					Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
 				},
-				// 检查更新按钮：以 GitHub 最新发布为版本基准
-				linkRow("检查更新", func() {
-					p.checkUpdate()
-				}),
-				// 检查结果行：有结果时显示；带 URL 时点击打开发布页
+				// 检查更新按钮：用 base.Button 替代裸 View.OnPress（普通窗口中 OnPress 可能不触发）
+				base.Button{
+					TestID:  "checkUpdate",
+					OnPress: func(core.PressEvent) { p.checkUpdate() },
+					Style:   core.Style{FontSize: 11, Padding: core.Symmetric(2, 8), CornerRadius: core.Points(6), Cursor: core.CursorPointer},
+					Children: []core.Node{
+						core.Text{Content: "检查更新", Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
+					},
+				},
+				// 检查结果行：有结果时显示
 				core.Show{
 					When: func() bool { return p.updResult.Get().Text != "" },
 					Then: func(cx *core.Scope) core.Node {
 						res := p.updResult.Get()
-						return linkRow(res.Text, func() {
-							if res.URL != "" {
-								_ = exec.Command("open", res.URL).Start()
+						if res.URL != "" {
+							return base.Button{
+								OnPress: func(core.PressEvent) {
+									_ = exec.Command("open", res.URL).Start()
+								},
+								Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
+								Children: []core.Node{
+									core.Text{Content: res.Text, Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
+								},
 							}
-						})
+						}
+						return core.Text{Content: res.Text, Style: core.Style{FontSize: 11, Color: p.textSecondary()}}
 					},
 				},
-				// GitHub 仓库链接（系统浏览器打开）
-				linkRow("GitHub", func() {
-					_ = exec.Command("open", "https://github.com/Qithking/Swallowpaste").Start()
-				}),
+				// GitHub 仓库链接
+				base.Button{
+					OnPress: func(core.PressEvent) {
+						_ = exec.Command("open", "https://github.com/Qithking/Swallowpaste").Start()
+					},
+					Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
+					Children: []core.Node{
+						core.Text{Content: "GitHub", Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
+					},
+				},
 				core.Text{
 					Content: "Copyright © 2026 thking",
 					Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
 				},
+				// 更新对话框挂载点：检查更新入口在本窗口，对话框必须渲染在本窗口内才可见
+				p.mountUpdateDialog(),
 			},
 		}
 	})
-}
-
-// linkRow 蓝色文本行（可点击）：关于窗口的链接/按钮通用样式，字号对齐 Maccy。
-func linkRow(label string, onOpen func()) core.Node {
-	return core.View{
-		Style: core.Style{Cursor: core.CursorPointer},
-		// 用 OnPress（标准点击回调）；OnPan 手势在普通窗口不触发
-		OnPress: func(core.PressEvent) { onOpen() },
-		Children: []core.Node{
-			core.Text{
-				Content: label,
-				Style:   core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)},
-			},
-		},
-	}
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
@@ -124,9 +120,6 @@ func currentVersionLabel() string {
 	}
 	return "开发版"
 }
-
-// openAbout 里的版本行与检查更新逻辑与偏好设置的「关于」卡片共用：
-// currentVersionLabel / checkUpdate / updResult 信号（两处响应式同步）。
 
 // aboutControls 偏好设置「关于」分组的两个控件：版本信息与检查更新。
 func (p *PopupState) aboutControls() (core.Node, core.Node) {
@@ -145,15 +138,19 @@ func (p *PopupState) aboutControls() (core.Node, core.Node) {
 					core.Text{Content: "检查更新", Style: core.Style{FontSize: 12}},
 				},
 			},
-			// 结果行：检查中/已是最新/发现新版本（带链接时点击打开发布页）
+			// 结果行
 			core.Show{
 				When: func() bool { return p.updResult.Get().Text != "" },
 				Then: func(cx *core.Scope) core.Node {
 					res := p.updResult.Get()
 					if res.URL != "" {
-						return core.View{
-							Style:   core.Style{Cursor: core.CursorPointer},
-							OnPress: func(core.PressEvent) { _ = exec.Command("open", res.URL).Start() },
+						return base.Button{
+							OnPress: func(core.PressEvent) {
+								if res.URL != "" {
+									_ = exec.Command("open", res.URL).Start()
+								}
+							},
+							Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
 							Children: []core.Node{
 								core.Text{Content: res.Text, Style: core.Style{FontSize: 12, Color: core.RGBA(0x0a84ff, 1)}},
 							},
@@ -167,34 +164,40 @@ func (p *PopupState) aboutControls() (core.Node, core.Node) {
 	return version, check
 }
 
-// checkUpdate 请求 GitHub 最新发布并与当前版本比较，结果经 updResult 信号回填关于窗口。
+// checkUpdate 通过 updater 接口检查新版本。开发构建下直接提示无法检查。
 func (p *PopupState) checkUpdate() {
+	// 开发构建无版本基准
+	if currentVersion() == "" {
+		p.updResult.Set(updateResult{Text: "开发版无法检查更新"})
+		return
+	}
 	p.updResult.Set(updateResult{Text: "检查中…"})
 	go func() {
-		res := updateResult{Text: "检查失败（网络错误）"}
-		client := &http.Client{Timeout: 5 * time.Second}
-		req, err := http.NewRequest("GET", latestReleaseAPI, nil)
-		if err == nil {
-			req.Header.Set("Accept", "application/vnd.github+json")
-			var resp *http.Response
-			resp, err = client.Do(req)
-			if err == nil {
-				defer resp.Body.Close()
-				var rel struct {
-					TagName string `json:"tag_name"`
-					HTMLURL string `json:"html_url"`
+		var res updateResult
+		if p.updater == nil || p.updater.Checker == nil {
+			res = updateResult{Text: "检查失败（更新器未初始化）"}
+		} else {
+			info, err := p.updater.Checker.Check()
+			if err != nil {
+				res = updateResult{Text: "检查失败：" + err.Error()}
+			} else if updater.NewerSemver(info.TagName, currentVersion()) {
+				res = updateResult{
+					Text:    "发现新版本 " + info.TagName,
+					URL:     info.HTMLURL,
+					Version: info.TagName,
+					Release: info,
 				}
-				if err = json.NewDecoder(resp.Body).Decode(&rel); err == nil && rel.TagName != "" {
-					if newerSemver(rel.TagName, currentVersion()) {
-						res = updateResult{Text: "发现新版本 " + rel.TagName, URL: rel.HTMLURL}
-					} else {
-						res = updateResult{Text: "已是最新版本"}
-					}
-				}
+			} else {
+				res = updateResult{Text: "已是最新版本"}
 			}
 		}
-		// 信号 Set 须回主线程
-		p.cx.Post(func() { p.updResult.Set(res) })
+		p.cx.Post(func() {
+			p.updResult.Set(res)
+			// 发现新版本时打开更新对话框
+			if res.Release != nil {
+				p.openUpdateDialog(res.Release)
+			}
+		})
 	}()
 }
 
@@ -212,33 +215,14 @@ func currentVersionFrom(app core.AppInfo) string {
 	return ""
 }
 
-// newerSemver 判断 latest 是否比 cur 更新（按点分段数字比较；相等或更旧返回 false）。
+// newerSemver 判断 latest 是否比 cur 更新（委托给 updater 包）。
 func newerSemver(latest, cur string) bool {
-	l, c := semverParts(latest), semverParts(cur)
-	for i := 0; i < 3; i++ {
-		if l[i] != c[i] {
-			return l[i] > c[i]
-		}
-	}
-	return false
+	return updater.NewerSemver(latest, cur)
 }
 
-// semverParts 版本号拆为 [major, minor, patch]；缺段补 0，段内非数字后缀截断（如 1.2.3-beta 取 1.2.3）。
+// semverParts 版本号拆为 [major, minor, patch]；委托给 updater 包。
 func semverParts(v string) [3]int {
-	var out [3]int
-	for i, seg := range strings.Split(strings.TrimPrefix(v, "v"), ".") {
-		if i >= 3 {
-			break
-		}
-		// 段内截断第一个非数字字符起的后缀（3-beta → 3），而非丢弃整段
-		if end := strings.IndexFunc(seg, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
-			seg = seg[:end]
-		}
-		n, err := strconv.Atoi(seg)
-		if err != nil {
-			break
-		}
-		out[i] = n
-	}
-	return out
+	return updater.SemverParts(v)
 }
+
+

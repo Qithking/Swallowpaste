@@ -17,11 +17,12 @@ func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
 	var prefs *prefsState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p := &PopupState{
-			cx:        cx,
-			s:         settings.Default(),
-			dark:      cx.Dark(),
-			search:    core.NewSignal(cx, ""),
-			updResult: core.NewSignal(cx, updateResult{}),
+			cx:              cx,
+			s:               settings.Default(),
+			dark:            cx.Dark(),
+			search:          core.NewSignal(cx, ""),
+			updResult:       core.NewSignal(cx, updateResult{}),
+			updateDialogSig: core.NewSignal(cx, false), // 更新对话框开关（content 挂载点跟踪读取）
 		}
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)

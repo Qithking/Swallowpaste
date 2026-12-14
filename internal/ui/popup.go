@@ -20,6 +20,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/paste"
 	"github.com/thking/swallowpaste/internal/settings"
+	"github.com/thking/swallowpaste/internal/updater"
 )
 
 // ─── 配色常量（Maccy 用系统强调色做选中背景，这里用 macOS 默认蓝色 #0a84ff）───
@@ -65,6 +66,15 @@ type PopupState struct {
 
 	// updResult 检查更新结果（关于窗口响应式展示）：Text 为展示文本，URL 非空时点击打开发布页
 	updResult *core.Signal[updateResult]
+
+	// updater 更新器实例（检查/下载/安装/重启），由 app.go 注入
+	updater *updater.Updater
+
+	// updateDialog 更新对话框状态（非 nil 时对话框打开）
+	updateDialog *updateDialogState
+
+	// updateDialogSig 更新对话框开关信号（跟踪变化触发重渲染）
+	updateDialogSig *core.Signal[bool]
 
 	// 附属窗口（关于 / 偏好设置），归属应用作用域
 	aboutWin *core.Window
@@ -140,8 +150,10 @@ type PopupState struct {
 
 // updateResult 检查更新的展示状态。
 type updateResult struct {
-	Text string
-	URL  string
+	Text    string
+	URL     string
+	Version string                 // 新版本 tag（如 v0.1.3），有值时表示发现新版本
+	Release *updater.ReleaseInfo    // 完整发布信息，用于更新对话框
 }
 
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
@@ -186,6 +198,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	// 图标表就绪信号 + 回调注册：回调可能在后台扫描 goroutine 触发，必须经 cx.Post 回主循环再 Set（Set 仅限主循环调用）
 	state.iconReady = core.NewSignal(cx, false)
 	state.updResult = core.NewSignal(cx, updateResult{})
+	state.updateDialogSig = core.NewSignal(cx, false)
 	appicon.SetReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
@@ -334,7 +347,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑）
 			StyleFunc: p.rootStyleFunc,
-			Children:  []core.Node{mainColumn, previewBranch},
+			Children:  []core.Node{mainColumn, previewBranch, p.mountUpdateDialog()},
 		}
 	})
 }

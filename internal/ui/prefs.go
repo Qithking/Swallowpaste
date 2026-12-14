@@ -206,6 +206,8 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					}
 				},
 			},
+			// 更新对话框挂载点：偏好设置窗口内有「检查更新」入口，对话框须在本窗口内渲染才可见
+			p.mountUpdateDialog(),
 		},
 	}
 }

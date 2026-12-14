@@ -18,6 +18,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/settings"
 	"github.com/thking/swallowpaste/internal/ui"
+	"github.com/thking/swallowpaste/internal/updater"
 )
 
 //go:embed assets/tray-icon-light.png
@@ -52,6 +53,15 @@ func main() {
 
 		// 构建弹出面板（初始隐藏）
 		panel := ui.NewPopupPanel(cx, store, s)
+
+		// 注入更新器（检查/下载/安装/重启）
+		panel.SetUpdater(&updater.Updater{
+			Checker:    updater.NewChecker(s.UpdateChannel),
+			Downloader: updater.NewDownloader(),
+			Installer:  updater.NewInstaller(),
+			Restarter:  updater.NewRestarter(),
+			Channel:    s.UpdateChannel,
+		})
 
 		// 预热应用图标扫描表：优先毫秒级读持久化 JSON，否则后台全盘扫描，不阻塞主线程
 		appicon.Warmup()

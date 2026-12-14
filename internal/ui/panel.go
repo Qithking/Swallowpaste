@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/thking/swallowpaste/internal/settings"
+	"github.com/thking/swallowpaste/internal/updater"
 )
 
 // PopupPanel wraps the panel window and exposes Refresh/Toggle.
@@ -25,6 +26,11 @@ func (pp *PopupPanel) SetTray(tray *desktop.Tray) {
 // SetAboutIcon 注入应用主图标 PNG（关于窗口展示用）。
 func (pp *PopupPanel) SetAboutIcon(icon []byte) {
 	pp.state.aboutIcon = icon
+}
+
+// SetUpdater 注入更新器实例（检查/下载/安装/重启）。
+func (pp *PopupPanel) SetUpdater(u *updater.Updater) {
+	pp.state.updater = u
 }
 
 // Paused 返回是否暂停记录（§3 ignoreEvents）。
