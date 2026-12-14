@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1221,5 +1222,72 @@ func TestSkipNextPollWindow(t *testing.T) {
 	st.skipNextPoll.Store(time.Now().Add(-2 * skipNextPollWindow).UnixMilli())
 	if st.ConsumeIgnoreNext() {
 		t.Fatal("过期标记不应跳过记录")
+	}
+}
+
+// ─── 清除按钮确认对话框回归 ───
+
+// clearTestApp 启动含页脚与内存历史库的测试面板，预置 count 条未置顶条目；suppress 控制 SuppressClearAlert。
+func clearTestApp(t *testing.T, suppress bool, count int) (*nsgotest.App, *PopupState) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.s.ShowFooter = true
+		st.s.SuppressClearAlert = suppress
+		st.store = history.OpenStore(20)
+		for i := 0; i < count; i++ {
+			st.store.Record(&history.Item{Kind: history.KindText, Text: "条目", Preview: "条目", Hash: "h" + strconv.Itoa(i)})
+		}
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Settle()
+	return app, st
+}
+
+// TestClearFooterAlertConfirmClears 验证：点击页脚「清除」先弹确认对话框，点「清除」后未置顶条目被清空。
+// 根因回归：base.ShowAlertDialog 是异步回调（done 经 answerAlert 在用户点击后送达），confirmClear
+// 不得同步等待返回值——旧实现 confirmed 恒为 false，对话框无论点什么历史都不清除（点击无效）。
+func TestClearFooterAlertConfirmClears(t *testing.T) {
+	app, st := clearTestApp(t, false, 2)
+
+	app.Press("text:清除")
+	app.Settle()
+	if len(app.Alerts()) != 1 {
+		t.Fatalf("点击清除应弹出 1 个确认对话框，got %d", len(app.Alerts()))
+	}
+
+	app.Answer(1) // Actions[1] = 清除
+	app.Settle()
+	if left := len(st.store.ListMeta(10)); left != 0 {
+		t.Fatalf("确认清除后未置顶条目应为 0，got %d", left)
+	}
+}
+
+// TestClearFooterAlertCancelKeepsItems 验证：确认对话框点「取消」不清除任何条目。
+func TestClearFooterAlertCancelKeepsItems(t *testing.T) {
+	app, st := clearTestApp(t, false, 2)
+
+	app.Press("text:清除")
+	app.Settle()
+	app.Answer(0) // Actions[0] = 取消
+	app.Settle()
+	if left := len(st.store.ListMeta(10)); left != 2 {
+		t.Fatalf("取消后条目应保留 2 条，got %d", left)
+	}
+}
+
+// TestClearFooterSuppressedSkipsAlert 验证：SuppressClearAlert 开启时不弹对话框直接清除。
+func TestClearFooterSuppressedSkipsAlert(t *testing.T) {
+	app, st := clearTestApp(t, true, 2)
+
+	app.Press("text:清除")
+	app.Settle()
+	if len(app.Alerts()) != 0 {
+		t.Fatalf("抑制确认时不应弹对话框，got %d 个", len(app.Alerts()))
+	}
+	if left := len(st.store.ListMeta(10)); left != 0 {
+		t.Fatalf("抑制确认时应直接清空，got %d 条未清", left)
 	}
 }

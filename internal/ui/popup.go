@@ -861,11 +861,10 @@ func (p *PopupState) togglePinSelected() {
 
 // clearUnpinned 清除未置顶条目（⌘⌥⌫ / Footer「清除」，规范 §9：触发可抑制的确认对话框）。
 func (p *PopupState) clearUnpinned() {
-	if !p.confirmClear(false) {
-		return
-	}
-	p.store.Clear()
-	p.refresh()
+	p.confirmClear(false, func() {
+		p.store.Clear()
+		p.refresh()
+	})
 }
 
 // ─── 退出清理与排序/主题辅助 ───
@@ -955,23 +954,24 @@ func hotkeyOrDefault(v, fallback string) string {
 
 // clearAll 清除全部条目（⌘⌥⇧⌫ / Footer「Clear all」）。
 func (p *PopupState) clearAll() {
-	if !p.confirmClear(true) {
-		return
-	}
-	p.store.ClearAll()
-	p.refresh()
+	p.confirmClear(true, func() {
+		p.store.ClearAll()
+		p.refresh()
+	})
 }
 
-// confirmClear 弹出清除确认对话框，返回是否确认；已抑制（SuppressClearAlert）直接返回 true。
-func (p *PopupState) confirmClear(all bool) bool {
+// confirmClear 弹出清除确认对话框，用户点「清除」后执行 onConfirm；已抑制（SuppressClearAlert）直接执行。
+// base.ShowAlertDialog 是异步回调：done 经 answerAlert 在用户点击后才送达，无法同步等待返回值
+// （同步收集 confirmed 的写法恒返回 false，表现为清除按钮点击无效）。
+func (p *PopupState) confirmClear(all bool, onConfirm func()) {
 	if p.s.SuppressClearAlert {
-		return true
+		onConfirm()
+		return
 	}
 	title := "确定要清除历史记录吗？"
 	if all {
 		title = "确定要清除全部历史记录吗？"
 	}
-	confirmed := false
 	base.ShowAlertDialog(p.cx, base.AlertDialog{
 		Title:       title,
 		Description: "此操作无法撤销。",
@@ -981,8 +981,7 @@ func (p *PopupState) confirmClear(all bool) bool {
 		},
 	}, func(label string) {
 		if label == "清除" {
-			confirmed = true
+			onConfirm()
 		}
 	})
-	return confirmed
 }
