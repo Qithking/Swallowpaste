@@ -134,7 +134,10 @@ func TestLeftAlignedAnchor(t *testing.T) {
 		Origin: core.Point{X: 1800, Y: 10},
 		Size:   core.Size{Width: 24, Height: 24},
 	}
-	a := alignedAnchor(icon, 450, 0, false, nil)
+	a, place := alignedAnchor(icon, 450, 0, false, nil)
+	if place != core.PlaceBottom {
+		t.Fatalf("无显示器信息应默认 PlaceBottom，got %v", place)
+	}
 
 	// 用平台公式反算面板左缘（Points 类型），应落在图标左缘上
 	panelX := a.Origin.X + (a.Size.Width-450)/2
@@ -154,7 +157,10 @@ func TestRightAlignedAnchor(t *testing.T) {
 		Size:   core.Size{Width: 24, Height: 24},
 	}
 	const panelW = 350.0
-	a := alignedAnchor(icon, panelW, 0, true, nil)
+	a, place := alignedAnchor(icon, panelW, 0, true, nil)
+	if place != core.PlaceBottom {
+		t.Fatalf("无显示器信息应默认 PlaceBottom，got %v", place)
+	}
 
 	// 用平台公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-panelW)/2
@@ -177,7 +183,10 @@ func TestAlignedAnchorPreviewExtendRight(t *testing.T) {
 	}
 	const mainW, previewW = 350.0, 300.0
 	// 右对齐预览展开：extend=previewW（面板右缘右移）
-	a := alignedAnchor(icon, mainW+previewW, previewW, true, nil)
+	a, place := alignedAnchor(icon, mainW+previewW, previewW, true, nil)
+	if place != core.PlaceBottom {
+		t.Fatalf("无显示器信息应默认 PlaceBottom，got %v", place)
+	}
 
 	// 平台公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2
@@ -231,6 +240,58 @@ func TestFallbackAnchorBounds(t *testing.T) {
 	fallbackAnchorBounds(nil)
 }
 
+// TestAlignedAnchorTrayAtBottomEdge 验证 Windows 任务栏在底部场景：图标贴可见区底缘（垂直中点在下半）→ PlaceTop（面板放图标上方）；
+// 锚点保持图标矩形（Y=icon.Y、H=icon.H），PlaceTop 公式 panel.Y = anchor.Y - panelH - 6 使面板底悬于图标顶上方 6pt；X 对齐不受方向影响。
+func TestAlignedAnchorTrayAtBottomEdge(t *testing.T) {
+	displays := []core.DisplayInfo{
+		{
+			Main:         true,
+			Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1080}},
+			VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1920, Height: 1040}},
+		},
+	}
+	icon := core.Bounds{
+		Origin: core.Point{X: 1800, Y: 1010},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	a, place := alignedAnchor(icon, 450, 0, false, displays)
+	if place != core.PlaceTop {
+		t.Fatalf("图标贴可见区底缘应返回 PlaceTop（面板放图标上方），got %v", place)
+	}
+	// 锚点保持图标矩形：翻转回 PlaceBottom 时 panel.Y = icon.Y + iconH + 6 同样紧贴（对称）
+	if a.Origin.Y != 1010 || a.Size.Height != 24 {
+		t.Fatalf("PlaceTop 锚点应保持图标矩形 Y=1010 H=24，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	}
+	// X 对齐与放置方向无关：面板左缘仍对齐图标左缘
+	panelX := a.Origin.X + (a.Size.Width-450)/2
+	if panelX != icon.Origin.X {
+		t.Fatalf("面板左缘应与图标左缘对齐 %v，got %v", icon.Origin.X, panelX)
+	}
+}
+
+// TestAlignedAnchorTrayAtTopEdge 验证 macOS 菜单栏场景：图标贴可见区顶缘（垂直中点在上半）→ PlaceBottom；
+// 锚点 Y = vf.Origin.Y - 6、H=0，PlaceBottom 公式 panel.Y = anchor.Y + anchor.H + 6 = vf.Origin.Y（面板顶紧贴菜单栏底部）。
+func TestAlignedAnchorTrayAtTopEdge(t *testing.T) {
+	displays := []core.DisplayInfo{
+		{
+			Main:         true,
+			Frame:        core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 1440, Height: 900}},
+			VisibleFrame: core.Bounds{Origin: core.Point{X: 0, Y: 25}, Size: core.Size{Width: 1440, Height: 875}},
+		},
+	}
+	icon := core.Bounds{
+		Origin: core.Point{X: 1400, Y: 2},
+		Size:   core.Size{Width: 24, Height: 24},
+	}
+	a, place := alignedAnchor(icon, 450, 0, false, displays)
+	if place != core.PlaceBottom {
+		t.Fatalf("图标贴可见区顶缘应返回 PlaceBottom，got %v", place)
+	}
+	if a.Origin.Y != 19 || a.Size.Height != 0 {
+		t.Fatalf("锚点 Y 应为 vf.Origin.Y-6=19、H=0，got Y=%v H=%v", a.Origin.Y, a.Size.Height)
+	}
+}
+
 // ─── 悬停防重渲染与锚点扩展回归 ───
 
 // TestHoverSameRowSkipsCursorUpdate 验证：悬停当前高亮行不得重复 SetCursor——SetCursor 同值也 bump version，静止悬停反复触发会全列表重渲染闪动；probe 计数重渲染次数。
@@ -272,7 +333,10 @@ func TestLeftAlignedAnchorPreviewExtend(t *testing.T) {
 		Size:   core.Size{Width: 24, Height: 24},
 	}
 	const mainW, previewW = 350.0, 300.0
-	a := alignedAnchor(icon, mainW+previewW, previewW, false, nil)
+	a, place := alignedAnchor(icon, mainW+previewW, previewW, false, nil)
+	if place != core.PlaceBottom {
+		t.Fatalf("无显示器信息应默认 PlaceBottom，got %v", place)
+	}
 
 	// 平台 PlaceBottom 公式反算面板左缘
 	panelX := a.Origin.X + (a.Size.Width-mainW-previewW)/2

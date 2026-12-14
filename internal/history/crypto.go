@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,20 +14,10 @@ import (
 // errDecrypt 表示解密失败（密钥不匹配或数据损坏）；明文库迁移也用它区分「明文行 vs 已加密行」。
 var errDecrypt = errors.New("history: 解密失败")
 
-// errSecretNotFound 表示系统密码管理中不存在目标条目（区别于锁定/拒绝授权等瞬时失败，
-// 只有条目不存在才允许首次生成密钥，防止瞬时失败时生成新密钥覆盖原条目）。
-var errSecretNotFound = errors.New("history: 密码管理条目不存在")
-
 // testKeyOnce/testKeyBytes 测试环境进程内共享密钥（同进程多次 OpenStore 同库一致）。
 var (
 	testKeyOnce  sync.Once
 	testKeyBytes []byte
-)
-
-// 系统密码管理条目标识（macOS Keychain / Windows 凭据管理器 / Linux Secret Service 共用）。
-const (
-	keyringService = "swallowpaste"
-	keyringUser    = "db-key"
 )
 
 // keyLen 是 AES-256 密钥字节长度。
@@ -88,52 +77,7 @@ func loadOrCreateKey() []byte {
 		})
 		return testKeyBytes
 	}
-	return loadOrCreateSystemKey()
-}
-
-// loadOrCreateSystemKey 生产密钥获取链：系统密码管理读回 → 文件回退 → 首次生成
-// （单测直接测此函数，绕过测试短路）。
-func loadOrCreateSystemKey() []byte {
-	// 1) 系统密码管理读回
-	s, err := platformSecretGet()
-	if err == nil {
-		if k, ok := decodeKey(s); ok {
-			return k
-		}
-		// 条目内容损坏：旧密文已不可解，视为不存在，走下方生成路径覆盖坏条目
-	} else if !errors.Is(err, errSecretNotFound) {
-		// 瞬时读失败（Keychain 锁定/拒绝授权等）：绝不生成新密钥——生成即覆盖原条目，
-		// 旧密文将永久不可读；有文件回退则用文件密钥，否则降级内存库等下次启动重试
-		if k := readKeyFile(); k != nil {
-			return k
-		}
-		return nil
-	}
-	// 2) 文件回退已有旧密钥（不得覆盖重生成，否则已有密文作废）
-	if k := readKeyFile(); k != nil {
-		return k
-	}
-	// 3) 首次生成（仅确认条目不存在时到达）：写入系统密码管理；失败则落盘密钥文件
-	k := make([]byte, keyLen)
-	if _, err := rand.Read(k); err != nil {
-		return nil
-	}
-	if err := platformSecretSet(base64.StdEncoding.EncodeToString(k)); err == nil {
-		return k
-	}
-	if err := writeKeyFileIfAbsent(k); err != nil {
-		return nil
-	}
-	return k
-}
-
-// decodeKey 校验并解码 base64 密钥字符串（解码后长度必须恰为 keyLen）。
-func decodeKey(s string) ([]byte, bool) {
-	k, err := base64.StdEncoding.DecodeString(s)
-	if err != nil || len(k) != keyLen {
-		return nil, false
-	}
-	return k, true
+	return loadOrCreatePlatformKey()
 }
 
 // userConfigDir 可被测试替换（默认 os.UserConfigDir）。

@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"log"
 	"runtime/debug"
 	"time"
 
@@ -43,31 +44,40 @@ func (pp *PopupPanel) showAligned() {
 }
 
 func (p *PopupState) showAligned() {
+	log.Printf("[DEBUG-c4f2] showAligned 入口: panel=%v tray=%v", p.panel != nil, p.tray != nil)
 	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
 	// 上轮内存的回收延迟到这次打开执行
 	p.imgCache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
+	place := core.PlaceBottom
 	if p.tray != nil {
 		if b, ok := p.tray.ClickBounds(); ok {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
-			anchor = alignedAnchor(b, panelW, extend, p.alignRight.Get(), displays)
+			anchor, place = alignedAnchor(b, panelW, extend, p.alignRight.Get(), displays)
+			log.Printf("[DEBUG-c4f2] showAligned: 使用托盘图标边界对齐")
 		} else {
 			p.alignRight.Set(false)
+			log.Printf("[DEBUG-c4f2] showAligned: ClickBounds 不可用，使用 fallback anchor")
 		}
 	} else {
 		p.alignRight.Set(false)
+		log.Printf("[DEBUG-c4f2] showAligned: 无托盘图标，使用 fallback anchor")
 	}
 	if p.panel == nil {
+		log.Printf("[DEBUG-c4f2] showAligned: panel 为 nil，返回")
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
 	if p.panel.Visible() {
-		_ = p.panel.MoveTo(anchor, core.PlaceBottom)
+		log.Printf("[DEBUG-c4f2] showAligned: 面板已可见，MoveTo")
+		_ = p.panel.MoveTo(anchor, place)
 	} else {
-		_ = p.panel.ShowAt(anchor, core.PlaceBottom)
+		log.Printf("[DEBUG-c4f2] showAligned: 面板不可见，ShowAt")
+		_ = p.panel.ShowAt(anchor, place)
+		log.Printf("[DEBUG-c4f2] showAligned: ShowAt 返回后 panel.Visible=%v", p.panel.Visible())
 	}
 	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
@@ -121,41 +131,68 @@ func (p *PopupState) togglePreview() {
 	p.showAligned()
 }
 
-// alignedAnchor 反推 PlaceBottom 锚点使面板与图标边缘水平对齐（不居中）、垂直紧贴菜单栏底部下方：nsgo PlaceBottom 公式 panel.X = anchor.X + (anchor.W - panelW)/2、panel.Y = anchor.Y + anchor.H + panelGap(6)，锚点 Y 设为 vf.Origin.Y - 6 抵消硬编码 panelGap 使面板顶紧贴菜单栏；左对齐 anchor.X = icon.X - leftExtend + (panelW - iconW)/2，右对齐 anchor.X = icon.X + iconW/2 + rightExtend - panelW/2。
-func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) core.Bounds {
-	a := icon
-	iconW := float64(icon.Size.Width)
-	// 锚点 Y = vf.Origin.Y - panelGap(6)、Height=0，使 panel.Y = (vfOrigin.Y - 6) + 0 + 6 = vfOrigin.Y（紧贴菜单栏底部）
-	const panelGap = 6.0
-	anchorY := icon.Origin.Y
+// trayPlacement 判断托盘图标贴在所在显示器可见区的哪条横边：图标垂直中点在上半 → 上边（macOS 菜单栏）返回 PlaceBottom；
+// 在下半 → 下边（Windows 任务栏在底部）返回 PlaceTop；未命中显示器默认 PlaceBottom。
+func trayPlacement(icon core.Bounds, displays []core.DisplayInfo) core.Placement {
 	for _, d := range displays {
 		vf := d.VisibleFrame
 		if float64(icon.Origin.X) >= float64(vf.Origin.X) &&
 			float64(icon.Origin.X) < float64(vf.Origin.X)+float64(vf.Size.Width) {
-			anchorY = vf.Origin.Y - core.Points(panelGap)
-			break
+			midY := float64(icon.Origin.Y) + float64(icon.Size.Height)/2
+			if midY >= float64(vf.Origin.Y)+float64(vf.Size.Height)/2 {
+				return core.PlaceTop
+			}
+			return core.PlaceBottom
 		}
 	}
-	a.Origin.Y = anchorY
-	a.Size.Height = core.Points(0)
+	return core.PlaceBottom
+}
+
+// alignedAnchor 反推锚点使面板与图标边缘水平对齐（不居中），并按托盘所在边给出放置方向：
+// 上边（macOS 菜栏）→ PlaceBottom：锚点 Y = vf.Origin.Y - 6、H=0，使 panel.Y = vf.Origin.Y（面板顶紧贴菜单栏底部）；
+// 下边（Windows 任务栏）→ PlaceTop：锚点保持图标矩形，nsgo PlaceTop 公式 panel.Y = anchor.Y - panelH - 6 使面板底悬于图标顶上方 6pt（上方空间不足时平台自动翻回 PlaceBottom）。
+// X 反推公式与方向无关：左对齐 anchor.X = icon.X - extend + (panelW - iconW)/2（面板左缘对齐图标左缘），右对齐 anchor.X = icon.X + iconW/2 + extend - panelW/2（面板右缘对齐图标右缘）。
+func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) (core.Bounds, core.Placement) {
+	a := icon
+	iconW := float64(icon.Size.Width)
+	place := trayPlacement(icon, displays)
+	if place == core.PlaceTop {
+		// 下边托盘：锚点保持图标矩形（翻转回 PlaceBottom 时 panel.Y = icon.Y + iconH + 6 同样紧贴）
+		a.Size.Height = icon.Size.Height
+	} else {
+		// 上边托盘：锚点 Y 抵消 PlaceBottom 硬编码 panelGap(6)，面板顶紧贴可见区顶边
+		const panelGap = 6.0
+		a.Origin.Y = icon.Origin.Y
+		for _, d := range displays {
+			vf := d.VisibleFrame
+			if float64(icon.Origin.X) >= float64(vf.Origin.X) &&
+				float64(icon.Origin.X) < float64(vf.Origin.X)+float64(vf.Size.Width) {
+				a.Origin.Y = vf.Origin.Y - core.Points(panelGap)
+				break
+			}
+		}
+		a.Size.Height = core.Points(0)
+	}
 	if alignRight {
 		a.Origin.X = icon.Origin.X + core.Points(iconW/2) + core.Points(extend) - core.Points(panelW/2)
 	} else {
 		a.Origin.X = icon.Origin.X - core.Points(extend) + core.Points((panelW-iconW)/2)
 	}
-	return a
+	return a, place
 }
 
 // watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），隐藏变显示的转变瞬间经 AfterFunc(0) 调度 onPanelShown（shownFired 去重——任何信号变化都会全量重建树并重跑本 Dynamic，不去重会把刚展开的预览立即关闭）；托盘直显路径没有 Go 侧回调，这是统一三个打开路径的钩子。
 func (p *PopupState) watchShown() core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		visible := p.panel != nil && p.panel.Visible()
+		log.Printf("[DEBUG-c4f2] watchShown: visible=%v shownFired=%v", visible, p.shownFired)
 		if visible && !p.shownFired {
 			p.shownFired = true
 			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 			cx.AfterFunc(0, func() { p.onPanelShown(cx) })
 		} else if !visible {
 			if p.shownFired {
+				log.Printf("[DEBUG-c4f2] watchShown: 面板从可见变为不可见，调度 onPanelHidden")
 				cx.AfterFunc(0, p.onPanelHidden)
 			}
 			p.shownFired = false
@@ -166,7 +203,9 @@ func (p *PopupState) watchShown() core.Node {
 
 // onPanelShown 面板每次显示时：重置展开状态（搜索词清空、预览收起、编辑器关闭）、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子，Toggle/OnHotKey 已有同样逻辑幂等无害。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板，继续走会把刚关闭的面板重新弹出）。
 func (p *PopupState) onPanelShown(cx *core.Scope) {
+	log.Printf("[DEBUG-c4f2] onPanelShown 调用: panel=%v visible=%v", p.panel != nil, p.panel != nil && p.panel.Visible())
 	if p.panel != nil && !p.panel.Visible() {
+		log.Printf("[DEBUG-c4f2] onPanelShown: 面板已不可见，返回")
 		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
 	}
 	p.resetForShow()
@@ -174,6 +213,7 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
 	p.scrollToTop(cx)
+	log.Printf("[DEBUG-c4f2] onPanelShown 完成")
 }
 
 // resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起、编辑器关闭；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。
@@ -187,6 +227,7 @@ func (p *PopupState) resetForShow() {
 
 // onPanelHidden 面板隐藏时：①收起预览——若跨「关闭→再打开」保留，再次打开会先按展开态渲染出预览列再被 resetForShow 收起，用户看到预览闪烁，隐藏时就收起则下次打开即初始态；②回落内存——清空 Go 侧图片缓存、驱逐平台侧图片缓存（预算清零立即驱逐未固定条目），下一帧强制 GC 归还物理内存。经 watchShown 的显示→隐藏转变调度，幂等安全。
 func (p *PopupState) onPanelHidden() {
+	log.Printf("[DEBUG-c4f2] onPanelHidden 调用: panel=%v visible=%v", p.panel != nil, p.panel != nil && p.panel.Visible())
 	// 面板此刻仍不可见才收起预览：本钩子经 AfterFunc(0) 异步调度，若期间用户已重新打开面板，不应把刚展开的预览又关掉
 	if p.panel == nil || !p.panel.Visible() {
 		if p.preview.Get() {
@@ -302,10 +343,13 @@ func (pp *PopupPanel) Refresh() {
 // Toggle 切换弹窗显隐（规范 §11 toggle 模式），每次显示时重新从数据库加载最新数据。
 func (pp *PopupPanel) Toggle() {
 	if pp.Window == nil {
+		log.Printf("[DEBUG-c4f2] Toggle: Window 为 nil，返回")
 		return
 	}
+	log.Printf("[DEBUG-c4f2] Toggle: Window.Visible=%v", pp.Window.Visible())
 	if pp.Window.Visible() {
 		pp.state.hidePanel()
+		log.Printf("[DEBUG-c4f2] Toggle: 已隐藏面板")
 		return
 	}
 	pp.state.resetForShow()
@@ -313,6 +357,7 @@ func (pp *PopupPanel) Toggle() {
 	pp.showAligned()
 	pp.state.selector.SetCursor(pp.state.firstItemID())
 	pp.state.scrollToTop(pp.state.cx)
+	log.Printf("[DEBUG-c4f2] Toggle: 面板显示完成 Window.Visible=%v", pp.Window.Visible())
 }
 
 // OnHotKey 全局快捷键 ⇧⌘C 回调（规范 §11 状态机）：弹窗关闭时按下 → 打开（opening）；打开且修饰键仍按住 → 循环下移（cycle）；打开但修饰键已松开 → 关闭（toggle）。
@@ -344,6 +389,7 @@ func (pp *PopupPanel) OnHotKey() {
 
 // hidePanel 关闭弹窗并清空搜索词；Go 侧主动关闭（Esc/托盘切换）立即可感知，直接回收内存（blur 关闭走 showAligned 打开前的兜底回收）。
 func (p *PopupState) hidePanel() {
+	log.Printf("[DEBUG-c4f2] hidePanel 调用")
 	p.search.Set("")
 	if p.previewTimer != nil {
 		p.previewTimer()
@@ -354,5 +400,6 @@ func (p *PopupState) hidePanel() {
 		p.imgCache.Clear()
 		p.cx.SetImageCacheLimit(0)
 		p.cx.AfterFunc(0, debug.FreeOSMemory)
+		log.Printf("[DEBUG-c4f2] hidePanel: 面板已隐藏")
 	}
 }

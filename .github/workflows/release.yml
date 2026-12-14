@@ -2,7 +2,7 @@
 # 工具链：Go（go.mod 锁定版本）+ nsgo CLI（固定 v0.5.0，go install 三平台统一安装）。
 # 产物口径（nsgo build，版本号取 tag 去掉 v 前缀）：
 #   macOS    dist/releases/swallowpaste-{v}-macos-universal.dmg（universal 双架构）
-#   Windows  dist/swallowpaste-{v}-windows_{x64,arm64}.exe（仅裸 exe，按架构重命名）
+#   Windows  dist/swallowpaste-{v}-windows-{x64,arm64}-setup.exe（NSIS 标准向导安装器）+ sha256
 #   Linux    dist/swallowpaste-{v}-linux_{x64,arm64}/ 裸二进制目录（含 .desktop/图标）→ zip
 name: Release
 run-name: release
@@ -97,17 +97,46 @@ jobs:
         run: |
           ARGS=""
           [ -n "$VERSION" ] && ARGS="-version $VERSION"
-          # 不跳过安装器：生成 setup.exe + install.ps1，用户可一键安装
-          nsgo build $ARGS -target windows_x64,windows_arm64
+          # 跳过 nsgo 自带的单对话框安装器，改用 NSIS 标准向导（见 packaging/windows-setup.nsi）
+          nsgo build $ARGS -skip-installers windows -target windows_x64,windows_arm64
+
+      - name: Install NSIS
+        shell: bash
+        # windows-latest 镜像已移除预装 NSIS，改用 choco 安装（装到 C:\Program Files (x86)\NSIS\）
+        run: choco install nsis -y --no-progress
+
+      - name: Build NSIS setup installers
+        shell: bash
+        run: |
+          # 版本号从实际产物目录提取（tag 触发与手动触发统一口径）
+          DIR=$(ls -d dist/swallowpaste-*-windows_x64 | head -1)
+          VER="${DIR#dist/swallowpaste-}"; VER="${VER%-windows_x64}"
+          ROOT="$PWD"
+          # 四段数字版本号（写入安装器文件属性）；不可解析（如手动触发空版本）则留空跳过
+          FV=$(printf '%s' "$VER" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1.0/p')
+          NOTICES="$ROOT/dist/swallowpaste-${VER}-windows_x64/THIRD_PARTY_NOTICES.txt"
+          NOTICESARG=""
+          [ -f "$NOTICES" ] && NOTICESARG="-DNOTICESFILE=$NOTICES"
+
+          # makensis 路径/文件统一绝对路径注入（POSIX 版相对路径解析不可靠）
+          NSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          for t in x64 arm64; do
+            EXE="$ROOT/dist/swallowpaste-${VER}-windows_${t}/swallowpaste.exe"
+            OUT="$ROOT/dist/swallowpaste-${VER}-windows-${t}-setup.exe"
+            "$NSIS" -V2 -DAPPVERSION="$VER" ${FV:+-DFILEVERSION="$FV"} \
+              ${NOTICESARG:+-DNOTICESFILE="$NOTICES"} \
+              -DAPPICON="$ROOT/assets/app-icon.ico" \
+              -DEXEFILE="$EXE" -DOUTFILE="$OUT" "$ROOT/packaging/windows-setup.nsi"
+            sha256sum "$OUT" > "$OUT.sha256"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          # 上传 setup.exe 安装器 + install.ps1 安装脚本 + sha256 校验文件
+          # 上传 NSIS 标准向导安装器 + sha256 校验文件
           path: |
-            dist/releases/*-setup.exe
-            dist/releases/*-setup.exe.sha256
-            dist/releases/install.ps1
+            dist/swallowpaste-*-setup.exe
+            dist/swallowpaste-*-setup.exe.sha256
           if-no-files-found: error
 
   linux:
