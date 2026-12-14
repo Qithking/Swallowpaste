@@ -27,3 +27,7 @@ build:
   output: dist
   open: false
   targets: [macos_arm64]
+  # 剥离符号表与 DWARF 调试信息，显著减小二进制体积（单架构约省 10MB）
+  ldflags: ["-s", "-w"]
+  # 发布构建标签：CI/本地构建统一启用，配合 GOFLAGS=-trimpath 去除构建路径
+  release_tags: ["trimpath"]

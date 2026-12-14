@@ -938,7 +938,7 @@ deploy_test() {
     root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
     echo_info "Step 1: 构建本机架构..."
-    if ! (cd "$root" && GOFLAGS=-trimpath nsgo build -ldflags "-s -w" 2>&1); then
+    if ! (cd "$root" && nsgo build 2>&1); then
         echo_error "nsgo build 失败"
         return 1
     fi
@@ -1025,9 +1025,9 @@ build_local() {
 
     local platform
 
-    # 瘦身构建：-ldflags "-s -w" 剥离符号表与 DWARF（单架构省约 10MB），
-    # GOFLAGS=-trimpath 去除二进制内嵌的构建路径信息
-    nsgo_build() { GOFLAGS=-trimpath nsgo build -ldflags "-s -w" "$@"; }
+    # 瘦身配置已统一写入 nsgo.yaml build.ldflags: ["-s", "-w"]
+    # GOFLAGS=-trimpath 通过环境变量或 release_tags 统一注入
+    nsgo_build() { GOFLAGS=-trimpath nsgo build "$@"; }
 
     case $sub_choice in
         1)

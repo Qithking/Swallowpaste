@@ -4,22 +4,16 @@
 package history
 
 import (
-	"database/sql"
+	"path/filepath"
 	"testing"
 
 	_ "modernc.org/sqlite"
 )
 
+// newTestStore 用临时文件库 + 固定测试密钥建库（注入密钥绕过系统密码管理，全程加密路径）。
 func newTestStore(t *testing.T, max int) *Store {
 	t.Helper()
-	dir := t.TempDir()
-	db, err := sql.Open("sqlite", dir+"/test.db")
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	s := &Store{db: db, max: max}
-	s.migrate()
-	return s
+	return openStoreWithKey(filepath.Join(t.TempDir(), "test.db"), max, testKey())
 }
 
 func TestRecordAndList(t *testing.T) {

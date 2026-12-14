@@ -3,6 +3,7 @@
 package history
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"os"
@@ -61,11 +62,12 @@ func (it Item) IsMixed() bool {
 	return it.Kind == KindFile && it.Text != "" && len(it.Paths()) > 0
 }
 
-// Store 是线程安全的 SQLite 历史存储。
+// Store 是线程安全的 SQLite 历史存储（内容字段 AES-256-GCM 加密，hash 等元数据明文保留）。
 type Store struct {
 	mu  sync.Mutex
 	db  *sql.DB
 	max int
+	key []byte // 数据库密钥（32B）：内容字段加解密用
 }
 
 // OpenStore 打开或创建历史库（用户配置目录下，建目录失败降级内存库）。
@@ -82,12 +84,27 @@ func OpenStore(maxItems int) *Store {
 }
 
 // OpenStoreAt 在指定路径打开或创建历史库（测试等隔离场景用；传 ":memory:" 即内存库）。
+// 打开前加载（或生成）数据库密钥；密钥不可用（密码管理与文件回退皆失败）降级内存库。
 func OpenStoreAt(path string, maxItems int) *Store {
+	key := loadOrCreateKey()
+	if key == nil {
+		path = ":memory:"
+	}
+	return openStoreWithKey(path, maxItems, key)
+}
+
+// openStoreWithKey 供测试注入固定密钥；key 非法时兜底一次性随机密钥（内存库数据不落盘）。
+func openStoreWithKey(path string, maxItems int, key []byte) *Store {
+	if len(key) != keyLen {
+		path = ":memory:"
+		key = make([]byte, keyLen)
+		_, _ = rand.Read(key) // crypto/rand 极少失败；失败时零密钥仅用于不落盘的内存库
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		db, _ = sql.Open("sqlite", ":memory:")
 	}
-	s := &Store{db: db, max: maxItems}
+	s := &Store{db: db, max: maxItems, key: key}
 	s.migrate()
 	return s
 }
@@ -121,6 +138,11 @@ func (s *Store) migrate() {
 		s.db.Exec(`ALTER TABLE items ADD COLUMN file_paths TEXT`)
 	}
 	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`)
+	// 加密状态标记：未标记（旧明文库）时执行明文→密文迁移（幂等，中断可续）
+	s.db.Exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`)
+	if s.metaGet("enc") != "1" {
+		s.encryptMigrate()
+	}
 }
 
 // hasColumn 报告表是否存在指定列（旧库迁移用）。
@@ -143,6 +165,101 @@ func (s *Store) hasColumn(table, column string) bool {
 		}
 	}
 	return false
+}
+
+// metaGet / metaSet 读写 meta 表键值（加密状态标记等）。
+func (s *Store) metaGet(k string) string {
+	var v string
+	s.db.QueryRow(`SELECT v FROM meta WHERE k = ?`, k).Scan(&v)
+	return v
+}
+
+func (s *Store) metaSet(k, v string) {
+	s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v)
+}
+
+// encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，
+// 否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。
+// 行扫描失败或 rows.Err 非空时放弃本轮迁移且不写 enc 标记：被跳过的行若标记后永留明文，
+// 故留给下次启动重跑（已加密行幂等跳过）。
+func (s *Store) encryptMigrate() {
+	rows, err := s.db.Query(`SELECT id, text, image, file_path, file_paths, preview, source_app, source_name FROM items`)
+	if err != nil {
+		return
+	}
+	type row struct {
+		id                                           int64
+		text, image, path, paths, preview, app, name []byte
+	}
+	var batch []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.text, &r.image, &r.path, &r.paths, &r.preview, &r.app, &r.name); err != nil {
+			// scan 失败（类型转换错误不置 rows.Err）：放弃本轮迁移不写 enc 标记，
+			// 防被跳过的明文行被标记固化，下次启动重跑（已加密行幂等跳过）
+			rows.Close()
+			return
+		}
+		batch = append(batch, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return
+	}
+	rows.Close()
+	for _, r := range batch {
+		probe := firstNonEmpty(r.text, r.image, r.paths, r.path, r.preview, r.app, r.name)
+		if len(probe) > 0 {
+			if _, err := decrypt(s.key, probe); err == nil {
+				continue // 已加密行
+			}
+		}
+		s.db.Exec(`UPDATE items SET text=?, image=?, file_path=?, file_paths=?, preview=?, source_app=?, source_name=? WHERE id=?`,
+			s.encBytes(r.text), s.encBytes(r.image), s.encBytes(r.path), s.encBytes(r.paths),
+			s.encBytes(r.preview), s.encBytes(r.app), s.encBytes(r.name), r.id)
+	}
+	// 旧明文页仍残留在主文件/WAL 中（UPDATE 只覆盖活页）：checkpoint 截断 WAL + VACUUM 重建文件清除残留。
+	s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	s.db.Exec(`VACUUM`)
+	s.metaSet("enc", "1")
+}
+
+// firstNonEmpty 返回第一个非空切片。
+func firstNonEmpty(vs ...[]byte) []byte {
+	for _, v := range vs {
+		if len(v) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+// encStr / encBytes 把入库值加密为密文（失败写 NULL：宁缺勿泄，实际失败仅内存分配类）。
+func (s *Store) encStr(v string) any { return s.encBytes([]byte(v)) }
+
+func (s *Store) encBytes(v []byte) any {
+	ct, err := encrypt(s.key, v)
+	if err != nil {
+		return nil
+	}
+	return ct
+}
+
+// decStr / decBytes 读出解密（失败返回零值：密钥不符时不向 UI 泄露内容）。
+func (s *Store) decStr(b []byte) string {
+	pt, err := decrypt(s.key, b)
+	if err != nil {
+		return ""
+	}
+	return string(pt)
+}
+
+func (s *Store) decBytes(b []byte) []byte {
+	pt, err := decrypt(s.key, b)
+	if err != nil {
+		return nil
+	}
+	return pt
 }
 
 // now 返回当前 Unix 毫秒时间。
@@ -179,8 +296,9 @@ func (s *Store) Record(it *Item) (int64, error) {
 		ON CONFLICT(hash) DO UPDATE SET
 			updated_at = excluded.updated_at,
 			copy_count = copy_count + 1`,
-		it.Kind, it.Text, it.ImageData, it.ImageW, it.ImageH, it.FilePath, joinPaths(it.Files), it.FileSize,
-		it.Preview, it.Hash, it.SourceApp, it.SourceName, ca, ua)
+		it.Kind, s.encStr(it.Text), s.encBytes(it.ImageData), it.ImageW, it.ImageH,
+		s.encStr(it.FilePath), s.encStr(joinPaths(it.Files)), it.FileSize,
+		s.encStr(it.Preview), it.Hash, s.encStr(it.SourceApp), s.encStr(it.SourceName), ca, ua)
 	if err != nil {
 		return 0, err
 	}
@@ -191,6 +309,22 @@ func (s *Store) Record(it *Item) (int64, error) {
 		SELECT id FROM items WHERE pinned = 0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?
 	)`, s.max)
 	return id, nil
+}
+
+// decodeTextFields 解密并赋值六个文本字段（text/file_path/file_paths/preview/source_app/source_name）。
+func (s *Store) decodeTextFields(it *Item, text, filePath, filePaths, preview, sourceApp, sourceName []byte) {
+	it.Text = s.decStr(text)
+	it.FilePath = s.decStr(filePath)
+	it.Files = splitPaths(s.decStr(filePaths))
+	it.Preview = s.decStr(preview)
+	it.SourceApp = s.decStr(sourceApp)
+	it.SourceName = s.decStr(sourceName)
+}
+
+// applyPinMeta 应用置顶状态与快捷键（pinned/pin_key 为 scan 中转类型）。
+func applyPinMeta(it *Item, pinned int, pinKey sql.NullString) {
+	it.Pinned = pinned != 0
+	it.PinKey = pinKey.String
 }
 
 // List 返回至多 limit 条，置顶优先再按时间倒序。
@@ -209,15 +343,16 @@ func (s *Store) List(limit int) []Item {
 	for rows.Next() {
 		var it Item
 		var pinned int
-		var pinKey, filePaths sql.NullString
-		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-			&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-			&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		var pinKey sql.NullString
+		var text, image, filePath, filePaths, preview, sourceApp, sourceName []byte
+		if err := rows.Scan(&it.ID, &it.Kind, &text, &image, &it.ImageW, &it.ImageH,
+			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+			&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
-		it.Pinned = pinned != 0
-		it.PinKey = pinKey.String
-		it.Files = splitPaths(filePaths.String)
+		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
+		it.ImageData = s.decBytes(image)
+		applyPinMeta(&it, pinned, pinKey)
 		items = append(items, it)
 	}
 	return items
@@ -230,18 +365,19 @@ func (s *Store) Get(id int64) (Item, bool) {
 
 	var it Item
 	var pinned int
-	var pinKey, filePaths sql.NullString
+	var pinKey sql.NullString
+	var text, image, filePath, filePaths, preview, sourceApp, sourceName []byte
 	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
 		FROM items WHERE id = ?`, id).Scan(
-		&it.ID, &it.Kind, &it.Text, &it.ImageData, &it.ImageW, &it.ImageH,
-		&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-		&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt)
+		&it.ID, &it.Kind, &text, &image, &it.ImageW, &it.ImageH,
+		&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+		&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt)
 	if err != nil {
 		return Item{}, false
 	}
-	it.Pinned = pinned != 0
-	it.PinKey = pinKey.String
-	it.Files = splitPaths(filePaths.String)
+	s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
+	it.ImageData = s.decBytes(image)
+	applyPinMeta(&it, pinned, pinKey)
 	return it, true
 }
 
@@ -261,15 +397,15 @@ func (s *Store) ListMeta(limit int) []Item {
 	for rows.Next() {
 		var it Item
 		var pinned int
-		var pinKey, filePaths sql.NullString
-		if err := rows.Scan(&it.ID, &it.Kind, &it.Text, &it.ImageW, &it.ImageH,
-			&it.FilePath, &filePaths, &it.FileSize, &it.Preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-			&it.SourceApp, &it.SourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		var pinKey sql.NullString
+		var text, filePath, filePaths, preview, sourceApp, sourceName []byte
+		if err := rows.Scan(&it.ID, &it.Kind, &text, &it.ImageW, &it.ImageH,
+			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
+			&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
-		it.Pinned = pinned != 0
-		it.PinKey = pinKey.String
-		it.Files = splitPaths(filePaths.String)
+		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
+		applyPinMeta(&it, pinned, pinKey)
 		items = append(items, it)
 	}
 	return items
@@ -282,7 +418,11 @@ func (s *Store) GetImage(id int64) ([]byte, bool) {
 
 	var img []byte
 	err := s.db.QueryRow(`SELECT image FROM items WHERE id = ?`, id).Scan(&img)
-	if err != nil || len(img) == 0 {
+	if err != nil {
+		return nil, false
+	}
+	img = s.decBytes(img)
+	if len(img) == 0 {
 		return nil, false
 	}
 	return img, true
@@ -343,7 +483,7 @@ func (s *Store) Update(id int64, preview, text, pinKey string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.db.Exec("UPDATE items SET preview = ?, text = ?, pin_key = ? WHERE id = ?",
-		preview, text, pinKey, id)
+		s.encStr(preview), s.encStr(text), pinKey, id)
 }
 
 // Touch 记一次「重新复制」：刷新 updated_at（排到列表最前）、copy_count 加一，来源字段保持不变。
