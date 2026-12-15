@@ -29,6 +29,24 @@ func TestCachePathValid(t *testing.T) {
 	}
 }
 
+// TestIconCacheKey（r83）Windows 图标缓存键：exe 路径含 : \ 等字符不能作文件名，
+// 键必须是路径哈希且稳定、无冲突前缀。
+func TestIconCacheKey(t *testing.T) {
+	a := `C:\Program Files\Google\Chrome\Application\chrome.exe`
+	b := `C:\Program Files\Mozilla Firefox\firefox.exe`
+	ka, kb := iconCacheKey(a), iconCacheKey(b)
+	if ka == kb {
+		t.Fatal("不同 exe 路径的缓存键不应相同")
+	}
+	if iconCacheKey(a) != ka {
+		t.Fatal("同一路径的缓存键应稳定")
+	}
+	// 16 hex（SHA-256 前 8 字节），可安全作文件名
+	if len(ka) != 16 || strings.ContainsAny(ka, `\/:*?"<>|`) {
+		t.Fatalf("缓存键应长 16 且不含文件系统非法字符，got %q", ka)
+	}
+}
+
 func TestParseOSAPath(t *testing.T) {
 	// osascript 输出：POSIX 路径带结尾斜杠
 	cases := map[string]string{
@@ -81,30 +99,7 @@ func TestFindIconFile(t *testing.T) {
 	}
 }
 
-// TestScanLocateApp 验证本地应用目录扫描可定位 bundle id；osascript 需向目标应用发 Apple 事件且未授权返回 -1743，故优先本地扫描。
-func TestScanLocateApp(t *testing.T) {
-	if _, err := os.Stat("/Applications/Microsoft Edge.app"); err != nil {
-		t.Skip("本机未安装 Microsoft Edge.app，跳过")
-	}
-	// 表异步构建（秒级）：条件等待表就绪，绝不固定 sleep
-	Warmup()
-	var got string
-	deadline := time.After(60 * time.Second)
-waiting:
-	for {
-		if got = scanLocateApp("com.microsoft.edgemac"); got == "/Applications/Microsoft Edge.app" {
-			break waiting
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("scanLocateApp(com.microsoft.edgemac) = %q, want /Applications/Microsoft Edge.app", got)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	if got := scanLocateApp("bogus.bundle.not.installed"); got != "" {
-		t.Fatalf("未安装的 bundle id 应返回空串：got %q", got)
-	}
-}
+// TestScanLocateApp / TestPNGIntegration 为 macOS 专属测试（osascript/sips 系统依赖），见 appicon_darwin_test.go。
 
 // TestScanTablePersistence 验证扫描表持久化往返与损坏/缺失容错：全盘扫描是秒级子进程风暴，跨进程持久化后重启不再重建（面板秒开的关键）。
 func TestScanTablePersistence(t *testing.T) {
@@ -155,41 +150,5 @@ func TestPNGWithReadyTableSkipsScan(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("表就绪时 PNG 应快速返回（不触发扫描），耗时 %v", elapsed)
-	}
-}
-
-// TestPNGIntegration 本机集成测试（osascript/sips）：Finder 图标可取到合法 PNG 并落缓存；扫描表异步构建，用就绪回调条件等待，首轮 PNG 允许 nil。
-func TestPNGIntegration(t *testing.T) {
-	Warmup()
-
-	var data []byte
-	deadline := time.After(60 * time.Second)
-waiting:
-	for {
-		data, _ = PNG("com.apple.finder")
-		if len(data) > 0 {
-			break waiting
-		}
-		select {
-		case <-deadline:
-			t.Fatal("timeout waiting for icon resolution")
-		case <-time.After(50 * time.Millisecond):
-			// 轮询重试（条件等待，非固定 sleep）：表/图标就绪后必然命中
-		}
-	}
-	if len(data) == 0 {
-		t.Fatal("expected non-empty PNG data")
-	}
-	// PNG 魔数校验
-	if string(data[:8]) != "\x89PNG\r\n\x1a\n" {
-		t.Fatalf("not a PNG file")
-	}
-	// 二次调用应命中缓存
-	data2, err := PNG("com.apple.finder")
-	if err != nil {
-		t.Fatalf("PNG cached: %v", err)
-	}
-	if string(data) != string(data2) {
-		t.Error("cached PNG differs from first result")
 	}
 }
