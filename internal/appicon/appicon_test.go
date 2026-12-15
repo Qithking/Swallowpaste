@@ -1,4 +1,4 @@
-// appicon.go 测试：cachePath 路径安全（拒绝路径穿越）、parseOSAPath 清洗、findIconFile 取最大 .icns、扫描定位与持久化、PNG 集成测试（本机专用）。
+// appicon.go 测试：cachePath 路径安全（拒绝路径穿越）、findIconFile 取最大 .icns、扫描定位与持久化、PNG 集成测试（本机专用）。
 // 用 setTableForTest/resetTableForTest 操控全局扫描表，避免测试触发真实扫描。
 package appicon
 
@@ -44,21 +44,6 @@ func TestIconCacheKey(t *testing.T) {
 	// 16 hex（SHA-256 前 8 字节），可安全作文件名
 	if len(ka) != 16 || strings.ContainsAny(ka, `\/:*?"<>|`) {
 		t.Fatalf("缓存键应长 16 且不含文件系统非法字符，got %q", ka)
-	}
-}
-
-func TestParseOSAPath(t *testing.T) {
-	// osascript 输出：POSIX 路径带结尾斜杠
-	cases := map[string]string{
-		"/System/Library/CoreServices/Finder.app/\n": "/System/Library/CoreServices/Finder.app",
-		"/Applications/Safari.app/\n":                "/Applications/Safari.app",
-		"":                                           "",
-		"   \n":                                      "",
-	}
-	for in, want := range cases {
-		if got := parseOSAPath(in); got != want {
-			t.Errorf("parseOSAPath(%q) = %q, want %q", in, got, want)
-		}
 	}
 }
 
