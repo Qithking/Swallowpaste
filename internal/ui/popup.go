@@ -31,7 +31,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.92) // 配合 BackdropRegular 压底但不盖 vibrancy
+	panelTintLightHex uint32 = 0xf2f2f4 // 配合 BackdropRegular 压底但不盖 vibrancy（alpha 来自外观设置）
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -39,7 +39,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.92) // 同上
+	panelTintDarkHex uint32 = 0x1e1e20 // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -316,12 +316,21 @@ func (p *PopupState) emptyTextColor() core.Color {
 	return emptyTextLight
 }
 
-// panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感。
+// panelOpacity 主界面透明度（外观设置 PanelOpacity，默认 0.92，范围 0.30-1.00）：越界值回退默认（UI 保存已钳制，此处兜底配置文件手改）。
+func (p *PopupState) panelOpacity() float32 {
+	v := p.s.PanelOpacity
+	if v < 0.3 || v > 1 {
+		v = 0.92
+	}
+	return float32(v)
+}
+
+// panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感；alpha 来自外观设置「主界面透明度」（r90，默认 0.92），保存后 reloadSettings 触发重建即时生效。
 func (p *PopupState) panelTint() core.Color {
 	if p.dark {
-		return panelTintDark
+		return core.RGBA(panelTintDarkHex, p.panelOpacity())
 	}
-	return panelTintLight
+	return core.RGBA(panelTintLightHex, p.panelOpacity())
 }
 
 // ─── 内容构建 ───
