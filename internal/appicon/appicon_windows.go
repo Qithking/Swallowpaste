@@ -70,6 +70,14 @@ func iconCachePath(src string) string {
 	return filepath.Join(base, cacheDirName, iconCacheKey(src)+".png")
 }
 
+// buildScanTable Windows 空占位（Warmup 短路、图标走 exe 提取，扫描表永不构建），满足编译期引用。
+func buildScanTable() map[string]string { return nil }
+
+// pngFromDesktop Windows 占位（编译期符号，运行时 PNG() 的 Linux 分发不可达）。
+func pngFromDesktop(id string) []byte {
+	return nil
+}
+
 // pngFromExe 从 exe 提取应用图标 PNG 字节；非 exe 路径（UWP AUMID 等）或提取失败返回 nil。
 func pngFromExe(src string) []byte {
 	if !strings.EqualFold(filepath.Ext(src), ".exe") {

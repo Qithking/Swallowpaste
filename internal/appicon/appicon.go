@@ -1,5 +1,7 @@
-// Package appicon 按 bundle id 解析 macOS 应用图标 PNG（列表行首图标，落盘缓存于用户缓存目录，跨启动复用）。
-// 解析链：缓存 → 本地扫描表 → LaunchServices → Resources 最大 .icns → sips 转 PNG；全盘扫描是秒级操作，异步构建扫描表且绝不阻塞渲染路径（未就绪返回空，就绪回调触发 UI 补画）。
+// Package appicon 解析来源应用图标 PNG（列表行首图标，落盘缓存于用户缓存目录，跨启动复用）。
+// 平台分发：macOS 走 bundle id 解析链（缓存 → 本地扫描表 → LaunchServices → Resources 最大 .icns → sips 转 PNG）；
+// Windows 走 exe 资源提取（SHDefExtractIcon）；Linux 走 .desktop 扫描表（r85）。
+// 全盘扫描是秒级操作，异步构建扫描表且绝不阻塞渲染路径（未就绪返回空，就绪回调触发 UI 补画）。
 package appicon
 
 import (
@@ -158,11 +160,15 @@ func cachePath(bundleID string) (string, error) {
 }
 
 // PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；渲染路径安全：缓存命中或表未就绪立即返回，绝不触发慢子进程。
-// macOS 入参为 bundle id；Windows 入参为 exe 绝对路径（FrontmostApp 填充，r83）。
+// macOS 入参为 bundle id；Windows 入参为 exe 绝对路径；Linux 入参为 _GTK_APPLICATION_ID 或 WM_CLASS class（FrontmostApp 填充）。
 func PNG(bundleID string) ([]byte, error) {
 	// Windows：走 SHDefExtractIcon 从 exe 资源提取（无 bundle id 概念）
 	if runtime.GOOS == "windows" {
 		return pngFromExe(bundleID), nil
+	}
+	// Linux：查 .desktop 扫描表读取 hicolor PNG（r85）
+	if runtime.GOOS == "linux" {
+		return pngFromDesktop(bundleID), nil
 	}
 
 	if !bundleIDPattern.MatchString(bundleID) {
@@ -225,91 +231,6 @@ func scanLocateApp(bundleID string) string {
 		return ""
 	}
 	return ensureTable()[bundleID]
-}
-
-// appDirs 本地应用目录（扫描范围）。
-func appDirs() []string {
-	dirs := []string{"/Applications", "/System/Applications"}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, "Applications"))
-	}
-	return dirs
-}
-
-// listApps 列出目录下的 .app 路径（含一层子目录，如 /Applications/Microsoft/）。
-func listApps(dir string) []string {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	var apps []string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasSuffix(name, ".app") {
-			apps = append(apps, filepath.Join(dir, name))
-			continue
-		}
-		if e.IsDir() {
-			sub, err := os.ReadDir(filepath.Join(dir, name))
-			if err != nil {
-				continue
-			}
-			for _, se := range sub {
-				if strings.HasSuffix(se.Name(), ".app") {
-					apps = append(apps, filepath.Join(dir, name, se.Name()))
-				}
-			}
-		}
-	}
-	return apps
-}
-
-// bundleIDOf 读取 .app 的 Info.plist 提取 CFBundleIdentifier（plutil 解析，兼容 XML/二进制）；失败返回 ""。
-func bundleIDOf(appPath string) string {
-	out, err := exec.Command("plutil", "-extract", "CFBundleIdentifier", "raw",
-		filepath.Join(appPath, "Contents", "Info.plist")).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// buildScanTable 并发读取各 .app 的 bundle id 建立映射表（每应用一个 plutil 进程，按 CPU 数并发）；仅允许后台 goroutine 调用。
-func buildScanTable() map[string]string {
-	var apps []string
-	for _, dir := range appDirs() {
-		apps = append(apps, listApps(dir)...)
-	}
-
-	type result struct{ id, path string }
-	jobs := make(chan string)
-	results := make(chan result, len(apps))
-	var wg sync.WaitGroup
-	for i := 0; i < runtime.NumCPU(); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for p := range jobs {
-				if id := bundleIDOf(p); id != "" {
-					results <- result{id, p}
-				}
-			}
-		}()
-	}
-	for _, p := range apps {
-		jobs <- p
-	}
-	close(jobs)
-	wg.Wait()
-	close(results)
-
-	m := make(map[string]string, len(apps))
-	for r := range results {
-		if _, exists := m[r.id]; !exists {
-			m[r.id] = r.path
-		}
-	}
-	return m
 }
 
 // parseOSAPath 清洗 osascript 输出：去空白与结尾斜杠。
