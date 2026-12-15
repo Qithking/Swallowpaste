@@ -87,14 +87,17 @@ type PopupState struct {
 	// iconReady 应用图标扫描表就绪信号（表异步构建，秒级）：就绪后触发行重渲染补画来源图标（sourceIcon 跟踪读取该信号）
 	iconReady *core.Signal[bool]
 
-	// thumbBump 文件缩略图就绪 bump 计数：ThumbAsync 后台生成完成后 +1，触发行/预览重渲染补画（渲染路径只读缓存不等待）
-	thumbBump *core.Signal[int]
-
 	// imgBump 图片二进制就绪 bump 计数：图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
 	imgBump *core.Signal[int]
+	// pendingImageBump/imageBumpTimer 图片就绪去抖（r100 H2）：主循环内累计，100ms 窗口统一 bump 一次
+	pendingImageBump int
+	imageBumpTimer   *time.Timer
 
 	// imgCache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
 	imgCache *imageCache
+
+	// preloadStop 预载取消标记（r103 H1）：hide 时置位，后台预载 goroutine 每轮检查退出，防跨 Clear 重填缓存
+	preloadStop atomic.Bool
 
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
@@ -238,8 +241,6 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	appicon.SetReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
-	// 缩略图就绪 bump 信号（ThumbAsync 回调经 cx.Post 回主循环递增）
-	state.thumbBump = core.NewSignal(cx, 0)
 	// 图片二进制就绪 bump 信号 + LRU 缓存
 	state.imgBump = core.NewSignal(cx, 0)
 	state.imgCache = newImageCache(imageCacheMax)

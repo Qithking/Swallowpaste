@@ -221,6 +221,18 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 	defer out.Close()
 	buf := make([]byte, 32*1024)
 	var downloaded int64
+	// 进度回调限频（r100 L4）：每个 32KB chunk 都回调会使 UI 高频重渲染，间隔 ≥100ms 才通知；结束时强制回调一次保证最终进度准确。
+	var lastProgress time.Time
+	notify := func(force bool) {
+		if progress == nil {
+			return
+		}
+		now := time.Now()
+		if force || now.Sub(lastProgress) >= 100*time.Millisecond {
+			lastProgress = now
+			progress(downloaded, total)
+		}
+	}
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
@@ -229,11 +241,10 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 				return "", werr
 			}
 			downloaded += int64(n)
-			if progress != nil {
-				progress(downloaded, total)
-			}
+			notify(false)
 		}
 		if err == io.EOF {
+			notify(true)
 			break
 		}
 		if err != nil {

@@ -22,11 +22,10 @@ func normalizeImage(data []byte) ([]byte, int, int, error) {
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	src = flattenWhite(src)
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
 
-	// 长边超限则等比降采样
+	// 长边超限先降采样（r100 H3：先缩后合——白底合成的中间对象从全尺寸降为 ≤512²，大图入库瞬时堆峰值降一个量级）
 	if w > maxStoredDim || h > maxStoredDim {
 		scale := float64(maxStoredDim) / float64(max(w, h))
 		nw, nh := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
@@ -35,6 +34,9 @@ func normalizeImage(data []byte) ([]byte, int, int, error) {
 		src, w, h = dst, nw, nh
 	}
 
+	// 白底合成统一为不透明图（全不透明时内部零拷贝短路）
+	src = flattenWhite(src)
+
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, src); err != nil {
 		return nil, 0, 0, err
@@ -42,8 +44,12 @@ func normalizeImage(data []byte) ([]byte, int, int, error) {
 	return buf.Bytes(), w, h, nil
 }
 
-// flattenWhite 把 src 合成到白色不透明底上，返回不透明 NRGBA 图。
+// flattenWhite 把 src 统一为不透明图（合成到白色不透明底上）；全不透明时短路返回原对象
+// 避免整图拷贝（r100 H3：截图等多为全不透明，白底合成是纯浪费）。png.Encode 兼容任意 image.Image，无需强制 NRGBA。
 func flattenWhite(src image.Image) image.Image {
+	if o, ok := src.(interface{ Opaque() bool }); ok && o.Opaque() {
+		return src
+	}
 	b := src.Bounds()
 	dst := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	stdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, stdraw.Src)

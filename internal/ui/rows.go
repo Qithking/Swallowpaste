@@ -1,4 +1,4 @@
-// Package ui 的复制列表行模板（文本/文件/图片）构建、悬停跟踪与异步缩略图。
+// Package ui 的复制列表行模板（文本/文件/图片）构建、悬停跟踪与图片懒加载。
 package ui
 
 import (
@@ -13,7 +13,6 @@ import (
 
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
-	"github.com/thking/swallowpaste/internal/filepreview"
 	"github.com/thking/swallowpaste/internal/history"
 )
 
@@ -362,17 +361,7 @@ func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 	}
 }
 
-// requestThumb 后台生成文件缩略图，完成后递增 thumbBump 触发重渲染补画；回调经 cx.Post 切回主循环，失败不 bump 避免循环。
-func (p *PopupState) requestThumb(path string) {
-	filepreview.ThumbAsync(path, func(data []byte) {
-		if data == nil {
-			return
-		}
-		p.cx.Post(func() { p.thumbBump.Set(p.thumbBump.Get() + 1) })
-	})
-}
-
-// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后写缓存并递增 imgBump 触发重渲染，失败不 bump 避免循环。
+// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后凭代数写缓存并去抖 bump 触发重渲染，失败不 bump 避免循环。
 func (p *PopupState) imageData(it history.Item) []byte {
 	p.imgBump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
 	if data, ok := p.imgCache.get(it.ID); ok {
@@ -381,17 +370,24 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	if p.imgCache.hasFailed(it.ID) {
 		return nil
 	}
-	id := it.ID
+	// in-flight 去重（r100 M2）：已有加载进行中则等待其结果后 bump 补画，不重复读库解密
+	done, leader := p.imgCache.beginLoad(it.ID)
+	if !leader {
+		go func() {
+			<-done
+			p.cx.Post(p.scheduleImageBump)
+		}()
+		return nil
+	}
+	id, gen := it.ID, p.imgCache.generation()
 	go func() {
 		data, ok := p.store.GetImage(id)
-		if !ok {
-			p.cx.Post(func() { p.imgCache.markFailed(id) })
+		if ok {
+			p.imgCache.endLoad(gen, id, true, data)
+			p.cx.Post(p.scheduleImageBump)
 			return
 		}
-		p.cx.Post(func() {
-			p.imgCache.put(id, data)
-			p.imgBump.Set(p.imgBump.Get() + 1)
-		})
+		p.imgCache.endLoad(gen, id, false, nil)
 	}()
 	return nil
 }

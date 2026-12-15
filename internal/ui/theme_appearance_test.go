@@ -42,7 +42,6 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			preview:         core.NewSignal(cx, false),
 			alignRight:      core.NewSignal(cx, false),
 			iconReady:       core.NewSignal(cx, false),
-			thumbBump:       core.NewSignal(cx, 0),
 			imgBump:         core.NewSignal(cx, 0),
 			imgCache:        newImageCache(imageCacheMax),
 			updResult:       core.NewSignal(cx, updateResult{}),

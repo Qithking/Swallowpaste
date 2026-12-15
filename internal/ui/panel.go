@@ -231,8 +231,11 @@ func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
 	p.closeEditor()
-	// 预加载全部图片条目（异步限流）：滚动直接命中缓存不再出现读盘空白
-	go p.preloadImages()
+	// 主循环内取 items 快照再传参（r105 竞态修复：后台 goroutine 不读响应式 Signal）
+	items := p.items.Get()
+	// 复位预载取消标记（r103 H1）后启动预载：异步限流，滚动直接命中缓存不再读盘空白
+	p.preloadStop.Store(false)
+	go p.preloadImages(items)
 }
 
 // onPanelHidden 面板隐藏时：收起预览（防跨「关闭→再打开」保留导致闪烁）、回落内存（清空 Go 侧图片缓存、驱逐平台侧图片缓存、强制 GC）。
@@ -248,6 +251,12 @@ func (p *PopupState) onPanelHidden() {
 			p.previewTimer = nil
 		}
 	}
+	p.hideCleanup()
+}
+
+// hideCleanup 面板隐藏后的内存回收：置预载取消标记（r103 H1 防存活预载循环重填）→ 清空 Go 侧图片缓存 → 驱逐平台侧缓存 → 强制 GC。
+func (p *PopupState) hideCleanup() {
+	p.preloadStop.Store(true)
 	p.imgCache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
@@ -421,8 +430,6 @@ func (p *PopupState) hidePanel() {
 	}
 	if p.panel != nil {
 		p.panel.Hide()
-		p.imgCache.Clear()
-		p.cx.SetImageCacheLimit(0)
-		p.cx.AfterFunc(0, debug.FreeOSMemory)
+		p.hideCleanup()
 	}
 }

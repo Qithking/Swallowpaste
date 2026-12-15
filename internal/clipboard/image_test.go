@@ -177,3 +177,27 @@ func TestExtractImagePrefersPNGOverTIFF(t *testing.T) {
 		t.Errorf("expected PNG (10px wide) preferred over TIFF, got %dpx", cfg.Width)
 	}
 }
+
+// TestFlattenWhiteOpaqueShortCircuit r100 H3：全不透明输入零拷贝短路（返回原对象），
+// 含透明像素的输入仍合成白底且结果不透明。
+func TestFlattenWhiteOpaqueShortCircuit(t *testing.T) {
+	opq := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for i := 0; i < 16; i++ {
+		opq.Pix[i*4+3] = 0xff
+	}
+	if got := flattenWhite(opq); got != image.Image(opq) {
+		t.Fatal("全不透明输入应短路返回原对象（零拷贝，r100 H3）")
+	}
+
+	tr := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	tr.Set(0, 0, color.NRGBA{R: 255, A: 128}) // 半透明红像素
+	out := flattenWhite(tr)
+	if o, ok := out.(interface{ Opaque() bool }); !ok || !o.Opaque() {
+		t.Fatal("透明输入合成后应不透明")
+	}
+	r, g, b, _ := out.At(0, 0).RGBA()
+	// draw.Over 16 位精度舍入：255·(128/255) + 255·(127/255) → 7f7f（非 8080）
+	if r != 0xffff || g != 0x7f7f || b != 0x7f7f {
+		t.Fatalf("半透明红合白底 = (%x,%x,%x), want (ffff,7f7f,7f7f)", r, g, b)
+	}
+}
