@@ -1034,7 +1034,7 @@ func TestDragThrottleFiresOnInterval(t *testing.T) {
 	}
 }
 
-// TestDragPanThrottlesUpdatesButEndsExactly 验证：把手 OnPan 用 PagePosition.Y 增量驱动高度（避免 Translation 窗口坐标系原点移动误差）；GestureChanged 节流间隔内不 Set、间隔到达放行，GestureEnded 无条件 Set 最终值并存盘。
+// TestDragPanThrottlesUpdatesButEndsExactly 验证：把手 OnPan 用 PagePosition.Y 起点快照增量驱动高度（PlaceBottom 顶边固定、参照稳定）；GestureChanged 节流间隔内不 Set、间隔到达放行，GestureEnded 无条件 Set 最终值并存盘。
 func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	// GestureEnded 会 settings.Save，HOME 指向临时目录避免碰真实配置
 	t.Setenv("HOME", t.TempDir())
@@ -1050,7 +1050,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatal("把手应配置 OnPan 回调")
 	}
 
-	// 会话首个 Changed：立即生效（Began 重置节流，lastPageY 记录起点）
+	// 会话首个 Changed：立即生效（Began 重置节流，dragStartPage 记录起点）
 	pan(core.PanEvent{Phase: core.GestureBegan, PagePosition: core.Point{Y: 0}})
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 60}})
 	app.Settle()
@@ -1058,7 +1058,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatalf("首个 Changed 应立即 Set：起始 240+60=300，got %v", got)
 	}
 
-	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300，lastPageY 不更新（显式拨 last 为当前时刻：Settle 真实耗时可能超过间隔，拨回保证本次断言只考察「间隔内拦截」）
+	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300（显式拨 last 为当前时刻：Settle 真实耗时可能超过间隔，拨回保证本次断言只考察「间隔内拦截」）
 	st.drag.last = time.Now()
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
@@ -1066,7 +1066,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 		t.Fatalf("节流间隔内的 Changed 不应 Set（保持 300），got %v", got)
 	}
 
-	// 拨动节流时间到间隔之外放行：lastPageY 仍为 60（上次放行时），deltaY = 180-60 = 120，h = 300+120 = 420
+	// 拨动节流时间到间隔之外放行：dragStartPage 仍为 0（起点快照），deltaY = 180-0 = 180，h = 240+180 = 420
 	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 180}})
 	app.Settle()
@@ -1118,7 +1118,7 @@ func TestClickImageRowCopiesImageData(t *testing.T) {
 
 // ─── 拖动增量驱动回归 ───
 
-// TestDragPagePositionDeltaNoOscillation 验证：模拟真实拖动序列（窗口高度增加使 Translation 因坐标系原点下移而补偿、PagePosition 不变），PagePosition 增量驱动 panelH 不振荡，Translation 绝对值驱动会振荡。
+// TestDragPagePositionDeltaNoOscillation 验证：模拟真实拖动序列（窗口高度增加使 Translation 因坐标系原点下移而补偿、PagePosition 不变），PagePosition 起点快照增量驱动 panelH 不振荡，Translation 绝对值驱动会振荡。
 func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var st *PopupState
@@ -1158,6 +1158,91 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	app.Settle()
 	if got := st.panelH.Get(); got != 360 {
 		t.Fatalf("鼠标再下移 60 后 panelH 应为 360，got %v", got)
+	}
+}
+
+// TestResizeHandleFollowsExpandDirection 验证（r88）：把手按展开方向放到拉伸边——
+// PlaceBottom（expandTop=false）在 mainColumn 尾部（向下拖变高），PlaceTop（expandTop=true）在头部（向上拖变高）；
+// 方向翻转经 expandTop.Set 触发 buildContent 重建。并验证 PlaceTop 拖拽稳定性：窗口顶边随高度上移使
+// PagePosition 原点漂移 +（H_cur−H_start），dragY 实时扣除后跟手重摆不再产生虚假增量（不振荡）。
+func TestResizeHandleFollowsExpandDirection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
+		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
+		st.expandTop = core.NewSignal(c, false) // 真实路径在 NewPopupState 创建、showAligned 更新
+		return st.buildContent(c)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 把手在 mainColumn 中的位置：与 resizeHandle 节点 ID 比对首/尾子节点
+	handlePos := func() string {
+		h := app.Find("id:resizeHandle")
+		if h == nil {
+			t.Fatal("未找到 resizeHandle")
+		}
+		main := app.Find("id:mainColumn")
+		if main == nil {
+			t.Fatal("未找到 mainColumn")
+		}
+		if len(main.Children) == 0 {
+			t.Fatal("mainColumn 无子节点")
+		}
+		if main.Children[0].ID == h.ID {
+			return "head"
+		}
+		if main.Children[len(main.Children)-1].ID == h.ID {
+			return "tail"
+		}
+		return "middle"
+	}
+
+	if got := handlePos(); got != "tail" {
+		t.Fatalf("PlaceBottom 把手应在 mainColumn 尾部，got %s", got)
+	}
+
+	// 方向翻转（真实路径 showAligned：托盘图标移动到下半屏）
+	app.Post(func() { st.expandTop.Set(true) })
+	app.Settle()
+	if got := handlePos(); got != "head" {
+		t.Fatalf("PlaceTop 把手应在 mainColumn 头部，got %s", got)
+	}
+
+	// PlaceTop 拖拽序列（模拟跟手重摆）：起点 H=240
+	pan := st.buildResizeHandle().(core.View).OnPan
+	if pan == nil {
+		t.Fatal("把手应配置 OnPan 回调")
+	}
+	pan(core.PanEvent{Phase: core.GestureBegan, PagePosition: core.Point{Y: 0}})
+	app.Settle()
+
+	// 手指上移 60（Page=-60，面板未及重摆）→ h = 240+60 = 300
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: -60}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("PlaceTop 上拖 60 后 panelH 应为 300，got %v", got)
+	}
+
+	// 重摆后手指静止：窗口顶边上移 60 使 Page 原点漂移回读 0；dragY 扣除已应用增量后参照不变 → panelH 保持 300（不振荡）
+	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 0}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 300 {
+		t.Fatalf("跟手重摆后手指静止 panelH 应保持 300（原点漂移已补偿，不振荡），got %v", got)
+	}
+
+	// 手指再上移 60（Page=-60 相对新顶边）→ dragY = -60-60 = -120 → h = 240+120 = 360
+	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: -60}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 360 {
+		t.Fatalf("再上拖 60 后 panelH 应为 360，got %v", got)
+	}
+
+	// Ended：无条件落位并存盘（重摆后手指静止 Page 回读 0：原点累计漂移 120 抵消手指累计位移 → 仍 360）
+	pan(core.PanEvent{Phase: core.GestureEnded, PagePosition: core.Point{Y: 0}})
+	app.Settle()
+	if got := st.panelH.Get(); got != 360 || st.s.PopupHeight != 360 {
+		t.Fatalf("GestureEnded 应落位 360 并存盘，got h=%v saved=%v", got, st.s.PopupHeight)
 	}
 }
 
