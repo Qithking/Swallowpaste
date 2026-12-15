@@ -282,6 +282,29 @@ func TestUpdateDialogClosesAndCleans(t *testing.T) {
 	}
 }
 
+// TestUpdateWinHeightFollowsContent r99：窗口高度随内容收紧（说明短时消除取消按钮下方留白）。
+func TestUpdateWinHeightFollowsContent(t *testing.T) {
+	dl := &mockDownloader{}
+	app, st := startUpdateTestApp(t, dl, nil, nil)
+
+	// 更新窗口随测试应用启动已打开：内容根 OnLayout 应实测回填窗口高（低于初始 400）
+	app.Settle()
+	ud := st.updateDialog
+	if ud == nil {
+		t.Fatal("更新窗口未打开")
+	}
+	if ud.winH <= 0 || ud.winH >= 400 {
+		t.Fatalf("窗口高应随内容收紧（0 < winH < 400），实测 %v", ud.winH)
+	}
+
+	// 关闭窗口：状态清理正常
+	app.Post(func() { st.closeUpdateDialog() })
+	app.Settle()
+	if st.updateDialog != nil {
+		t.Fatal("关闭后应清理更新窗口状态")
+	}
+}
+
 // TestCloseUpdateDialogAbortsDownload r98：关闭更新窗口必须真正取消下载。
 // 修复前 abortDownload 在 updateDialog 置 nil 之后调用而空跑——下载 goroutine 不中断。
 func TestCloseUpdateDialogAbortsDownload(t *testing.T) {

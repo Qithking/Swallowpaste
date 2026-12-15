@@ -34,6 +34,7 @@ type updateDialogState struct {
 	info    *updater.ReleaseInfo // 发布信息
 	asset   updater.Asset        // 选中的下载资产
 	tmpFile string               // 下载的临时文件路径
+	winH    float64              // 当前窗口高（内容根 OnLayout 回填，同值去重收敛反馈环，r99）
 }
 
 // newUpdateDialogState 从发布信息初始化更新窗口状态（默认 phaseIdle：不自动下载）。
@@ -78,6 +79,24 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 		p.updateWin = nil
 		p.updateDialogSig.Set(false)
 	})
+}
+
+// resizeUpdateWin 按内容实测高调整更新窗口高度（内容根 OnLayout 回调，r99）：
+// 说明短时窗口随内容收紧（消除取消按钮下方留白）；长说明由说明区 MaxHeight 200 钳制，
+// 窗口最高 ≈ 400（r91 语义不变）。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
+// cx 必须是更新窗口内容作用域：Frame/SetWindowFrame 操作该作用域对应的窗口。
+func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
+	if p.updateDialog == nil || h <= 0 {
+		return
+	}
+	ud := p.updateDialog
+	if ud.winH == h {
+		return
+	}
+	ud.winH = h
+	f := desktop.Frame(cx)
+	f.Height = core.Points(h)
+	desktop.SetWindowFrame(cx, f)
 }
 
 // closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件）。
@@ -217,12 +236,12 @@ func (p *PopupState) retryDownload() {
 func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		p.updateDialogSig.Get()
-		return p.buildUpdateBody()
+		return p.buildUpdateBody(cx)
 	})
 }
 
 // buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
-func (p *PopupState) buildUpdateBody() core.Node {
+func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 	if p.updateDialog == nil {
 		return core.View{}
 	}
@@ -402,6 +421,9 @@ func (p *PopupState) buildUpdateBody() core.Node {
 
 	return core.View{
 		Style: core.Style{Direction: core.Column, Padding: core.All(20), Gap: 12},
+		// r99：内容根 OnLayout 实测高回填窗口高（消除固定 400 时取消按钮下方留白）；
+		// 同值 Set 去重不形成反馈环；长说明由说明区 MaxHeight 200 钳制，窗口最高 ≈ 400（r91 语义不变）
+		OnLayout: func(b core.Bounds) { p.resizeUpdateWin(cx, float64(b.Size.Height)) },
 		Children: []core.Node{
 			versionRow,
 			core.Show{
