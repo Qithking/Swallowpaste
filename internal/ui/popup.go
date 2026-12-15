@@ -165,6 +165,12 @@ type updateResult struct {
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
 	p.s = settings.Load()
+	// 更新通道保存后即时生效：按新通道重建检查器（下载 URL 由检查结果携带通道前缀）。
+	// 修复 r80：此前 Checker 仅在应用启动时创建，运行中改通道需重启才生效。
+	if p.updater != nil {
+		p.updater.Channel = p.s.UpdateChannel
+		p.updater.Checker = updater.NewChecker(p.s.UpdateChannel)
+	}
 	// 主题切换即时生效：cx.SetAppearance 设置应用级外观（影响原生控件：标题栏、滚动条、Switch/Select/Input 等），
 	// 须在 settingsSig.Set 触发 UI 重建之前调用，使重建后的原生控件以新外观渲染。
 	p.cx.SetAppearance(themeAppearance(p.s.Theme))

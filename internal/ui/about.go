@@ -168,12 +168,18 @@ func (p *PopupState) checkUpdate(silent bool) {
 	if !silent {
 		p.updResult.Set(updateResult{Text: "检查中…"})
 	}
+	// 主循环内取检查器快照传给 goroutine：设置保存（reloadSettings）可能并发重建
+	// Checker，goroutine 内直接读 p.updater.Checker 会构成数据竞争
+	var checker updater.Checker
+	if p.updater != nil {
+		checker = p.updater.Checker
+	}
 	go func() {
 		var res updateResult
-		if p.updater == nil || p.updater.Checker == nil {
+		if checker == nil {
 			res = updateResult{Text: "检查失败（更新器未初始化）"}
 		} else {
-			info, err := p.updater.Checker.Check()
+			info, err := checker.Check()
 			if err != nil {
 				res = updateResult{Text: "检查失败：" + err.Error()}
 			} else if updater.NewerSemver(info.TagName, currentVersion()) {
