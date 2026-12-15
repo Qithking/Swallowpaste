@@ -1,7 +1,6 @@
 //go:build windows
 
-// Package clipboard 的 Windows 平台适配：把 CF_UNICODETEXT / CF_HDROP / CF_DIB
-// 等 Win32 原生剪贴板格式解码为 extractItems 可消费的 Go 原生数据。
+// Package clipboard 的 Windows 平台适配：把 CF_UNICODETEXT / CF_HDROP / CF_DIB 等 Win32 原生剪贴板格式解码为 extractItems 可消费的 Go 原生数据。
 package clipboard
 
 import (
@@ -33,8 +32,7 @@ func decodeCFUnicodeText(data []byte) string {
 	return string(utf16.Decode(units))
 }
 
-// decodeCFHDrop 解析 CF_HDROP 数据（DROPFILES 头 + UTF-16 双 NUL 结尾路径列表），
-// 返回文件路径切片。
+// decodeCFHDrop 解析 CF_HDROP 数据（DROPFILES 头 + UTF-16 双 NUL 结尾路径列表），返回文件路径切片。
 func decodeCFHDrop(data []byte) []string {
 	if len(data) < 20 {
 		return nil
@@ -94,8 +92,7 @@ func decodeUTF16LE(data []byte) string {
 	return string(utf16.Decode(units))
 }
 
-// decodeCFDib 把 CF_DIB（BITMAPINFO 结构）转换为 PNG 字节。
-// CF_DIB 格式 = BITMAPINFOHEADER + 可选调色板 + 像素数据，不含 BITMAPFILEHEADER。
+// decodeCFDib 把 CF_DIB（BITMAPINFO 结构）转换为 PNG 字节。CF_DIB 格式 = BITMAPINFOHEADER + 可选调色板 + 像素数据，不含 BITMAPFILEHEADER。
 func decodeCFDib(data []byte) ([]byte, bool) {
 	if len(data) < 40 {
 		return nil, false
@@ -125,7 +122,7 @@ func decodeCFDib(data []byte) ([]byte, bool) {
 	buf.WriteByte('B')
 	buf.WriteByte('M')
 	binary.Write(&buf, binary.LittleEndian, fileSize)
-	binary.Write(&buf, binary.LittleEndian, uint32(0)) // reserved
+	binary.Write(&buf, binary.LittleEndian, uint32(0))             // reserved
 	binary.Write(&buf, binary.LittleEndian, uint32(14+headerSize)) // offset to pixel data
 	buf.Write(data)
 

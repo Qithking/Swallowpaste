@@ -1,5 +1,4 @@
-// Package clipboard 的文件 URL 支持：识别复制的 file:// 内容（文本或 Finder 的 public.file-url 表示）为文件条目，解码本地路径，支持多文件（NSPasteboard 每个 item 一个 public.file-url）。
-// 另含轮询器条目提取总入口 extractItems 与内核引用路径解析（全部纯函数，唯一系统调用在 resolveInodeAlias）。
+// Package clipboard 的文件 URL 支持：识别复制的 file:// 内容为文件条目，解码本地路径，支持多文件。另含轮询器条目提取总入口 extractItems 与内核引用路径解析。
 package clipboard
 
 import (
@@ -67,8 +66,7 @@ func buildMultiFileItem(paths []string) history.Item {
 	}
 }
 
-// buildMixedItem 构造「文本 + 文件」混合条目：文本存 Text、路径存 Files；哈希纳入文本与路径，避免「同文件不同文本」被去重合并。
-// 预览串为「文本 + 文件名」，使搜索既能命中文本也能命中文件名。
+// buildMixedItem 构造「文本 + 文件」混合条目：文本存 Text、路径存 Files；哈希纳入文本与路径避免「同文件不同文本」被去重合并。预览串为「文本 + 文件名」使搜索既能命中文本也能命中文件名。
 func buildMixedItem(text string, paths []string) history.Item {
 	var size int64
 	names := make([]string, 0, len(paths))
@@ -99,7 +97,7 @@ func extractFileURL(text string) (history.Item, bool) {
 	return buildFileItem(path), true
 }
 
-// extractItems 从剪贴板快照提取条目（可多条）：收集全部 item 的文件 URL 与文本（去重保序）；文件路径 ≥1 记文件条目（单文件 Files=[路径]，多文件全集），独立文本记文本条目，两者皆无回退图片（单元素切片）。
+// extractItems 从剪贴板快照提取条目（可多条）：收集全部 item 的文件 URL 与文本（去重保序）；文件路径 ≥1 记文件条目，独立文本记文本条目，两者皆无回退图片。
 func extractItems(items []core.ClipboardItem) []history.Item {
 	var text string
 	var pngData, tiffData []byte
@@ -251,7 +249,7 @@ func dropPathLines(text string, paths []string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-// textIsFileNames 判定文本是否只是文件名罗列（伴随表示）：每行等于某文件名，或多文件名无分隔符拼接；paths 用全部 item 收集的路径（拼接文本出现在哪个 item 不确定）。
+// textIsFileNames 判定文本是否只是文件名罗列（伴随表示）：每行等于某文件名，或多文件名无分隔符拼接；paths 用全部 item 收集的路径。
 func textIsFileNames(text string, paths []string) bool {
 	if len(paths) == 0 {
 		return false

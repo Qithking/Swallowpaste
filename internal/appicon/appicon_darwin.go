@@ -1,8 +1,6 @@
 //go:build darwin
 
-// Package appicon 的 macOS 实现：本地应用目录扫描表（r85 自 appicon.go 拆出，
-// 与 Linux 的 .desktop 扫描同名分平台实现）。pngFromDesktop 为编译期占位，
-// 运行时 PNG() 的 Linux 分发不可达。
+// Package appicon 的 macOS 实现：本地应用目录扫描表。pngFromDesktop 为编译期占位，运行时 PNG() 的 Linux 分发不可达。
 package appicon
 
 import (

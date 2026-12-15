@@ -1,5 +1,4 @@
-// Package settings 管理用户偏好（Settings 数据模型与 YAML 存取）。
-// 配置文件位于 ~/Library/Application Support/swallowpaste/settings.yaml；Load 读失败或字段缺失时保留 Default 兜底，解析错误不中断启动。
+// Package settings 管理用户偏好（Settings 数据模型与 YAML 存取）。配置文件位于 ~/Library/Application Support/swallowpaste/settings.yaml；Load 读失败或字段缺失时保留 Default 兜底，解析错误不中断启动。
 package settings
 
 import (
@@ -15,9 +14,7 @@ type Settings struct {
 	HotkeyStr string `yaml:"hotkey"`
 	// MaxItems 历史条目上限。
 	MaxItems int `yaml:"max_items"`
-	// CheckIntervalMS 剪贴板轮询间隔（毫秒，默认 250，下限 200）。
-	// r93 由 500 调低：轮询模式下来源应用取「检测到变化的 tick」时刻的前台，
-	// 间隔越大数据复制后切窗导致来源错记的窗口越大。
+	// CheckIntervalMS 剪贴板轮询间隔（毫秒，默认 250，下限 200）。r93 由 500 调低：轮询模式下来源应用取「检测到变化的 tick」时刻的前台，间隔越大数据复制后切窗导致来源错记的窗口越大。
 	CheckIntervalMS int `yaml:"check_interval_ms"`
 	// PopupWidth/PopupHeight 面板尺寸；PopupHeight 为最大高度，底部把手可调，内容不足时自动适配。
 	PopupWidth  float64 `yaml:"popup_width"`
@@ -60,8 +57,7 @@ type Settings struct {
 	// ─── §13.2 Appearance ───
 	// Theme 主题：dark 深色 / light 浅色 / system 跟随系统（默认 system）。
 	Theme string `yaml:"theme"`
-	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 /
-	// scissors 剪刀图标（默认 app）。
+	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
 	// PopupPosition 弹出位置：cursor / menu / window / screen / last（默认 cursor）。
 	PopupPosition string `yaml:"popup_position"`

@@ -1,5 +1,4 @@
-// Package ui 的条目编辑器（规范 §8）：Sheet 模态表单，编辑标题、内容与置顶快捷键字母。
-// 含编辑状态、可用置顶键计算、打开/关闭、保存（经 history.Store.Update 写库后刷新）与模态 UI 构建。
+// Package ui 的条目编辑器（§8）：Sheet 模态表单，编辑标题、内容与置顶快捷键字母，经 history.Store.Update 写库后刷新。
 package ui
 
 import (
@@ -11,7 +10,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// editorState 持有条目编辑器打开期间的编辑状态（信号不随 Dialog 重渲染而重置）。
+// editorState 持有条目编辑器打开期间的编辑状态（信号不随 Dialog 重渲染重置）。
 type editorState struct {
 	open    *core.Signal[bool]   // Dialog 开关
 	title   *core.Signal[string] // 标题（Preview）

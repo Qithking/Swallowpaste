@@ -13,8 +13,7 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// preloadImages 预加载全部图片条目进缓存：信号量限流 4 并发（避免几十张
-// 同时读盘解码瞬时推高堆），完成后 bump 触发行补画。
+// preloadImages 预加载全部图片条目进缓存：信号量限流 4 并发避免几十张同时读盘解码瞬时推高堆，完成后 bump 触发行补画。
 func (p *PopupState) preloadImages() {
 	items := p.items.Get()
 	sem := make(chan struct{}, 4)
@@ -135,12 +134,10 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 	}
 }
 
-// previewChromeH 预览列固定占高估算（pt）：上下内边距 20 + 两处间距 16 + 工具栏一行 + 底部元数据 4 行。
-// 图片可用高 = 面板当前内容高 − 该值；估算略偏大宁可图片小于可用区（留少量留白），避免溢出出现滚动条闪动。
+// previewChromeH 预览列固定占高估算（pt）：上下内边距 20 + 两处间距 16 + 工具栏一行 + 底部元数据 4 行。图片可用高 = 面板当前内容高 − 该值。
 const previewChromeH = 150
 
-// previewImageMaxH 预览图片高度上限（pt）：按面板当前内容高（panelNowH 实测）自适应，
-// 未实测（首帧前/测试环境）回退原固定上限 400；下限保底 60 避免极矮面板把图片压没。
+// previewImageMaxH 预览图片高度上限（pt）：按面板当前内容高自适应，未实测回退 400；下限保底 60 避免极矮面板把图片压没。
 func (p *PopupState) previewImageMaxH() float64 {
 	h := p.panelNowH.Get()
 	if h <= 0 {
@@ -152,8 +149,7 @@ func (p *PopupState) previewImageMaxH() float64 {
 	return 60
 }
 
-// previewColStyle 预览列样式函数（renderEffect 中执行，跟踪读 panelNowH）：把预览列自然高钳制在面板
-// 当前内容高内——预览开合与拖高把手只 restyle 本列不重建子树，FitContent 测量高不随预览内容剧变（高度闪动根因）。
+// previewColStyle 预览列样式函数（renderEffect 中执行，跟踪读 panelNowH）：把预览列自然高钳制在面板当前内容高内，FitContent 测量高不随预览内容剧变。
 func (p *PopupState) previewColStyle() core.Style {
 	var st core.Style
 	if h := p.panelNowH.Get(); h > 0 {

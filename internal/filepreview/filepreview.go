@@ -1,5 +1,4 @@
-// Package filepreview 生成文件条目的 Quick Look 缩略图（qlmanage 子进程，64px，落盘缓存于用户缓存目录），无法生成返回 nil 由 UI 回退类型图标。
-// 渲染路径只读缓存不阻塞：ThumbCached 未命中返回 nil，ThumbAsync 后台生成（inflight 去重），完成后回调 UI 补画。
+// Package filepreview 生成文件条目的 Quick Look 缩略图（qlmanage 子进程，64px，落盘缓存于用户缓存目录），无法生成返回 nil 由 UI 回退类型图标。渲染路径只读缓存不阻塞：ThumbCached 未命中返回 nil，ThumbAsync 后台生成完成后回调 UI 补画。
 package filepreview
 
 import (

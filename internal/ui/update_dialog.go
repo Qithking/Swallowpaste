@@ -1,6 +1,4 @@
-// Package ui 的更新窗口：发现新版本后打开的独立对话窗口。
-// 打开后默认不下载，先显示「更新」按钮；点击后才开始下载（进度条，可取消）；
-// 下载完成后显示「安装并重启」按钮；出错可重试或关闭。标题栏关闭即取消下载并清理。
+// Package ui 的更新窗口：发现新版本后打开的独立对话窗口。打开后默认不下载，点击「更新」后开始下载（进度条可取消），完成后显示「安装并重启」，出错可重试或关闭。
 package ui
 
 import (
@@ -51,8 +49,7 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 	}
 }
 
-// ensureUpdateDialog 建立更新窗口状态（已存在则复用），返回状态。
-// 建立后 Set(true) 触发窗口内容重渲染（state 信号才被内容树跟踪）。
+// ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
 	if p.updateDialog == nil {
 		p.updateDialog = newUpdateDialogState(p.cx, info)
@@ -176,7 +173,7 @@ func (p *PopupState) installAndRestart() {
 		return
 	}
 	ud := p.updateDialog
-	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile（与关闭窗口清理竞争）
+	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile
 	tmpPath := ud.tmpFile
 	ud.phase.Set(phaseInstalling)
 	ud.progText.Set("正在安装…")
@@ -215,8 +212,7 @@ func (p *PopupState) retryDownload() {
 	p.startDownload()
 }
 
-// buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与
-// 阶段/进度信号响应式渲染。
+// buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与阶段/进度信号响应式渲染。
 func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		p.updateDialogSig.Get()

@@ -1,5 +1,4 @@
-// Package paste 把内容粘贴到之前聚焦的应用（osascript 系统事件发送 ⌘V），需要用户授予辅助功能权限（系统设置 → 隐私与安全性 → 辅助功能）。
-// Available 探测权限（osascript 无害查询，2 秒超时兜底，失败即未授权，偏好设置页据此提示）；Paste 向前台应用发送 ⌘V，调用前需确保内容已写入系统剪贴板（写回由 ui 侧完成）。
+// Package paste 把内容粘贴到之前聚焦的应用（osascript 系统事件发送 ⌘V），需要用户授予辅助功能权限。Available 探测权限（osascript 无害查询，2 秒超时兜底）；Paste 向前台应用发送 ⌘V，调用前需确保内容已写入系统剪贴板。
 package paste
 
 import (

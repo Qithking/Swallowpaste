@@ -1,9 +1,6 @@
 //go:build windows
 
-// Package appicon 的 Windows 实现（r83）：从 exe 资源提取主图标转 PNG。
-// 链路：缓存（路径哈希键）→ SHDefExtractIconW 32px HICON → GetIconInfo + GetDIBits
-// 读 BGRA 像素 → NRGBA 转 PNG → 落缓存。全程同步系统调用、无子进程，毫秒级，
-// 渲染路径可安全调用。UWP 的 AUMID（形如 xxx_8wekyb3d8bbwe!App）暂不支持，返回 nil。
+// Package appicon 的 Windows 实现：从 exe 资源提取主图标转 PNG。链路：缓存（路径哈希键）→ SHDefExtractIconW 32px HICON → GetIconInfo + GetDIBits 读 BGRA 像素 → NRGBA 转 PNG → 落缓存。全程同步系统调用无子进程毫秒级，渲染路径可安全调用。
 package appicon
 
 import (
@@ -70,7 +67,7 @@ func iconCachePath(src string) string {
 	return filepath.Join(base, cacheDirName, iconCacheKey(src)+".png")
 }
 
-// buildScanTable Windows 空占位（Warmup 短路、图标走 exe 提取，扫描表永不构建），满足编译期引用。
+// buildScanTable Windows 空占位（Warmup 短路、图标走 exe 提取），满足编译期引用。
 func buildScanTable() map[string]string { return nil }
 
 // pngFromDesktop Windows 占位（编译期符号，运行时 PNG() 的 Linux 分发不可达）。

@@ -37,8 +37,7 @@ func NewRestarter() Restarter {
 	return &winRestarter{}
 }
 
-// Restart 新版本的启动由 NSIS 静默安装完成后的自启负责（此处 no-op）：
-// 本方法执行时安装器尚未替换完 exe，Go 侧启动只会拉起旧版本或启动失败。
+// Restart 新版本的启动由 NSIS 静默安装完成后的自启负责（此处 no-op）：本方法执行时安装器尚未替换完 exe，Go 侧启动只会拉起旧版本或启动失败。
 func (winRestarter) Restart() error {
 	return nil
 }

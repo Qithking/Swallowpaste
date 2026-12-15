@@ -103,9 +103,7 @@ func currentVersionLabel() string {
 	return "开发版"
 }
 
-// updateResultRow 检查结果行（关于窗口/设置页共用，仅字号不同）：Dynamic 显式跟踪
-// updResult 信号——检查更新入口所在窗口由它驱动重建，保证「检查中→结果」在入口窗口可见；
-// 发现新版本（有 Release）时渲染为可点击按钮打开更新对话框，其余为状态文本。
+// updateResultRow 检查结果行（关于窗口/设置页共用）：Dynamic 跟踪 updResult 信号驱动重建，发现新版本时渲染为可点击按钮打开更新对话框，其余为状态文本。
 func (p *PopupState) updateResultRow(fontSize core.Points) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		res := p.updResult.Get()
@@ -150,8 +148,7 @@ func (p *PopupState) aboutControls() (core.Node, core.Node) {
 	return version, check
 }
 
-// checkUpdate 通过 updater 接口检查新版本。silent=false 为手动检查（显示「检查中」与失败原因）；
-// silent=true 为面板显示时的自动检查（不打扰：仅发现新版本时记录结果并弹出确认对话框）。
+// checkUpdate 通过 updater 接口检查新版本。silent=false 手动检查（显示检查中与失败原因），silent=true 自动检查（仅发现新版本时弹出对话框）。
 func (p *PopupState) checkUpdate(silent bool) {
 	// 无版本基准（内嵌版本解析失败且非发布构建）
 	if currentVersion() == "" {
@@ -168,8 +165,7 @@ func (p *PopupState) checkUpdate(silent bool) {
 	if !silent {
 		p.updResult.Set(updateResult{Text: "检查中…"})
 	}
-	// 主循环内取检查器快照传给 goroutine：设置保存（reloadSettings）可能并发重建
-	// Checker，goroutine 内直接读 p.updater.Checker 会构成数据竞争
+	// 主循环内取检查器快照传给 goroutine，避免 reloadSettings 并发重建 Checker 导致数据竞争
 	var checker updater.Checker
 	if p.updater != nil {
 		checker = p.updater.Checker
@@ -215,16 +211,13 @@ func (p *PopupState) autoCheckUpdate() {
 	}
 }
 
-// embeddedVersion 应用内嵌的 nsgo.yaml version（main 包 embed 解析后注入）。
-// 与 GitHub 发布 tag 同源（release.sh 打 tag 前回写 nsgo.yaml），开发构建据此
-// 显示真实版本号并具备检查更新基准。
+// embeddedVersion 应用内嵌的 nsgo.yaml version（main 包 embed 解析后注入），与 GitHub 发布 tag 同源。
 var embeddedVersion string
 
 // SetEmbeddedVersion 注入 nsgo.yaml 的 version 字段。
 func SetEmbeddedVersion(v string) { embeddedVersion = v }
 
-// currentVersion 当前版本号：发布构建取 ldflags 注入的应用身份（nsgo.yaml 的 version）；
-// 开发构建回退到内嵌解析的 embeddedVersion（同为 nsgo.yaml，与 GitHub tag 同源）。
+// currentVersion 当前版本号：发布构建取 ldflags 注入的应用身份，开发构建回退到内嵌 embeddedVersion。
 func currentVersion() string {
 	return currentVersionFrom(core.App())
 }

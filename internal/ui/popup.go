@@ -1,5 +1,4 @@
-// Package ui 的剪贴板历史弹窗：半透明面板，含搜索框、可滚动历史列表（选中高亮）与页脚（UI 规范参考 docs/Maccy_UI交互文档.md）。
-// 本文件为主面板的全部状态、渲染与交互（三列布局：预览列 / 主列 header+list+footer / 拖动把手，行模板三种：文本/文件/图片），数据由 poller 异步写入 items 信号，图片/缩略图/来源图标均异步加载后 bump 信号触发补渲染。
+// Package ui 的剪贴板历史弹窗：半透明面板，含搜索框、可滚动历史列表与页脚。数据由 poller 异步写入 items 信号，图片/缩略图/来源图标均异步加载后 bump 信号触发补渲染。
 package ui
 
 import (
@@ -26,20 +25,20 @@ import (
 // ─── 配色常量（Maccy 用系统强调色做选中背景，这里用 macOS 默认蓝色 #0a84ff）───
 var (
 	// 亮色模式
-	textPrimaryLight   = core.RGBA(0x1d1d1f, 1)   // 近黑
-	textSecondaryLight = core.RGBA(0x86868b, 1)   // 灰色辅助文字
-	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
-	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
-	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLightHex uint32 = 0xf2f2f4 // 配合 BackdropRegular 压底但不盖 vibrancy（alpha 来自外观设置）
+	textPrimaryLight          = core.RGBA(0x1d1d1f, 1)   // 近黑
+	textSecondaryLight        = core.RGBA(0x86868b, 1)   // 灰色辅助文字
+	textBadgeLight            = core.RGBA(0x86868b, 1)   // 快捷键徽章
+	borderLight               = core.RGBA(0x000000, 0.1) // 分隔线
+	emptyTextLight            = core.RGBA(0x86868b, 1)
+	panelTintLightHex  uint32 = 0xf2f2f4 // 配合 BackdropRegular 压底但不盖 vibrancy（alpha 来自外观设置）
 
 	// 暗色模式
-	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
-	textSecondaryDark = core.RGBA(0x98989d, 1)
-	textBadgeDark     = core.RGBA(0x98989d, 1)
-	borderDark        = core.RGBA(0xffffff, 0.1)
-	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDarkHex uint32 = 0x1e1e20 // 同上
+	textPrimaryDark          = core.RGBA(0xf5f5f7, 1)
+	textSecondaryDark        = core.RGBA(0x98989d, 1)
+	textBadgeDark            = core.RGBA(0x98989d, 1)
+	borderDark               = core.RGBA(0xffffff, 0.1)
+	emptyTextDark            = core.RGBA(0x98989d, 1)
+	panelTintDarkHex  uint32 = 0x1e1e20 // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -100,12 +99,10 @@ type PopupState struct {
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
 
-	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，
-	// 使预览开合不改变 FitContent 测量高（否则图片预览把面板撑高一截，开合切换时界面闪动）；同值 Set 去重，布局反馈环收敛
+	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，使预览开合不改变 FitContent 测量高；同值 Set 去重布局反馈环收敛。
 	panelNowH *core.Signal[float64]
 
-	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度（r88 由增量 lastPageY 改快照式，
-	// 与 PlaceTop 原点漂移补偿 dragY 配合）。任何随面板高度移动的参照系（Translation/Position/未补偿 PagePosition）都会反馈振荡（r19 闪动根因家族）。
+	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度。任何随面板高度移动的参照系都会反馈振荡。
 	dragStartPage float64
 	dragStartH    float64
 
@@ -132,17 +129,16 @@ type PopupState struct {
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
 
-	// skipNextPoll 用户从列表点击复制时置位，让 poller 跳过下一次剪贴板变化检测——那是应用自己写入的（performAction），避免用自己的来源覆盖原条目的 source_app/source_name；atomic（UI goroutine 写、poller goroutine 读+清），存 Unix 毫秒时间戳（0 = 无标记）并按 skipNextPollWindow 过期——写入内容与剪贴板相同时标记不会被消费，无窗口会滞留吞掉下一次外部复制。内存标志，不持久化。
+	// skipNextPoll 用户从列表点击复制时置位，让 poller 跳过下一次剪贴板变化检测——避免覆盖原条目的 source_app/source_name；atomic（UI goroutine 写、poller goroutine 读+清），存 Unix 毫秒时间戳按 skipNextPollWindow 过期。
 	skipNextPoll atomic.Int64
 
 	// 托盘图标：面板根据其位置左对齐或右对齐
 	tray *desktop.Tray
 
-	// alignRight 面板右对齐信号：优先左对齐（false），仅当左对齐后面板左缘会超出屏幕左边界时才 Set(true)；根容器 StyleFunc 跟踪读它切换 Direction/Row/RowReverse，响应式更新不重建子树
+	// alignRight 面板右对齐信号：优先左对齐（false），仅当左对齐后面板左缘会超出屏幕左边界时才 Set(true)；根容器 StyleFunc 跟踪读它切换 Direction。
 	alignRight *core.Signal[bool]
 
-	// expandTop 面板向上展开信号（r86）：托盘图标在屏幕下半（Windows 任务栏）时为 true（PlaceTop，底边固定顶边延伸），
-	// 上半（macOS 菜单栏）为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向（r86）并把把手视图放到拉伸边——顶部（r88）
+	// expandTop 面板向上展开信号（r86）：托盘图标在屏幕下半时为 true（PlaceTop），上半为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向。
 	expandTop *core.Signal[bool]
 
 	// dragPlaceTop 拖拽会话内的方向快照：GestureBegan 时从 expandTop 取值，会话内固定（重摆不改变进行中手势的参照系）

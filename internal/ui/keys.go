@@ -21,7 +21,7 @@ func (p *PopupState) firstItemID() any {
 	return items[0].ID
 }
 
-// startCycleWatch 检测修饰键松开：松开后自动确认选中（规范 §11）；用短间隔轮询 KeyHeld，直到修饰键全部松开或弹窗关闭。
+// startCycleWatch 检测修饰键松开：松开后自动确认选中（§11），短间隔轮询直到修饰键松开或弹窗关闭。
 func (p *PopupState) startCycleWatch() {
 	p.cycleActive = true
 	p.cycleMods = p.heldModifiers()
@@ -116,7 +116,7 @@ func (p *PopupState) deleteSearchLastChar() {
 	p.search.Set(string(runes[:len(runes)-1]))
 }
 
-// deleteSearchLastWord 删除搜索词最后一个单词（⌃W，规范 §12.5），保留结尾空格习惯（shell 兼容）：先删尾部空格，再删到上一个空格。
+// deleteSearchLastWord 删除搜索词最后一个单词（⌃W，§12.5）：先删尾部空格，再删到上一个空格。
 func (p *PopupState) deleteSearchLastWord() {
 	q := p.search.Get()
 	if q == "" {
@@ -156,7 +156,7 @@ func (p *PopupState) cycleNext() {
 	p.schedulePreviewAuto()
 }
 
-// bindKeys 注册弹窗内快捷键（§10/§12），绑定在面板内容作用域、仅面板聚焦时生效。
+// bindKeys 注册弹窗内快捷键（§10/§12），绑定在面板内容作用域，仅面板聚焦时生效。
 func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	cx := p.cx
 	// ⏎ / ⌅：以当前修饰键选中（§10）
@@ -168,9 +168,9 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 		p.activateWith(cx, modifiers{alt: true, shift: true})
 	})
 
-	// 删除快捷键（可设置，默认 ⌥⌫）：删除高亮条目（§12.2）；bindKeys 仅在 NewPopupPanel 时执行一次，修改快捷键保存后重启生效
+	// 删除快捷键（默认 ⌥⌫）：删除高亮条目（§12.2）；bindKeys 仅在 NewPopupPanel 时执行一次，修改后重启生效
 	panelCx.OnKeyWith(hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace"), core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSelected() })
-	// 置顶快捷键（可设置，默认 ⌥P）：置顶 / 取消置顶（§12.2）
+	// 置顶快捷键（默认 ⌥P）：置顶/取消置顶（§12.2）
 	panelCx.OnKeyWith(hotkeyOrDefault(p.s.PinHotkey, "alt+p"), core.KeyOptions{When: core.KeyAlways}, func() { p.togglePinSelected() })
 
 	// ⌘1-9：选中第 n 条（§12.4）
@@ -187,7 +187,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 		panelCx.OnKeyWith("mod+"+key, core.KeyOptions{}, func() { p.activatePinKey(cx, key) })
 	}
 
-	// 列表导航（§12.3）：搜索框始终聚焦，故用 KeyAlways。↓ / ⌃N / ⌃J：高亮下一条
+	// 列表导航（§12.3）：搜索框始终聚焦故用 KeyAlways。↓/⌃N/⌃J 高亮下一条
 	panelCx.OnKeyWith("down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
 	panelCx.OnKeyWith("ctrl+n", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
 	panelCx.OnKeyWith("ctrl+j", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
@@ -206,12 +206,12 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	panelCx.OnKeyWith("home", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
 	panelCx.OnKeyWith("end", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 
-	// ⌃Space（可设置，默认 ⌃Space）：切换预览侧栏（§12.2 / §7）
+	// ⌃Space（默认 ⌃Space）：切换预览侧栏（§12.2/§7）
 	panelCx.OnKeyWith(hotkeyOrDefault(p.s.PreviewHotkey, "ctrl+space"), core.KeyOptions{When: core.KeyAlways}, func() {
 		p.togglePreview()
 	})
 
-	// 搜索编辑（§12.5）：Input 聚焦时生效，必须 KeyAlways。⌃U：清空搜索词
+	// 搜索编辑（§12.5）：Input 聚焦时生效必须 KeyAlways。⌃U 清空搜索词
 	panelCx.OnKeyWith("ctrl+u", core.KeyOptions{When: core.KeyAlways}, func() { p.search.Set("") })
 	// ⌃H：删除搜索词最后一个字符
 	panelCx.OnKeyWith("ctrl+h", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSearchLastChar() })
@@ -225,7 +225,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	panelCx.OnKeyWith("mod+,", core.KeyOptions{}, func() {
 		p.openPreferences()
 	})
-	// ⌘Q：退出应用（§12.4）——退出前按设置清理历史/系统剪贴板
+	// ⌘Q：退出应用（§12.4），退出前按设置清理历史/系统剪贴板
 	panelCx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
 		p.quitCleanup()
 		desktop.RequestQuit(cx)
@@ -294,7 +294,7 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 	p.performActionAndClose(cx, target, act)
 }
 
-// performActionAndClose 执行动作并收尾：清空搜索词、关闭弹窗（键盘确认激活与预览面板复制按钮共用路径）。
+// performActionAndClose 执行动作并收尾：清空搜索词、关闭弹窗。
 func (p *PopupState) performActionAndClose(cx *core.Scope, it *history.Item, act action) {
 	p.performAction(cx, it, act)
 	p.search.Set("")

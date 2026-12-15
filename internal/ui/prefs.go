@@ -1,5 +1,4 @@
-// Package ui 的附属窗口：「偏好设置」（nsgo ui.Settings 标准设置界面，单页分组卡片布局，可滚动）。
-// 控件直接绑定 *core.Signal，变更即时写盘并回调 reloadSettings（设置即时生效）；重复打开时前置已有窗口。
+// Package ui 的附属窗口：「偏好设置」（nsgo ui.Settings 标准设置界面，单页分组卡片布局，可滚动）。控件直接绑定信号即时写盘生效，重复打开时前置已有窗口。
 package ui
 
 import (
@@ -15,7 +14,7 @@ import (
 
 // ─── 偏好设置窗口（nsgo ui.Settings 标准设置界面）───
 
-// prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染而重置）。
+// prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
@@ -49,7 +48,7 @@ type prefsState struct {
 	deleteHotkey  *core.Signal[string]
 	previewHotkey *core.Signal[string]
 
-	// 快捷键录制控件（替代手动文本输入）：行控件以 &ps.xxxCtl 挂入设置分区；newPrefsState 尾部构造（需引用 st 自身）
+	// 快捷键录制控件（替代手动文本输入）；newPrefsState 尾部构造需引用 st 自身
 	hotkeyCtl  hotkeyRecorder
 	pinCtl     hotkeyRecorder
 	deleteCtl  hotkeyRecorder
@@ -58,7 +57,7 @@ type prefsState struct {
 	// 保存结果提示
 	status *core.Signal[string]
 
-	// 立即生效回调：控件变更时触发（写盘 + 主面板刷新）；content(p) 装配为 save(p)，测试注入空操作避免写真实配置文件。
+	// 立即生效回调：控件变更时触发写盘+刷新；content(p) 装配为 save(p)，测试注入空操作。
 	onApply func()
 }
 
@@ -100,7 +99,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		onApply: func() {},
 	}
 	st.cx = cx
-	// 录制控件在字面量外构造：需要引用 st 自身（onApply 运行时间接调用）
+	// 录制控件在字面量外构造：需要引用 st 自身
 	st.hotkeyCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.hotkey, "prefs-hotkey")
 	st.pinCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pinHotkey, "prefs-pin-hotkey")
 	st.deleteCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.deleteHotkey, "prefs-delete-hotkey")
@@ -148,7 +147,7 @@ func (ps *prefsState) selectControl(sig *core.Signal[string], options []ui.Optio
 	}
 }
 
-// inputControl 带样式的文本输入框：编辑中只更新信号，失焦/回车才触发保存（避免每个按键写盘+刷新），dirty 门控防未编辑误存；统一 120pt 宽。
+// inputControl 带样式的文本输入框：编辑中只更新信号，失焦/回车才触发保存，dirty 门控防未编辑误存，统一 120pt 宽。
 func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label string) ui.Input {
 	dirty := false
 	apply := func() {
@@ -169,10 +168,7 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 	}
 }
 
-// content 构建偏好设置界面（单页分组卡片布局）；亮色为灰底白卡（macOS 系统设置风格），暗色沿用窗口默认层级。
-// 控件为 macOS 原生样式、变更立即保存生效（无保存按钮）。
-// nsgo ui.Settings 不暴露卡片样式，故按其单页渲染（HideSidebar+HideHeading+Narrow）
-// 用 FormSection/FormRow 自组装，行 TestID 与原 ui.Settings 口径一致（settings-<分类>-<项>）。
+// content 构建偏好设置界面（单页分组卡片布局）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
@@ -221,7 +217,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 	}
 }
 
-// prefDark 偏好页暗色判定：应用主题设置（快照）叠加系统外观（cx.Dark 信号跟踪，系统切换时页面样式实时重建）。
+// prefDark 偏好页暗色判定：应用主题叠加系统外观（cx.Dark 信号跟踪实时重建）。
 func (ps *prefsState) prefDark(p *PopupState) bool {
 	return themeDark(p.s.Theme, ps.cx.Dark())
 }
@@ -249,9 +245,9 @@ func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
 				Children: rows,
 				CardStyleFunc: func() core.Style {
 					if ps.prefDark(p) {
-						return core.Style{} // 暗色：沿用 FormSection 默认（文字色 4.5% 叠加的原层级）
+						return core.Style{} // 暗色：沿用 FormSection 默认层级
 					}
-					// 亮色：白卡 + 淡描边（灰底上的层级）
+					// 亮色：白卡+淡描边
 					return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
 				},
 			})
@@ -260,7 +256,7 @@ func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
 	return nodes
 }
 
-// categories 偏好设置分类（对照需求 4 分区：通用/外观/存储/快捷键设置；spec 外设置项已按需求删除）。
+// categories 偏好设置分类（通用/外观/存储/快捷键设置/关于）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	return []ui.SettingsCategory{

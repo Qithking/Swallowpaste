@@ -1,5 +1,4 @@
-// Package history 在 SQLite 中存储剪贴板历史条目（Item 模型与 Store 存取层）。
-// 数据库位于 ~/Library/Application Support/swallowpaste/history.db，打开失败降级内存库；Store 全方法经 mu 互斥，可安全并发调用。
+// Package history 在 SQLite 中存储剪贴板历史条目（Item 模型与 Store 存取层）。数据库位于 ~/Library/Application Support/swallowpaste/history.db，打开失败降级内存库；Store 全方法经 mu 互斥可安全并发调用。
 package history
 
 import (
@@ -83,8 +82,7 @@ func OpenStore(maxItems int) *Store {
 	return OpenStoreAt(path, maxItems)
 }
 
-// OpenStoreAt 在指定路径打开或创建历史库（测试等隔离场景用；传 ":memory:" 即内存库）。
-// 打开前加载（或生成）数据库密钥；密钥不可用（密码管理与文件回退皆失败）降级内存库。
+// OpenStoreAt 在指定路径打开或创建历史库（测试等隔离场景用；传 ":memory:" 即内存库）。打开前加载（或生成）数据库密钥；密钥不可用降级内存库。
 func OpenStoreAt(path string, maxItems int) *Store {
 	key := loadOrCreateKey()
 	if key == nil {
@@ -178,10 +176,7 @@ func (s *Store) metaSet(k, v string) {
 	s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v)
 }
 
-// encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，
-// 否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。
-// 行扫描失败或 rows.Err 非空时放弃本轮迁移且不写 enc 标记：被跳过的行若标记后永留明文，
-// 故留给下次启动重跑（已加密行幂等跳过）。
+// encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。
 func (s *Store) encryptMigrate() {
 	rows, err := s.db.Query(`SELECT id, text, image, file_path, file_paths, preview, source_app, source_name FROM items`)
 	if err != nil {
@@ -195,8 +190,7 @@ func (s *Store) encryptMigrate() {
 	for rows.Next() {
 		var r row
 		if err := rows.Scan(&r.id, &r.text, &r.image, &r.path, &r.paths, &r.preview, &r.app, &r.name); err != nil {
-			// scan 失败（类型转换错误不置 rows.Err）：放弃本轮迁移不写 enc 标记，
-			// 防被跳过的明文行被标记固化，下次启动重跑（已加密行幂等跳过）
+			// scan 失败放弃本轮迁移不写 enc 标记，防被跳过的明文行被标记固化，下次启动重跑
 			rows.Close()
 			return
 		}
@@ -381,7 +375,7 @@ func (s *Store) Get(id int64) (Item, bool) {
 	return it, true
 }
 
-// ListMeta 类似 List 但不含 image 二进制（只取宽高占位），图片按需经 GetImage 加载，避免图片字节常驻内存。
+// ListMeta 类似 List 但不含 image 二进制（只取宽高占位），图片按需经 GetImage 加载避免图片字节常驻内存。
 func (s *Store) ListMeta(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -486,7 +480,7 @@ func (s *Store) Update(id int64, preview, text, pinKey string) {
 		s.encStr(preview), s.encStr(text), pinKey, id)
 }
 
-// Touch 记一次「重新复制」：刷新 updated_at（排到列表最前）、copy_count 加一，来源字段保持不变。
+// Touch 记一次「重新复制」：刷新 updated_at、copy_count 加一，来源字段保持不变。
 func (s *Store) Touch(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

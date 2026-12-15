@@ -5,7 +5,10 @@
 // 修复后按真实输出格式（tab 分列，挂载点为 /Volumes/ 行的行尾列）解析。
 package updater
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestParseMountPoint 覆盖真机实测的 hdiutil attach 输出格式。
 func TestParseMountPoint(t *testing.T) {
@@ -46,5 +49,20 @@ func TestParseMountPoint(t *testing.T) {
 				t.Fatalf("parseMountPoint(%q) = %q, want %q", c.out, got, c.want)
 			}
 		})
+	}
+}
+
+// r97：重启接力命令必须含「等旧进程消失」守卫与 open 启动，防止 open -a 只激活
+// 退出中的旧实例导致无法重启。
+func TestRestartCmd(t *testing.T) {
+	cmd := restartCmd()
+	if !strings.Contains(cmd, "pgrep -f \"Swallowpaste.app/Contents/MacOS\"") {
+		t.Errorf("restartCmd 缺少旧进程退出守卫: %s", cmd)
+	}
+	if !strings.Contains(cmd, "open -a \"Swallowpaste\"") {
+		t.Errorf("restartCmd 缺少 open 启动: %s", cmd)
+	}
+	if !strings.Contains(cmd, "sleep 0.3") {
+		t.Errorf("restartCmd 缺少轮询等待: %s", cmd)
 	}
 }

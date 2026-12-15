@@ -10,8 +10,7 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-// errSecretNotFound 表示系统密码管理中不存在目标条目（区别于锁定/拒绝授权等瞬时失败，
-// 只有条目不存在才允许首次生成密钥，防止瞬时失败时生成新密钥覆盖原条目）。
+// errSecretNotFound 表示系统密码管理中不存在目标条目（区别于锁定/拒绝授权等瞬时失败，只有条目不存在才允许首次生成密钥）。
 var errSecretNotFound = errors.New("history: 密码管理条目不存在")
 
 // 系统密码管理条目标识（Windows 凭据管理器 / Linux Secret Service 共用）。
@@ -20,8 +19,7 @@ const (
 	keyringUser    = "db-key"
 )
 
-// platformSecretGet 从系统密码管理读回密钥（Windows 凭据管理器 / Linux Secret Service；均为纯 Go 实现）；
-// 条目不存在映射为 errSecretNotFound（允许首次生成），其他失败不得生成新密钥。var 化便于测试注入。
+// platformSecretGet 从系统密码管理读回密钥（Windows 凭据管理器 / Linux Secret Service）；条目不存在映射为 errSecretNotFound（允许首次生成），其他失败不得生成新密钥。var 化便于测试注入。
 var platformSecretGet = func() (string, error) {
 	s, err := keyring.Get(keyringService, keyringUser)
 	if errors.Is(err, keyring.ErrNotFound) {
@@ -44,8 +42,7 @@ func decodeKey(s string) ([]byte, bool) {
 	return k, true
 }
 
-// loadOrCreatePlatformKey 生产密钥获取链：系统密码管理读回 → 文件回退 → 首次生成
-// （单测直接测此函数，绕过测试短路）。
+// loadOrCreatePlatformKey 生产密钥获取链：系统密码管理读回→文件回退→首次生成（单测直接测此函数绕过测试短路）。
 func loadOrCreatePlatformKey() []byte {
 	// 1) 系统密码管理读回
 	s, err := platformSecretGet()
@@ -55,8 +52,7 @@ func loadOrCreatePlatformKey() []byte {
 		}
 		// 条目内容损坏：旧密文已不可解，视为不存在，走下方生成路径覆盖坏条目
 	} else if !errors.Is(err, errSecretNotFound) {
-		// 瞬时读失败（凭据管理器锁定等）：绝不生成新密钥——生成即覆盖原条目，
-		// 旧密文将永久不可读；有文件回退则用文件密钥，否则降级内存库等下次启动重试
+		// 瞬时读失败（凭据管理器锁定等）：绝不生成新密钥——生成即覆盖原条目旧密文将永久不可读；有文件回退则用文件密钥否则降级内存库等下次启动重试
 		if k := readKeyFile(); k != nil {
 			return k
 		}

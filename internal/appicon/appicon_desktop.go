@@ -1,7 +1,4 @@
-// Package appicon 的 Linux .desktop 图标解析核心：纯逻辑、无平台专属 API，
-// 跨平台编译以便单测复用（r85）。扫描链：XDG 数据目录 applications 下收集
-// .desktop → 解析 [Desktop Entry] 的 Icon=/StartupWMClass= → Icon 按 hicolor
-// 主题解析为 PNG 绝对路径 → 表键为 desktop 文件 basename 与 StartupWMClass。
+// Package appicon 的 Linux .desktop 图标解析核心：纯逻辑、无平台专属 API，跨平台编译以便单测复用。扫描链：XDG 数据目录 applications 下收集 .desktop→解析 [Desktop Entry] 的 Icon=/StartupWMClass=→Icon 按 hicolor 主题解析为 PNG 绝对路径→表键为 desktop 文件 basename 与 StartupWMClass。
 package appicon
 
 import (
@@ -61,8 +58,7 @@ func listDesktopFiles(dataDirs []string) []string {
 	return files
 }
 
-// parseDesktopKeys 解析 .desktop 内容中 [Desktop Entry] 节的 Icon= 与 StartupWMClass=
-// （纯 Go 行解析，无子进程）；其余节（如 [Desktop Action]）不读取。
+// parseDesktopKeys 解析 .desktop 内容中 [Desktop Entry] 节的 Icon= 与 StartupWMClass=（纯 Go 行解析无子进程）；其余节不读取。
 func parseDesktopKeys(data []byte) (icon, wmClass string) {
 	inEntry := false
 	for _, line := range strings.Split(string(data), "\n") {
@@ -91,12 +87,10 @@ func parseDesktopKeys(data []byte) (icon, wmClass string) {
 	return icon, wmClass
 }
 
-// hicolorSizes hicolor 主题查找尺寸（小尺寸优先：行首图标按 16pt 渲染，与 macOS
-// 32px 源素材一致，文件小读取快）。
+// hicolorSizes hicolor 主题查找尺寸（小尺寸优先：行首图标按 16pt 渲染，与 macOS 32px 源素材一致，文件小读取快）。
 var hicolorSizes = []string{"32x32", "48x48", "64x64", "128x128", "256x256"}
 
-// resolveDesktopIcon 将 Icon= 值解析为 PNG 绝对路径：绝对路径限 .png；图标名按
-// hicolor 各尺寸 apps 目录与 pixmaps 兜底查找（SVG/XPM 无原生 PNG 路径，跳过返回 ""）。
+// resolveDesktopIcon 将 Icon= 值解析为 PNG 绝对路径：绝对路径限 .png；图标名按 hicolor 各尺寸 apps 目录与 pixmaps 兜底查找（SVG/XPM 无原生 PNG 路径跳过返回空串）。
 func resolveDesktopIcon(dataDirs []string, icon string) string {
 	if icon == "" {
 		return ""
@@ -133,9 +127,7 @@ func fileExists(p string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// buildScanTableFrom 扫描给定数据目录下的 .desktop 构建 id→PNG 路径映射：
-// 键为 desktop 文件 basename（去 .desktop）与 StartupWMClass（先到先得），
-// Icon 解析失败的条目不入表。目录参数注入以便测试。
+// buildScanTableFrom 扫描给定数据目录下的 .desktop 构建 id→PNG 路径映射：键为 desktop 文件 basename（去 .desktop）与 StartupWMClass（先到先得），Icon 解析失败的条目不入表。目录参数注入以便测试。
 func buildScanTableFrom(dataDirs []string) map[string]string {
 	m := make(map[string]string)
 	for _, f := range listDesktopFiles(dataDirs) {
