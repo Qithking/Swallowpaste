@@ -31,6 +31,57 @@ func TestContentHashEmpty(t *testing.T) {
 	}
 }
 
+// TestBuildItemHash 验证 buildItem 哈希与字节版 contentHash 一致（r103 M4 回退：字符串版反多 3 次分配已删）。
+func TestBuildItemHash(t *testing.T) {
+	item := buildItem("abc")
+	if item.Hash != contentHash([]byte("abc")) {
+		t.Error("buildItem 哈希应与 contentHash([]byte) 一致")
+	}
+	if item.Hash == contentHash([]byte("xyz")) {
+		t.Error("不同输入应产生不同哈希")
+	}
+}
+
+// TestFoldContains 验证免分配大小写不敏感子串匹配（r100 L3）：含中文 rune 边界推进。
+func TestFoldContains(t *testing.T) {
+	tests := []struct {
+		s, sub string
+		expect bool
+	}{
+		{"Hello World", "LL", true},
+		{"hello", "", true},
+		{"", "a", false},
+		{"ab", "abc", false}, // 子串长于原文
+		{"日本語テキスト", "本語", true},
+		{"日本語テキスト", "语", false},
+		{"a日x", "日", true},
+		{"中文ABC", "abc", true}, // 中英混合
+	}
+	for _, tt := range tests {
+		if got := foldContains(tt.s, tt.sub); got != tt.expect {
+			t.Errorf("foldContains(%q, %q) = %v, want %v", tt.s, tt.sub, got, tt.expect)
+		}
+	}
+}
+
+// TestFilterItemsFoldExactChinese 验证 exact 模式中文与大小写混合查询（r100 L3 语义与原实现等价）。
+func TestFilterItemsFoldExactChinese(t *testing.T) {
+	items := []history.Item{
+		{ID: 1, Preview: "Hello 你好世界", Hash: "h1"},
+		{ID: 2, Preview: "再见 World", Hash: "h2"},
+	}
+	if r := FilterItems(items, "你好", "exact"); len(r) != 1 || r[0].ID != 1 {
+		t.Errorf("exact 中文子串应命中 1 条, got %d", len(r))
+	}
+	if r := FilterItems(items, "HELLO", "exact"); len(r) != 1 || r[0].ID != 1 {
+		t.Errorf("exact 大小写不敏感应命中 1 条, got %d", len(r))
+	}
+	// 带空格查询与原实现语义一致（不做 TrimSpace）
+	if r := FilterItems(items, " 你好 ", "exact"); len(r) != 0 {
+		t.Errorf("带空格查询应保持原语义不命中, got %d", len(r))
+	}
+}
+
 func TestTruncate(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -171,7 +222,7 @@ func TestFilterItemsMixed(t *testing.T) {
 	}
 }
 
-func TestFuzzyMatch(t *testing.T) {
+func TestFuzzyMatchFold(t *testing.T) {
 	tests := []struct {
 		text   string
 		query  string
@@ -186,11 +237,17 @@ func TestFuzzyMatch(t *testing.T) {
 		{"", "a", false},
 		{"abc", "ac", true},
 		{"abc", "ca", false},
+		// r100 L3：fold 匹配大小写不敏感
+		{"Hello World", "HW", true},
+		{"hello", "HELLO", true},
+		// 中文按 rune 匹配
+		{"你好世界", "好界", true},
+		{"你好世界", "界好", false},
 	}
 	for _, tt := range tests {
-		got := fuzzyMatch(tt.text, tt.query)
+		got := fuzzyMatchFold(tt.text, []rune(tt.query))
 		if got != tt.expect {
-			t.Errorf("fuzzyMatch(%q, %q) = %v, want %v", tt.text, tt.query, got, tt.expect)
+			t.Errorf("fuzzyMatchFold(%q, %q) = %v, want %v", tt.text, tt.query, got, tt.expect)
 		}
 	}
 }

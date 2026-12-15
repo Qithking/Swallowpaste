@@ -13,11 +13,18 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// preloadImages 预加载全部图片条目进缓存：信号量限流 4 并发避免几十张同时读盘解码瞬时推高堆，完成后 bump 触发行补画。
-func (p *PopupState) preloadImages() {
-	items := p.items.Get()
+// preloadImages 预加载全部图片条目进缓存：items 为主循环预先取好的快照（r105 竞态修复：后台 goroutine 不读响应式 Signal）；
+// 信号量限流 4 并发避免几十张同时读盘解码瞬时推高堆，完成后去抖 bump 触发行补画。
+func (p *PopupState) preloadImages(items []history.Item) {
+	// 预载取消标记（r103 H1）：面板隐藏后置位，后台 goroutine 每轮检查退出，防跨 Clear 的循环用新代数重填缓存
+	if p.preloadStop.Load() {
+		return
+	}
 	sem := make(chan struct{}, 4)
 	for i := range items {
+		if p.preloadStop.Load() {
+			return
+		}
 		it := &items[i]
 		if it.Kind != history.KindImage {
 			continue
@@ -26,18 +33,52 @@ func (p *PopupState) preloadImages() {
 		if _, ok := p.imgCache.get(id); ok {
 			continue
 		}
+		// in-flight 去重（r100 M2）：懒加载/前次预载已在进行则跳过
+		_, leader := p.imgCache.beginLoad(id)
+		if !leader {
+			continue
+		}
+		gen := p.imgCache.generation()
+		// 复查：Clear 可能发生在本轮迭代中，gen 若取到隐藏后的新代数则回滚登记退出
+		if p.preloadStop.Load() {
+			p.imgCache.endLoad(gen, id, false, nil)
+			return
+		}
 		sem <- struct{}{}
 		go func() {
 			defer func() {
 				<-sem
-				// bump 必须回主循环再 Set：后台 goroutine 直接 Set 会与主线程响应式图并发变更撞车（subscribers 索引越界 panic），表现为点击托盘图标后面板显示约 2 秒即崩溃退出
-				p.cx.Post(func() { p.imgBump.Set(p.imgBump.Get() + 1) })
+				// bump 回主循环去抖合并：多张图就绪只触发一次全列表重渲染（r100 H2，原逐张 bump 一次全列表重建）
+				p.cx.Post(p.scheduleImageBump)
 			}()
 			if b, ok := p.store.GetImage(id); ok {
-				p.imgCache.put(id, b)
+				// 代数校验：面板隐藏清空后完成的预载不入缓存（r100 H1 幽灵驻留）
+				p.imgCache.endLoad(gen, id, true, b)
+			} else {
+				p.imgCache.endLoad(gen, id, false, nil)
 			}
 		}()
 	}
+}
+
+// scheduleImageBump 合并图片就绪信号（主循环内执行）：100ms 窗口内多张图完成只 bump 一次，
+// 避免逐张 bump 引发的全列表重建风暴（r100 H2）。pendingImageBump 与 imageBumpTimer 仅主循环访问，无需加锁。
+func (p *PopupState) scheduleImageBump() {
+	p.pendingImageBump++
+	if p.imageBumpTimer != nil {
+		return
+	}
+	p.imageBumpTimer = time.AfterFunc(100*time.Millisecond, func() { p.cx.Post(p.fireImageBump) })
+}
+
+// fireImageBump 统一触发一次 imgBump 递增（主循环内执行）。
+func (p *PopupState) fireImageBump() {
+	if p.pendingImageBump == 0 {
+		return
+	}
+	p.pendingImageBump = 0
+	p.imageBumpTimer = nil
+	p.imgBump.Set(p.imgBump.Get() + 1)
 }
 
 // schedulePreviewAuto 光标变化后启动自动展开预览定时器（规范 §7）：开启「Open Preview automatically」时，高亮停留超过延迟即展开预览。

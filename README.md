@@ -105,7 +105,6 @@ Swallowpaste/
     │                         #   darwin 应用目录扫描表 + mdfind（不发 Apple 事件免授权弹窗）→
     │                         #   icns 提取 → sips 转换；windows exe 资源提取（SHDefExtractIcon）；
     │                         #   linux .desktop 扫描 + hicolor 图标查找
-    ├── filepreview/          # 【文件缩略图】qlmanage（Quick Look）生成缩略图并落盘缓存
     └── ui/                   # 【界面层】全部用户可见界面
         ├── popup.go          #   主面板装配：状态/Memo 装配、内容构建、页脚、动作分发、配色
         ├── panel.go          #   面板窗口：显示/隐藏与状态重置、对齐锚定、拖动把手
@@ -133,7 +132,7 @@ Swallowpaste/
 ```
 系统剪贴板 → clipboard 轮询器（序列号门控 + 前台应用快照 + 哈希判重）
           → history 历史库（SQLite，图片/文件元数据分离）
-          → ui 主面板（列表行渲染 ← appicon 来源图标 / filepreview 缩略图 / image_cache）
+          → ui 主面板（列表行渲染 ← appicon 来源图标 / image_cache）
           → 用户点击 → WriteClipboardItems 写回剪贴板 →（可选，macOS）paste 自动粘贴
 
 关于窗口/设置 → updater 检查新版本 → 下载（进度）→ 平台安装器 → 安装重启

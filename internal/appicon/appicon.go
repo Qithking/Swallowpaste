@@ -155,8 +155,24 @@ func cachePath(bundleID string) (string, error) {
 	return filepath.Join(base, cacheDirName, bundleID+".png"), nil
 }
 
-// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；渲染路径安全：缓存命中或表未就绪立即返回，绝不触发慢子进程。macOS 入参为 bundle id；Windows 入参为 exe 绝对路径；Linux 入参为 _GTK_APPLICATION_ID 或 WM_CLASS class。
-func PNG(bundleID string) ([]byte, error) {
+// memIcons 进程内图标字节缓存（r100 M1）：图标应用启动后不变、条目数有限（几十个，驻留 <1MB），
+// 行重建的高频 PNG() 调用避免重复读盘/资源提取分配。键为入参 id（bundle id / exe 路径 / AUMID），失败不缓存。
+var memIcons sync.Map // id string -> []byte
+
+// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1），未命中走平台解析链路。
+func PNG(id string) ([]byte, error) {
+	if v, ok := memIcons.Load(id); ok {
+		return v.([]byte), nil
+	}
+	b, err := pngUncached(id)
+	if err == nil && b != nil {
+		memIcons.Store(id, b)
+	}
+	return b, err
+}
+
+// pngUncached 无缓存解析链路（macOS 入参为 bundle id；Windows 入参为 exe 绝对路径；Linux 入参为 _GTK_APPLICATION_ID 或 WM_CLASS class）。
+func pngUncached(bundleID string) ([]byte, error) {
 	// Windows：走 SHDefExtractIcon 从 exe 资源提取（无 bundle id 概念）
 	if runtime.GOOS == "windows" {
 		return pngFromExe(bundleID), nil

@@ -42,7 +42,6 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:         core.NewSignal(cx, false),
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		thumbBump:       core.NewSignal(cx, 0),     // filePreviewNode 跟踪读取
 		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
@@ -82,6 +81,24 @@ func TestListRowUpdatesOnInsert(t *testing.T) {
 
 	if !app.Exists("text:新条目丙") {
 		t.Fatal("数据变化后第一行应显示新条目丙（Bug3：cell 复用后内容停留在旧值）")
+	}
+}
+
+// TestPreloadStopSkipsLoads r103 H1：预载取消标记置位后 preloadImages 立即退出——不登记加载、不写缓存。
+func TestPreloadStopSkipsLoads(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st := newTestPopupState(cx, []history.Item{testItem(1, "图片条目")})
+		st.preloadStop.Store(true) // 模拟面板隐藏时置位
+		st.preloadImages(st.items.Get())
+		if n := st.imgCache.size(); n != 0 {
+			t.Errorf("stop 置位后预载不应写缓存，got %d 条", n)
+		}
+		items := st.items
+		filtered := core.NewMemoFunc(cx, func() []history.Item { return items.Get() }, nil)
+		return st.buildList(cx, filtered)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	if !app.Exists("text:图片条目") {
+		t.Fatal("列表应正常渲染")
 	}
 }
 
@@ -863,7 +880,7 @@ func TestPreviewImageMaxHAdaptsToPanelHeight(t *testing.T) {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 		})
-		st.imgCache.put(1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	_ = app
@@ -903,7 +920,7 @@ func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 			testItem(2, "第二条乙"),
 		})
-		st.imgCache.put(1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		st.s.ShowFooter = false
 		return st.buildContent(c)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
@@ -1109,7 +1126,7 @@ func TestClickImageRowCopiesImageData(t *testing.T) {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 7, Kind: history.KindImage, Preview: "截图.png", ImageW: 2, ImageH: 2},
 		})
-		st.imgCache.put(7, data) // 预热缓存（测试环境无 store）
+		st.imgCache.put(st.imgCache.generation(), 7, data) // 预热缓存（测试环境无 store）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
@@ -1522,5 +1539,36 @@ func TestClearFooterSuppressedSkipsAlert(t *testing.T) {
 	}
 	if left := len(st.store.ListMeta(10)); left != 0 {
 		t.Fatalf("抑制确认时应直接清空，got %d 条未清", left)
+	}
+}
+
+// TestImageBumpDebounced r100 H2：100ms 窗口内多次图片就绪合并为一次 imgBump 递增，
+// 避免逐张 bump 触发全列表重建风暴。
+func TestImageBumpDebounced(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	// 主循环内模拟 3 张图片先后就绪
+	app.Post(func() {
+		st.scheduleImageBump()
+		st.scheduleImageBump()
+		st.scheduleImageBump()
+	})
+	app.Settle()
+	if st.pendingImageBump != 3 {
+		t.Fatalf("累计 pendingImageBump = %d, want 3", st.pendingImageBump)
+	}
+
+	// 去抖定时统一触发一次
+	time.Sleep(200 * time.Millisecond)
+	app.Settle()
+	if got := st.imgBump.Get(); got != 1 {
+		t.Fatalf("3 次就绪应合并为 1 次 bump: imgBump = %d, want 1", got)
+	}
+	if st.pendingImageBump != 0 {
+		t.Fatalf("触发后 pendingImageBump = %d, want 0", st.pendingImageBump)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -164,8 +166,9 @@ func truncate(s string, maxChars int) string {
 }
 
 // FilterItems 按搜索模式过滤条目（§6.3）：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次尝试子串→正则→模糊。
+// r100 L3：匹配全部走免分配的 fold 比较，条目侧不再逐条 ToLower。
 func FilterItems(items []history.Item, query, mode string) []history.Item {
-	q := strings.ToLower(query)
+	q := query
 	if q == "" {
 		return items
 	}
@@ -189,11 +192,12 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 		}
 	}
 	var result []history.Item
+	// query 的 rune 序列只转换一次（r103 微优化：原先在循环内逐条目分配）
+	fuzzyQuery := []rune(q)
 	for _, it := range items {
-		text := strings.ToLower(it.Preview)
 		switch mode {
 		case "fuzzy":
-			if fuzzyMatch(text, q) {
+			if fuzzyMatchFold(it.Preview, fuzzyQuery) {
 				result = append(result, it)
 			}
 		case "regex":
@@ -201,7 +205,7 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 				result = append(result, it)
 			}
 		default: // exact
-			if strings.Contains(text, q) {
+			if foldContains(it.Preview, q) {
 				result = append(result, it)
 			}
 		}
@@ -209,14 +213,48 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 	return result
 }
 
-// fuzzyMatch 检查 query 的字符是否按序全部出现在 text 中。
-func fuzzyMatch(text, query string) bool {
-	ti, qi := 0, 0
-	for ti < len(text) && qi < len(query) {
-		if text[ti] == query[qi] {
-			qi++
-		}
-		ti++
+// fuzzyMatchFold 检查 qi 的字符是否按序全部出现在 s 中（大小写不敏感，r100 L3；qi 由调用方一次转 rune，匹配过程免重复分配）。空 query 恒命中（与原实现一致）。
+func fuzzyMatchFold(s string, qi []rune) bool {
+	if len(qi) == 0 {
+		return true
 	}
-	return qi == len(query)
+	qidx := 0
+	for _, r := range s {
+		if foldEqualRune(r, qi[qidx]) {
+			qidx++
+			if qidx >= len(qi) {
+				return true
+			}
+		}
+	}
+	return qidx >= len(qi)
+}
+
+// foldEqualRune 判断两个 rune 在 Unicode 大小写折叠意义下是否相等（SimpleFold 环遍历）。
+func foldEqualRune(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	for f := unicode.SimpleFold(a); f != a; f = unicode.SimpleFold(f) {
+		if f == b {
+			return true
+		}
+	}
+	return false
+}
+
+// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感，免分配，r100 L3）。
+// i 按 rune 边界推进；窗口切片切断多字节字符时 EqualFold 必然不等（无假阳性），正确匹配位置从 rune 边界可达。
+func foldContains(s, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	for i := 0; i+len(sub) <= len(s); {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return false
 }
