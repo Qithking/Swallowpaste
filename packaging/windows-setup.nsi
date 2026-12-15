@@ -82,14 +82,17 @@ LangString LangRunApp ${LANG_ENGLISH}    "Run ${APPNAME}"
   VIAddVersionKey /LANG=1033 "CompanyName"     "${PUBLISHER}"
 !endif
 
-; ---------- 安装/卸载前：温和关闭正在运行的实例（避免文件占用） ----------
+; ---------- 安装/卸载前：强杀正在运行的实例（避免文件占用） ----------
+; 必须带 /F：托盘常驻应用收到温和 WM_CLOSE 只会收起面板不退出（r82 根因），
+; 进程不退则安装文件被锁，静默模式下 File 直接中止且无重试对话框。
+; 强杀安全：历史库为单行 UPDATE 原子写盘、中断重启可续。
 Function .onInit
-  nsExec::Exec 'taskkill /IM "${APPEXE}"'
+  nsExec::Exec 'taskkill /F /IM "${APPEXE}"'
   Sleep 300
 FunctionEnd
 
 Function un.onInit
-  nsExec::Exec 'taskkill /IM "${APPEXE}"'
+  nsExec::Exec 'taskkill /F /IM "${APPEXE}"'
   Sleep 300
 FunctionEnd
 
@@ -121,6 +124,12 @@ Section "Install"
   WriteRegStr   HKCU "${UNINSTKEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
+
+  ; 静默安装（应用内更新 /S）无完成页「运行」按钮：装完直接启动新版本；
+  ; 向导模式交给完成页 MUI_FINISHPAGE_RUN，避免双开
+  IfSilent 0 skip_launch
+  Exec "$INSTDIR\${APPEXE}"
+skip_launch:
 SectionEnd
 
 ; ---------- 卸载（保留用户数据目录：历史库等） ----------
