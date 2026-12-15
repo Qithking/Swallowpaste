@@ -70,7 +70,7 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 	p.updateWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title:       "软件更新",
 		Width:       440,
-		Height:      320,
+		Height:      400, // r91：更新说明完整显示需要更高窗口（说明区 MaxHeight 200 + 滚动）
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, p.buildUpdateWindowContent)
 	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）
@@ -243,22 +243,24 @@ func (p *PopupState) buildUpdateBody() core.Node {
 		},
 	}
 
-	// 更新说明（截断前 200 字符）
+	// 更新说明（完整显示，超长滚动——r91 去掉 200 字符截断省略号）
 	notes := ud.info.Body
-	if len(notes) > 200 {
-		notes = notes[:200] + "…"
-	}
 	var notesRow core.Node
 	if notes != "" {
 		notesRow = core.View{
 			Style: core.Style{
 				Padding: core.All(8), BorderWidth: 1, BorderColor: p.borderColor(),
-				CornerRadius: core.Points(8), MaxHeight: core.Pt(100),
+				CornerRadius: core.Points(8), MaxHeight: core.Pt(200),
 			},
 			Children: []core.Node{
-				core.Text{
-					Content: notes,
-					Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+				core.Scroll{
+					Style: core.Style{FlexGrow: 1},
+					Children: []core.Node{
+						core.Text{
+							Content: notes,
+							Style:   core.Style{FontSize: 12, Color: p.textSecondary()},
+						},
+					},
 				},
 			},
 		}
