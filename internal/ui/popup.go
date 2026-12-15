@@ -481,16 +481,13 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 		}},
 	})
 
-	// 搜索区容器：下方 1pt 细分隔线
+	// 搜索区容器：上下横线全部去掉（r92），与列表的分隔感改由列表区上下内阴影承担
 	return core.View{
 		Style: core.Style{
-			Direction:   core.Row,
-			Padding:     core.Symmetric(6, 12),
-			Gap:         8,
-			AlignItems:  core.AlignCenter,
-			BorderWidth: 1,
-			BorderColor: p.borderColor(),
-			Borders:     core.Symmetric(1, 0),
+			Direction:  core.Row,
+			Padding:    core.Symmetric(6, 12),
+			Gap:        8,
+			AlignItems: core.AlignCenter,
 		},
 		Children: children,
 	}

@@ -209,20 +209,33 @@ func PNG(bundleID string) ([]byte, error) {
 	return data, nil
 }
 
-// locateApp 定位 bundle id 对应的 .app：优先本地扫描表；表未就绪不执行 osascript（未授权时返回 -1743 且是同步子进程），表就绪未命中才回退 LaunchServices（覆盖自定义安装位置）。
+// locateApp 定位 bundle id 对应的 .app：优先本地扫描表；表就绪未命中才回退 Spotlight（mdfind 纯索引查询）。
+// 不用 osascript「path to application id」：它会向目标应用发 Apple 事件，macOS TCC 首次必弹
+// 「想要控制 xxx.app」授权框（r94 用户实测），每个新应用弹一次不可接受；mdfind 走 Spotlight
+// 文件索引，无 TCC 交互且覆盖面更全（含用户目录与自定义安装位置）。
 func locateApp(bundleID string) string {
 	if p := scanLocateApp(bundleID); p != "" {
 		return p
 	}
 	if ensureTable() == nil {
-		return "" // 表未就绪：不在渲染路径执行 osascript
+		return "" // 表未就绪：不在渲染路径执行子进程查询
 	}
-	out, err := exec.Command("osascript", "-e",
-		`POSIX path of (path to application id "`+bundleID+`")`).Output()
+	if !bundleIDPattern.MatchString(bundleID) {
+		return "" // 进入 Spotlight 查询串前再校验一次，防注入
+	}
+	out, err := exec.Command("mdfind",
+		`kMDItemCFBundleIdentifier == "`+bundleID+`"`).Output()
 	if err != nil {
 		return ""
 	}
-	return parseOSAPath(string(out))
+	// mdfind 返回多行路径：取第一个 .app 结尾的命中
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, ".app") {
+			return line
+		}
+	}
+	return ""
 }
 
 // scanLocateApp 在本地应用目录扫描表中查找 bundle id；找不到返回 ""。
@@ -231,12 +244,6 @@ func scanLocateApp(bundleID string) string {
 		return ""
 	}
 	return ensureTable()[bundleID]
-}
-
-// parseOSAPath 清洗 osascript 输出：去空白与结尾斜杠。
-func parseOSAPath(out string) string {
-	p := strings.TrimSpace(out)
-	return strings.TrimSuffix(p, "/")
 }
 
 // findIconFile 在 .app 的 Resources 中返回最大的 .icns（主应用图标通常体积最大）；没有则返回 ""。

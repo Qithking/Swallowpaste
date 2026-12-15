@@ -6,6 +6,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +145,28 @@ func startUpdateTestApp(t *testing.T, dl updater.Downloader, inst updater.Instal
 	app.Post(func() { st.ensureUpdateDialog(releaseFixture()) })
 	app.Settle()
 	return app, st
+}
+
+// TestUpdateNotesFullyShown 验证（r91）：发布说明完整渲染不截断（去掉 200 字符省略号），超长文本由滚动区承载。
+func TestUpdateNotesFullyShown(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newUpdateTestPopupState(cx)
+		return st.buildUpdateWindowContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	long := strings.Repeat("更新内容行", 60) // 300 字符，超过旧 200 字符截断阈值
+	info := releaseFixture()
+	info.Body = long
+	app.Post(func() { st.ensureUpdateDialog(info) })
+	app.Settle()
+
+	if !app.Exists("text:" + long) {
+		t.Fatal("发布说明应完整显示不截断")
+	}
+	if app.Exists("text:" + long[:200] + "…") {
+		t.Fatal("不应再出现 200 字符截断省略号")
+	}
 }
 
 // TestCheckUpdateDevBuild 开发构建下应显示「开发版无法检查更新」。

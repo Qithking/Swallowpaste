@@ -269,8 +269,8 @@ func TestDurationFromMS(t *testing.T) {
 		want int64 // in nanoseconds
 	}{
 		{500, 500 * 1e6},
-		{0, 500 * 1e6},     // default
-		{-1, 500 * 1e6},    // default
+		{0, 250 * 1e6},     // default（r93：500→250 缩小来源错记窗口）
+		{-1, 250 * 1e6},    // default
 		{100, 200 * 1e6},   // minimum
 		{200, 200 * 1e6},   // exact minimum
 		{1000, 1000 * 1e6}, // normal
