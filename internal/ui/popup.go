@@ -181,7 +181,12 @@ type updateResult struct {
 
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
+	old := p.s
 	p.s = settings.Load()
+	// 开机自启开关变更即时生效：同步系统登录项注册（文档第 13 项）。
+	if p.s.LaunchAtLogin != old.LaunchAtLogin {
+		desktop.SetLaunchAtLogin(p.cx, p.s.LaunchAtLogin)
+	}
 	// 更新通道保存后即时生效：按新通道重建检查器（下载 URL 由检查结果携带通道前缀）。
 	// 修复 r80：此前 Checker 仅在应用启动时创建，运行中改通道需重启才生效。
 	if p.updater != nil {

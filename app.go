@@ -57,6 +57,10 @@ func main() {
 		// 加载设置
 		s := settings.Load()
 
+		// 开机自启：按设置注册系统登录项（macOS SMAppService/LaunchAgent、Windows Run 键、Linux XDG autostart）。
+		// 文档第 13 项：settings 开关 + 平台实现；nsgo 已封装三平台 API。
+		desktop.SetLaunchAtLogin(cx, s.LaunchAtLogin)
+
 		// 打开历史库
 		store := history.OpenStore(s.MaxItems)
 
