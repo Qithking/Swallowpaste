@@ -22,18 +22,14 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 	if p.listRef == nil {
 		p.listRef = &core.Ref{}
 	}
-	return base.List{
+	// 上下渐变阴影条（r92 修正）：inset box-shadow 的 blur 会四边晕开（左右也出现暗晕），
+	// 改为两条全宽渐变条叠加在列表上层，只有上下边缘有暗晕。
+	shade := core.RGBA(0x000000, 0.15)
+	fade := core.RGBA(0xffffff, 0) // 全透明（非零 RGB 避开 Color 0 = currentColor 语义）
+	list := base.List{
 		// 复制列表区域最小高度 150pt：空列表/条目过少时面板不塌缩（FitContent 按内容高取窗口高）；
 		// FlexGrow:1 保持拖高面板时列表伸展填满（衔接 base.List 内部滚动区自身的 FlexGrow 链）。
-		// 上下内阴影（r92）：替代搜索区的上下横线提供分隔感，滚动内容在边缘晕开。
-		Style: core.Style{
-			MinHeight: core.Pt(150),
-			FlexGrow:  1,
-			Shadows: []core.BoxShadow{
-				{Inset: true, Offset: core.Point{Y: 3}, Blur: 6, Color: core.RGBA(0x000000, 0.15)},
-				{Inset: true, Offset: core.Point{Y: -3}, Blur: 6, Color: core.RGBA(0x000000, 0.15)},
-			},
-		},
+		Style: core.Style{MinHeight: core.Pt(150), FlexGrow: 1},
 		Ref:   p.listRef,
 		Count: func() int {
 			return len(filtered.Get())
@@ -95,6 +91,37 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 				FontSize: 13,
 				Padding:  core.All(20),
 			},
+		},
+	}
+	// 列表容器（相对定位锚）：叠加上下渐变条；MinHeight/FlexGrow 由容器承接
+	return core.View{
+		Style: core.Style{
+			MinHeight: core.Pt(150),
+			FlexGrow:  1,
+			Position:  core.Relative,
+		},
+		Children: []core.Node{
+			list,
+			// 顶部渐变条：180°（自上而下）从阴影色渐透明
+			core.View{Style: core.Style{
+				Position:  core.Absolute,
+				Top:       core.Pt(0),
+				Left:      core.Pt(0),
+				Right:     core.Pt(0),
+				Height:    core.Pt(6),
+				ZIndex:    1,
+				Gradients: []core.Gradient{core.LinearGradient(180, shade, fade)},
+			}},
+			// 底部渐变条：0°（自下而上）从阴影色渐透明
+			core.View{Style: core.Style{
+				Position:  core.Absolute,
+				Bottom:    core.Pt(0),
+				Left:      core.Pt(0),
+				Right:     core.Pt(0),
+				Height:    core.Pt(6),
+				ZIndex:    1,
+				Gradients: []core.Gradient{core.LinearGradient(0, shade, fade)},
+			}},
 		},
 	}
 }

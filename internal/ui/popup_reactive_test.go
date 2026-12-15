@@ -943,8 +943,10 @@ func TestRowMarginsTightened(t *testing.T) {
 	var list base.List
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
-		list = st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(base.List)
-		return list
+		// r92：buildList 返回包裹容器（叠上下渐变阴影条），List 本体在 Children[0]
+		wrap := st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(core.View)
+		list = wrap.Children[0].(base.List)
+		return wrap
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	_ = app
 
@@ -969,8 +971,10 @@ func TestRowHoverShowsAccentBackground(t *testing.T) {
 	var list base.List
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
-		list = st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(base.List)
-		return list
+		// r92：buildList 返回包裹容器（叠上下渐变阴影条），List 本体在 Children[0]
+		wrap := st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil)).(core.View)
+		list = wrap.Children[0].(base.List)
+		return wrap
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	_ = app
 
