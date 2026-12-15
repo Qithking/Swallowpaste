@@ -59,7 +59,7 @@ func (r *hotkeyRecorder) onKey(e core.KeyEvent) bool {
 	return true
 }
 
-// Render 两态按钮：常态低透明度填充（悬停/按下经 GroupStyle 自动反馈），录制中叠加 Accent 填充与描边；文字响应式切换提示与键帽显示，颜色随录制态切换。
+// Render 两态按钮：常态低透明度填充，录制中叠加 Accent 填充与描边；文字与颜色随录制态切换。
 func (r *hotkeyRecorder) Render(cx *core.Scope) core.Node {
 	return core.View{
 		Ref:       &r.ref,
@@ -69,7 +69,7 @@ func (r *hotkeyRecorder) Render(cx *core.Scope) core.Node {
 		OnBlur:    func() { r.rec.Set(false) },
 		OnKeyDown: r.onKey,
 		StyleFunc: func() core.Style {
-			// 照 ui.Button ButtonSecondary 的填充模式（文字色低透明度填充，对任何底色都成立），录制态叠加 Accent 填充与描边示活跃。
+			// 照 ui.Button ButtonSecondary 填充模式，录制态叠加 Accent 填充与描边示活跃
 			colors := ui.ColorsOf(cx)
 			rest, hover, pressed := ui.Alpha(colors.Text(), 0.08), ui.Alpha(colors.Text(), 0.12), ui.Alpha(colors.Text(), 0.18)
 			borderColor, borderWidth := core.Color(0), core.Points(0)

@@ -1,5 +1,4 @@
-// Package clipboard 轮询系统剪贴板并把新条目写入历史库（文件/图片提取在 file.go、image.go）。
-// 轮询以 ClipboardChangeCount 序列号门控：内容未变的 tick 零数据读取；序列号不可用（-1）时回退每 tick 读取并以内容哈希判重。
+// Package clipboard 轮询系统剪贴板并把新条目写入历史库（文件/图片提取在 file.go、image.go）。轮询以 ClipboardChangeCount 序列号门控：内容未变的 tick 零数据读取；序列号不可用（-1）时回退每 tick 读取并以内容哈希判重。
 package clipboard
 
 import (
@@ -34,8 +33,7 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller 周期检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord（UI goroutine）刷新列表。
-// paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
+// StartPoller 周期检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
@@ -43,9 +41,7 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	var gate countGate
 	interval := durationFromMS(s.CheckIntervalMS)
 
-	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据。
-	// src 为变化确认时刻的前台应用快照（r93）：在变化 tick 内立即抓取，等不到
-	// ReadClipboardItems 异步往返——否则多错记一拍。
+	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据。src 为变化确认时刻的前台应用快照（r93）：在变化 tick 内立即抓取，等不到 ReadClipboardItems 异步往返——否则多错记一拍。
 	processItems := func(items []core.ClipboardItem, src core.FrontmostAppInfo) {
 		if len(items) == 0 {
 			return
@@ -108,9 +104,7 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 					scheduleNext()
 					return
 				}
-				// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，
-				// 延迟到读剪贴板回调再取会多错记一拍；轮询模式仍受 interval 窗口限制
-				// （复制后立刻切应用仍可能取到新前台），故默认间隔 500→250ms 缩小窗口。
+				// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，延迟到读剪贴板回调再取会多错记一拍；轮询模式仍受 interval 窗口限制（复制后立刻切应用仍可能取到新前台），故默认间隔 500→250ms 缩小窗口。
 				src := cx.FrontmostApp()
 				// 优先用 ReadClipboardItems 读取（macOS/Windows 支持）
 				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {

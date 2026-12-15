@@ -43,7 +43,7 @@ func (pp *PopupPanel) ConsumeIgnoreNext() bool {
 	return pp.state.ConsumeIgnoreNext()
 }
 
-// showAligned 显示面板：能取到托盘图标边界（首次原生点击托盘后才可用）时优先左对齐，左边空间不够才右对齐；之前回退主显示器可见区域右上角锚点。
+// showAligned 显示面板：能取到托盘图标边界时优先左对齐，左边空间不够才右对齐；之前回退主显示器可见区域右上角锚点。
 func (pp *PopupPanel) showAligned() {
 	pp.state.showAligned()
 }
@@ -98,11 +98,7 @@ func (p *PopupState) scrollToTop(cx *core.Scope) {
 	})
 }
 
-// setAlignRight 判断面板对齐方向：面板须完整落在图标所在屏幕可见区内——
-// 左对齐面板区间 [iconX-extend, iconX-extend+panelW]（预览列向左扩展，面板左缘对齐图标左缘），
-// 右对齐面板区间 [iconX+iconW+extend-panelW, iconX+iconW+extend]（预览列向右扩展，面板右缘对齐图标右缘）。
-// 两个方向都放得下时优先左对齐（从图标下方自然展开）；仅一侧放得下选该侧（图标贴近右缘时自动改右对齐）；
-// 两侧都溢出（屏宽小于面板总宽）取最坏溢出量较小的一侧（相等时保持左对齐）。
+// setAlignRight 判断面板对齐方向：面板须完整落在图标所在屏幕可见区内——左对齐优先，仅一侧放得下选该侧，两侧都溢出取最坏溢出量较小的一侧。
 func (p *PopupState) setAlignRight(icon core.Bounds) {
 	panelW, extend := p.panelMetrics()
 	displays := p.cx.Env().Displays()
@@ -168,10 +164,7 @@ func trayPlacement(icon core.Bounds, displays []core.DisplayInfo) core.Placement
 	return core.PlaceBottom
 }
 
-// alignedAnchor 反推锚点使面板与图标边缘水平对齐（不居中），并按托盘所在边给出放置方向：
-// 上边（macOS 菜栏）→ PlaceBottom：锚点 Y = vf.Origin.Y - 6、H=0，使 panel.Y = vf.Origin.Y（面板顶紧贴菜单栏底部）；
-// 下边（Windows 任务栏）→ PlaceTop：锚点保持图标矩形，nsgo PlaceTop 公式 panel.Y = anchor.Y - panelH - 6 使面板底悬于图标顶上方 6pt（上方空间不足时平台自动翻回 PlaceBottom）。
-// X 反推公式与方向无关：左对齐 anchor.X = icon.X - extend + (panelW - iconW)/2（面板左缘对齐图标左缘），右对齐 anchor.X = icon.X + iconW/2 + extend - panelW/2（面板右缘对齐图标右缘）。
+// alignedAnchor 反推锚点使面板与图标边缘水平对齐（不居中），并按托盘所在边给出放置方向。
 func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) (core.Bounds, core.Placement) {
 	a := icon
 	iconW := float64(icon.Size.Width)
@@ -201,7 +194,7 @@ func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, di
 	return a, place
 }
 
-// watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），隐藏变显示的转变瞬间经 AfterFunc(0) 调度 onPanelShown（shownFired 去重——任何信号变化都会全量重建树并重跑本 Dynamic，不去重会把刚展开的预览立即关闭）；托盘直显路径没有 Go 侧回调，这是统一三个打开路径的钩子。
+// watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），隐藏变显示的转变瞬间经 AfterFunc(0) 调度 onPanelShown（shownFired 去重）；托盘直显路径没有 Go 侧回调，这是统一三个打开路径的钩子。
 func (p *PopupState) watchShown() core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		visible := p.panel != nil && p.panel.Visible()
@@ -219,7 +212,7 @@ func (p *PopupState) watchShown() core.Node {
 	})
 }
 
-// onPanelShown 面板每次显示时：重置展开状态（搜索词清空、预览收起、编辑器关闭）、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子，Toggle/OnHotKey 已有同样逻辑幂等无害。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板，继续走会把刚关闭的面板重新弹出）。
+// onPanelShown 面板每次显示时：重置展开状态、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板）。
 func (p *PopupState) onPanelShown(cx *core.Scope) {
 	if p.panel != nil && !p.panel.Visible() {
 		return // 已被关闭：不再重置/重摆（避免把面板重新弹出）
@@ -242,7 +235,7 @@ func (p *PopupState) resetForShow() {
 	go p.preloadImages()
 }
 
-// onPanelHidden 面板隐藏时：①收起预览——若跨「关闭→再打开」保留，再次打开会先按展开态渲染出预览列再被 resetForShow 收起，用户看到预览闪烁，隐藏时就收起则下次打开即初始态；②回落内存——清空 Go 侧图片缓存、驱逐平台侧图片缓存（预算清零立即驱逐未固定条目），下一帧强制 GC 归还物理内存。经 watchShown 的显示→隐藏转变调度，幂等安全。
+// onPanelHidden 面板隐藏时：收起预览（防跨「关闭→再打开」保留导致闪烁）、回落内存（清空 Go 侧图片缓存、驱逐平台侧图片缓存、强制 GC）。
 func (p *PopupState) onPanelHidden() {
 	// 面板此刻仍不可见才收起预览：本钩子经 AfterFunc(0) 异步调度，若期间用户已重新打开面板，不应把刚展开的预览又关掉
 	if p.panel == nil || !p.panel.Visible() {
@@ -288,10 +281,7 @@ func (d *dragThrottle) fire(now time.Time) bool {
 	return true
 }
 
-// buildResizeHandle 拖动把手（36×4pt 圆角条 + 12pt 热区），位置由 buildContent 按展开方向放到拉伸边（r88）：
-// 图标在上半屏（PlaceBottom，面板向下展开、顶边固定）把手在面板底部，向下拖增高——参照 PagePosition（顶边固定稳定）；
-// 图标在下半屏（PlaceTop，面板向上展开、底边固定）把手在面板顶部，向上拖增高——参照 dragY（PagePosition 实时扣除原点漂移）。
-// GestureBegan 记方向/高度/参照起点快照，GestureChanged 实时钳制后 Set（panelH 是内容根 MaxHeight 的跟踪读），GestureEnded 存盘（PopupHeight + settings.yaml）；PanActivation 默认 10pt slop 防误触。
+// buildResizeHandle 拖动把手（36×4pt 圆角条 + 12pt 热区），位置由 buildContent 按展开方向放到拉伸边。GestureBegan 记方向/高度/参照起点快照，GestureChanged 实时钳制后 Set，GestureEnded 存盘。
 func (p *PopupState) buildResizeHandle() core.Node {
 	return core.View{
 		TestID: "resizeHandle",
@@ -334,9 +324,6 @@ func (p *PopupState) buildResizeHandle() core.Node {
 }
 
 // dragY 当前手势事件的稳定参照坐标：锚定「手势起点时的窗口顶边」（顶边不随高度移动的虚拟参照系）。
-// PlaceBottom（把手在底部，顶边固定）直接用 PagePosition.Y；
-// PlaceTop（把手在顶部，底边固定、窗口顶边随高度上移）PagePosition 原点漂移 = +(H_cur - H_start)，
-// 实时减去已应用增量得稳定参照（panelH.Get 在事件回调读取，非响应式上下文，不触发重建）。
 func (p *PopupState) dragY(e core.PanEvent) float64 {
 	y := float64(e.PagePosition.Y)
 	if p.dragPlaceTop {
@@ -345,8 +332,7 @@ func (p *PopupState) dragY(e core.PanEvent) float64 {
 	return y
 }
 
-// dragDeltaY 本次事件相对手势起点的目标高度增量：PlaceBottom 参照增大（下拖）为正 → 下拖变高；
-// PlaceTop 参照减小（上拖）为正 → 上拖变高。
+// dragDeltaY 本次事件相对手势起点的目标高度增量：PlaceBottom 下拖为正→变高；PlaceTop 上拖为正→变高。
 func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
 	if p.dragPlaceTop {
 		return p.dragStartPage - p.dragY(e)

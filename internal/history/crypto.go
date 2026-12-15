@@ -63,11 +63,9 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-// loadOrCreateKey 取回（或首次生成）32 字节数据库密钥：优先系统密码管理，不可用回退
-// 0600 密钥文件；两者都失败返回 nil（调用方降级内存库，不落明文）。
+// loadOrCreateKey 取回（或首次生成）32 字节数据库密钥：优先系统密码管理，不可用回退 0600 密钥文件；两者都失败返回 nil（调用方降级内存库不落明文）。
 func loadOrCreateKey() []byte {
-	// 测试环境（含无头 CI）不触碰系统密码管理：SecItemAdd 会弹授权框在无头环境永久阻塞
-	// （UI 测试经组件渲染触发 OpenStore 实测卡死）。用进程内共享一次性密钥，无跨进程持久需求。
+	// 测试环境（含无头 CI）不触碰系统密码管理：SecItemAdd 会弹授权框在无头环境永久阻塞，用进程内共享一次性密钥。
 	if testing.Testing() {
 		testKeyOnce.Do(func() {
 			testKeyBytes = make([]byte, keyLen)
@@ -83,9 +81,7 @@ func loadOrCreateKey() []byte {
 // userConfigDir 可被测试替换（默认 os.UserConfigDir）。
 var userConfigDir = os.UserConfigDir
 
-// keyFilePath 返回回退密钥文件路径（用户配置目录/swallowpaste/db.key，存原始 32 字节）。
-// UserConfigDir 失败时返回 ""：密钥文件不可用（空路径对 MkdirAll/OpenFile/ReadFile 天然报错），
-// loadOrCreateKey 据此降级内存库，避免密钥落入临时目录（易被清理）。
+// keyFilePath 返回回退密钥文件路径（用户配置目录/swallowpaste/db.key，存原始 32 字节）。UserConfigDir 失败时返回空串，loadOrCreateKey 据此降级内存库避免密钥落入临时目录。
 func keyFilePath() string {
 	dir, err := userConfigDir()
 	if err != nil {

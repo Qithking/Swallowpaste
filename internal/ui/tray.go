@@ -1,5 +1,4 @@
-// Package ui 的托盘菜单与暂停状态管理（规范 §3）。
-// 托盘菜单仅设置与退出；⌥单击 / ⌥⇧单击语义的暂停状态存于 paused/ignoreNext 信号（面板页脚入口），poller 侧经 Paused/ConsumeIgnoreNext 闭包读取。
+// Package ui 的托盘菜单与暂停状态管理（§3）。托盘菜单仅设置与退出；暂停状态存于 paused/ignoreNext 信号，poller 侧经闭包读取。
 package ui
 
 import (
@@ -38,7 +37,7 @@ func (p *PopupState) ToggleIgnoreNext() {
 	_ = settings.Save(s)
 }
 
-// ConsumeIgnoreNext 如果 ignoreNext 或 skipNextPoll 有效，消费它并返回 true（poller 记录新条目前调用，true 时跳过本次记录）；skipNextPoll 为 atomic.Int64 毫秒时间戳（写侧 UI goroutine / 读侧 poller goroutine，原子操作消除竞态），按 skipNextPollWindow 窗口判定且过期自动失效。
+// ConsumeIgnoreNext 如果 ignoreNext 或 skipNextPoll 有效，消费它并返回 true（poller 记录新条目前调用，true 时跳过）；skipNextPoll 为 atomic.Int64 毫秒时间戳，原子操作消除竞态，按窗口判定且过期自动失效。
 func (p *PopupState) ConsumeIgnoreNext() bool {
 	if ts := p.skipNextPoll.Swap(0); ts != 0 {
 		if time.Since(time.UnixMilli(ts)) <= skipNextPollWindow {

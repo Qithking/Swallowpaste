@@ -37,8 +37,7 @@ type Checker interface {
 	Check() (*ReleaseInfo, error)
 }
 
-// Downloader 下载安装包到临时目录，回调进度（已下载字节，总字节）。
-// ctx 取消时中断下载并返回错误，半成品文件由实现自行清理。
+// Downloader 下载安装包到临时目录，回调进度（已下载字节，总字节）。ctx 取消时中断下载并返回错误，半成品文件由实现自行清理。
 type Downloader interface {
 	Download(ctx context.Context, url string, filename string, progress func(downloaded, total int64)) (string, error)
 }
@@ -99,10 +98,10 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 		HTMLURL string `json:"html_url"`
 		Body    string `json:"body"`
 		Assets  []struct {
-			Name          string `json:"name"`
-			BrowserURL    string `json:"browser_download_url"`
-			Size          int64  `json:"size"`
-			ContentType   string `json:"content_type"`
+			Name        string `json:"name"`
+			BrowserURL  string `json:"browser_download_url"`
+			Size        int64  `json:"size"`
+			ContentType string `json:"content_type"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {

@@ -1,14 +1,13 @@
 package ui
 
-// 图片二进制 LRU 缓存：条目只存 ImageW/ImageH 元数据，图片渲染时按需经 store.GetImage 加载并缓存于此，超上限淘汰最久未访问，避免图片常驻内存。
+// 图片二进制 LRU 缓存：条目只存元数据，图片渲染时按需经 store.GetImage 加载并缓存于此，超上限淘汰最久未访问。
 
 import "sync"
 
-// imageCacheMax 条目数上限：全量缓存历史图片（约 5MB PNG 量级），
-// 打开面板时预加载后滚动全程命中不再空白。
+// imageCacheMax 条目数上限：全量缓存历史图片，打开面板时预加载后滚动全程命中不再空白。
 const imageCacheMax = 64
 
-// imageCache 线程安全的图片二进制 LRU 缓存：order 维护访问序（尾部最近）；failed 防止加载失败条目每次重渲染都重复查询 store。
+// imageCache 线程安全的图片二进制 LRU 缓存：order 维护访问序（尾部最近）；failed 防止加载失败条目重复查询。
 type imageCache struct {
 	mu      sync.Mutex
 	max     int

@@ -9,8 +9,7 @@ type windowsFormatData struct {
 	PNGData []byte
 }
 
-// extractWindowsFormats 处理 Windows 原生剪贴板格式（CF_UNICODETEXT / CF_HDROP / CF_DIB）。
-// 返回 true 表示格式已识别并解码，false 表示非 Windows 原生格式，调用方走默认逻辑。
+// extractWindowsFormats 处理 Windows 原生剪贴板格式（CF_UNICODETEXT / CF_HDROP / CF_DIB）。返回 true 表示格式已识别并解码，false 表示非 Windows 原生格式。
 func extractWindowsFormats(repType string, data []byte, out *windowsFormatData) bool {
 	switch repType {
 	case "CF_UNICODETEXT":

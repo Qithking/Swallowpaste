@@ -1,5 +1,4 @@
-// Package clipboard 的图片支持：从剪贴板表示提取图片并归一化入库（PNG 或 TIFF → 统一 PNG 存储）。
-// 归一化流程：image.Decode（空导入注册 TIFF 解码器）→ 白底合成 → 长边超 512 等比降采样 → PNG 编码；flattenWhite 处理透明像素。
+// Package clipboard 的图片支持：从剪贴板表示提取图片并归一化入库（PNG 或 TIFF → 统一 PNG 存储）。归一化流程：image.Decode → 白底合成 → 长边超 512 等比降采样 → PNG 编码。
 package clipboard
 
 import (
@@ -17,7 +16,7 @@ import (
 // maxStoredDim 入库图片最长边上限：列表缩略图只需数百像素，降采样以控制内存与数据库体积。
 const maxStoredDim = 512
 
-// normalizeImage 把原始图片字节（PNG 或 TIFF）归一为入库 PNG：合成白色底（透明像素在深色界面显示为黑块）并降采样超限长边，返回 PNG 字节与最终尺寸。
+// normalizeImage 把原始图片字节（PNG 或 TIFF）归一为入库 PNG：合成白色底并降采样超限长边，返回 PNG 字节与最终尺寸。
 func normalizeImage(data []byte) ([]byte, int, int, error) {
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

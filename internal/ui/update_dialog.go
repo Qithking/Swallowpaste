@@ -1,6 +1,4 @@
-// Package ui 的更新窗口：发现新版本后打开的独立对话窗口。
-// 打开后默认不下载，先显示「更新」按钮；点击后才开始下载（进度条，可取消）；
-// 下载完成后显示「安装并重启」按钮；出错可重试或关闭。标题栏关闭即取消下载并清理。
+// Package ui 的更新窗口：发现新版本后打开的独立对话窗口。打开后默认不下载，点击「更新」后开始下载（进度条可取消），完成后显示「安装并重启」，出错可重试或关闭。
 package ui
 
 import (
@@ -36,6 +34,7 @@ type updateDialogState struct {
 	info    *updater.ReleaseInfo // 发布信息
 	asset   updater.Asset        // 选中的下载资产
 	tmpFile string               // 下载的临时文件路径
+	winH    float64              // 当前窗口高（内容根 OnLayout 回填，同值去重收敛反馈环，r99）
 }
 
 // newUpdateDialogState 从发布信息初始化更新窗口状态（默认 phaseIdle：不自动下载）。
@@ -51,8 +50,7 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 	}
 }
 
-// ensureUpdateDialog 建立更新窗口状态（已存在则复用），返回状态。
-// 建立后 Set(true) 触发窗口内容重渲染（state 信号才被内容树跟踪）。
+// ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
 	if p.updateDialog == nil {
 		p.updateDialog = newUpdateDialogState(p.cx, info)
@@ -73,29 +71,48 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 		Height:      400, // r91：更新说明完整显示需要更高窗口（说明区 MaxHeight 200 + 滚动）
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, p.buildUpdateWindowContent)
-	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）
+	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）。
+	// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
 	p.updateWin.OnClosing(p.cx, func(*core.WindowClosing) {
+		p.abortDownload()
 		p.updateDialog = nil
 		p.updateWin = nil
-		p.abortDownload()
 		p.updateDialogSig.Set(false)
 	})
 }
 
+// resizeUpdateWin 按内容实测高调整更新窗口高度（内容根 OnLayout 回调，r99）：
+// 说明短时窗口随内容收紧（消除取消按钮下方留白）；长说明由说明区 MaxHeight 200 钳制，
+// 窗口最高 ≈ 400（r91 语义不变）。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
+// cx 必须是更新窗口内容作用域：Frame/SetWindowFrame 操作该作用域对应的窗口。
+func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
+	if p.updateDialog == nil || h <= 0 {
+		return
+	}
+	ud := p.updateDialog
+	if ud.winH == h {
+		return
+	}
+	ud.winH = h
+	f := desktop.Frame(cx)
+	f.Height = core.Points(h)
+	desktop.SetWindowFrame(cx, f)
+}
+
 // closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件）。
+// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
 func (p *PopupState) closeUpdateDialog() {
+	p.abortDownload()
 	if p.updateWin != nil {
 		w := p.updateWin
 		p.updateDialog = nil
 		p.updateWin = nil
-		p.abortDownload()
 		p.updateDialogSig.Set(false)
 		w.Close()
 		return
 	}
 	// 窗口尚未建立（如测试环境）：仅清理状态
 	p.updateDialog = nil
-	p.abortDownload()
 	p.updateDialogSig.Set(false)
 }
 
@@ -176,7 +193,7 @@ func (p *PopupState) installAndRestart() {
 		return
 	}
 	ud := p.updateDialog
-	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile（与关闭窗口清理竞争）
+	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile
 	tmpPath := ud.tmpFile
 	ud.phase.Set(phaseInstalling)
 	ud.progText.Set("正在安装…")
@@ -215,17 +232,16 @@ func (p *PopupState) retryDownload() {
 	p.startDownload()
 }
 
-// buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与
-// 阶段/进度信号响应式渲染。
+// buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与阶段/进度信号响应式渲染。
 func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		p.updateDialogSig.Get()
-		return p.buildUpdateBody()
+		return p.buildUpdateBody(cx)
 	})
 }
 
 // buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
-func (p *PopupState) buildUpdateBody() core.Node {
+func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 	if p.updateDialog == nil {
 		return core.View{}
 	}
@@ -405,6 +421,9 @@ func (p *PopupState) buildUpdateBody() core.Node {
 
 	return core.View{
 		Style: core.Style{Direction: core.Column, Padding: core.All(20), Gap: 12},
+		// r99：内容根 OnLayout 实测高回填窗口高（消除固定 400 时取消按钮下方留白）；
+		// 同值 Set 去重不形成反馈环；长说明由说明区 MaxHeight 200 钳制，窗口最高 ≈ 400（r91 语义不变）
+		OnLayout: func(b core.Bounds) { p.resizeUpdateWin(cx, float64(b.Size.Height)) },
 		Children: []core.Node{
 			versionRow,
 			core.Show{
