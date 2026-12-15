@@ -12,6 +12,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/thking/swallowpaste/internal/history"
+	"github.com/thking/swallowpaste/internal/settings"
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
@@ -203,4 +205,55 @@ func TestFooterUpdateBadge(t *testing.T) {
 	if st.updateDialog == nil {
 		t.Fatal("点击版本号 badge 应打开更新窗口")
 	}
+}
+
+// TestUpdateChannelChangeRebuildsChecker（r80）设置中切换更新通道保存后，reloadSettings
+// 应按新通道重建检查器并同步通道快照。修复前：Checker 仅在应用启动时创建一次，
+// 运行中改通道检查/下载仍走旧通道，需重启应用才生效（下载 URL 由检查结果携带通道前缀）。
+func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
+	// 隔离 HOME 目录，避免写入真实用户配置
+	t.Setenv("HOME", t.TempDir())
+
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newUpdateTestPopupState(cx)
+		st.store = history.OpenStore(20)
+		// 模拟 app.go 启动注入：Checker 按启动时刻的通道（github）创建
+		st.updater = &updater.Updater{Checker: updater.NewChecker("github"), Channel: "github"}
+		return core.View{Children: []core.Node{}}
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	// 模拟偏好设置把通道切为 proxy 并保存：写盘 → reloadSettings，检查器应重建
+	app.Post(func() {
+		s := settings.Load()
+		s.UpdateChannel = "proxy"
+		if err := settings.Save(s); err != nil {
+			t.Fatalf("保存设置失败: %v", err)
+		}
+		old := st.updater.Checker
+		st.reloadSettings()
+		if st.updater.Channel != "proxy" {
+			t.Fatalf("通道切为 proxy 并 reloadSettings 后，通道快照应为 proxy，实际 %q", st.updater.Channel)
+		}
+		if st.updater.Checker == old {
+			t.Fatal("通道变更后检查器应按新通道重建，实际未重建")
+		}
+	})
+	app.Settle()
+
+	// 切回 github 同样重建
+	app.Post(func() {
+		s := settings.Load()
+		s.UpdateChannel = "github"
+		if err := settings.Save(s); err != nil {
+			t.Fatalf("保存设置失败: %v", err)
+		}
+		old := st.updater.Checker
+		st.reloadSettings()
+		if st.updater.Channel != "github" || st.updater.Checker == old {
+			t.Fatalf("通道切回 github 后应重建检查器：channel=%q", st.updater.Channel)
+		}
+	})
+	app.Settle()
 }
