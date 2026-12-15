@@ -1,4 +1,4 @@
-; Swallowpaste Windows 标准安装器（NSIS MUI2 向导式安装）
+﻿; Swallowpaste Windows 标准安装器（NSIS MUI2 向导式安装）
 ; 由 CI 或本地 makensis 编译，参数经 -D 注入（命令行定义优先，脚本内守卫缺省值）：
 ;   -DAPPVERSION=x.y.z(-suffix)    显示用版本号（缺省 0.0.0）
 ;   -DFILEVERSION=x.y.z.w          安装器文件属性版本号（可选，仅版本可解析为数字三段时传入）

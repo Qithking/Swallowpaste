@@ -68,6 +68,10 @@ func (p *PopupState) showAligned() {
 	} else {
 		p.alignRight.Set(false)
 	}
+	// r86：记录面板展开方向（PlaceTop = 向上展开），拖拽把手按它翻转高度方向；测试环境信号为 nil 跳过
+	if p.expandTop != nil {
+		p.expandTop.Set(place == core.PlaceTop)
+	}
 	if p.panel == nil {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
@@ -284,7 +288,11 @@ func (d *dragThrottle) fire(now time.Time) bool {
 	return true
 }
 
-// buildResizeHandle 底部拖动把手：热区高 12pt，居中 36×4pt 圆角条。向下拖增高面板（PlaceBottom 顶边固定底边延伸）：GestureBegan 记起点高度，GestureChanged 实时钳制后 Set（panelH 是内容根 MaxHeight 的跟踪读），GestureEnded 存盘（PopupHeight + settings.yaml）；PanActivation 默认 10pt slop 防误触。
+// buildResizeHandle 底部拖动把手：热区高 12pt，居中 36×4pt 圆角条。拖拽方向按菜单图标位置自动判断（r86）：
+// 图标在上半屏（PlaceBottom，面板向下展开、顶边固定）向下拖增高——参照 PagePosition（相对内容顶边，顶边固定不随高度动）；
+// 图标在下半屏（PlaceTop，面板向上展开、底边固定）向上拖增高——参照 Position（相对把手视图，底边固定把手不动）。
+// 两个坐标系各自在对应方向下参照点稳定：PlaceBottom 用 Position 或 PlaceTop 用 PagePosition 都会因参照点随高度移动产生反馈振荡（r19 闪动根因的镜像）。
+// GestureBegan 记方向快照与起点，GestureChanged 实时钳制后 Set（panelH 是内容根 MaxHeight 的跟踪读），GestureEnded 存盘（PopupHeight + settings.yaml）；PanActivation 默认 10pt slop 防误触。
 func (p *PopupState) buildResizeHandle() core.Node {
 	return core.View{
 		TestID: "resizeHandle",
@@ -298,20 +306,21 @@ func (p *PopupState) buildResizeHandle() core.Node {
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {
 			case core.GestureBegan:
-				p.dragStartH = p.panelH.Get()
-				p.lastPageY = float64(e.PagePosition.Y)
+				// 方向快照：expandTop 为 nil（测试环境）按向下展开处理
+				p.dragPlaceTop = p.expandTop != nil && p.expandTop.Get()
+				p.lastPageY = p.dragY(e)
 				// 重置节流：新会话首个 Changed 立即生效
 				p.drag.last = time.Time{}
 			case core.GestureChanged:
-				// 用 PagePosition.Y（surface 坐标系，相对内容顶边）的增量驱动高度：窗口高度变化时窗口坐标系原点随底边移动，Translation 含原点移动误差会反馈振荡（闪动根因）；PagePosition 相对内容顶边不受影响。节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上。
+				// 增量驱动高度（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
 				if p.drag.fire(time.Now()) {
-					h := clampPanelH(p.panelH.Get() + float64(e.PagePosition.Y-core.Points(p.lastPageY)))
-					p.lastPageY = float64(e.PagePosition.Y)
+					h := clampPanelH(p.panelH.Get() + p.dragDeltaY(e))
+					p.lastPageY = p.dragY(e)
 					p.panelH.Set(h)
 				}
 			case core.GestureEnded:
-				h := clampPanelH(p.panelH.Get() + float64(e.PagePosition.Y-core.Points(p.lastPageY)))
-				p.lastPageY = float64(e.PagePosition.Y)
+				h := clampPanelH(p.panelH.Get() + p.dragDeltaY(e))
+				p.lastPageY = p.dragY(e)
 				p.panelH.Set(h)
 				p.s.PopupHeight = h
 				_ = settings.Save(p.s)
@@ -326,6 +335,24 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			}},
 		},
 	}
+}
+
+// dragY 当前手势事件的拖拽参照坐标：PlaceTop 用 Position.Y（把手局部坐标，底边固定把手不动、稳定），
+// PlaceBottom 用 PagePosition.Y（页面坐标，相对内容顶边、顶边固定稳定）。
+func (p *PopupState) dragY(e core.PanEvent) float64 {
+	if p.dragPlaceTop {
+		return float64(e.Position.Y)
+	}
+	return float64(e.PagePosition.Y)
+}
+
+// dragDeltaY 本次事件的高度增量：PlaceBottom 下移（Y 增大）为正（面板向下展开，向下拖变高）；
+// PlaceTop 上移（Y 减小）为正（面板向上展开，向上拖变高）。
+func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
+	if p.dragPlaceTop {
+		return p.lastPageY - float64(e.Position.Y)
+	}
+	return float64(e.PagePosition.Y) - p.lastPageY
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形（托盘图标通常位于主屏右上角），面板沿锚点下方展开，平台自动 clamp 进可见区域；无显示器信息时返回零值。
