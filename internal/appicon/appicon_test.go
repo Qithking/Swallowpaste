@@ -29,6 +29,24 @@ func TestCachePathValid(t *testing.T) {
 	}
 }
 
+// TestIconCacheKey（r83）Windows 图标缓存键：exe 路径含 : \ 等字符不能作文件名，
+// 键必须是路径哈希且稳定、无冲突前缀。
+func TestIconCacheKey(t *testing.T) {
+	a := `C:\Program Files\Google\Chrome\Application\chrome.exe`
+	b := `C:\Program Files\Mozilla Firefox\firefox.exe`
+	ka, kb := iconCacheKey(a), iconCacheKey(b)
+	if ka == kb {
+		t.Fatal("不同 exe 路径的缓存键不应相同")
+	}
+	if iconCacheKey(a) != ka {
+		t.Fatal("同一路径的缓存键应稳定")
+	}
+	// 16 hex（SHA-256 前 8 字节），可安全作文件名
+	if len(ka) != 16 || strings.ContainsAny(ka, `\/:*?"<>|`) {
+		t.Fatalf("缓存键应长 16 且不含文件系统非法字符，got %q", ka)
+	}
+}
+
 func TestParseOSAPath(t *testing.T) {
 	// osascript 输出：POSIX 路径带结尾斜杠
 	cases := map[string]string{

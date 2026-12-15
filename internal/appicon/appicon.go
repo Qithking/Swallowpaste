@@ -3,6 +3,8 @@
 package appicon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -112,8 +114,19 @@ func SetReadyCallback(fn func()) {
 }
 
 // Warmup 启动预热：尽早加载/构建扫描表（应用启动时调用，不阻塞主线程）。
+// Windows 图标走 exe 资源提取，无需扫描表，直接跳过。
 func Warmup() {
+	if runtime.GOOS == "windows" {
+		return
+	}
 	ensureTable()
+}
+
+// iconCacheKey 图标缓存键：src 的 SHA-256 前 16 hex。Windows 的 exe 路径含 : \ 等字符
+// 不能直接作缓存文件名，统一哈希。
+func iconCacheKey(src string) string {
+	sum := sha256.Sum256([]byte(src))
+	return hex.EncodeToString(sum[:8])
 }
 
 // setTableForTest / resetTableForTest 测试注入（跳过加载与构建）。
@@ -144,8 +157,14 @@ func cachePath(bundleID string) (string, error) {
 	return filepath.Join(base, cacheDirName, bundleID+".png"), nil
 }
 
-// PNG 返回 bundle id 对应应用图标的 PNG 字节，无法解析返回 nil；渲染路径安全：缓存命中或表未就绪立即返回，绝不触发慢子进程。
+// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；渲染路径安全：缓存命中或表未就绪立即返回，绝不触发慢子进程。
+// macOS 入参为 bundle id；Windows 入参为 exe 绝对路径（FrontmostApp 填充，r83）。
 func PNG(bundleID string) ([]byte, error) {
+	// Windows：走 SHDefExtractIcon 从 exe 资源提取（无 bundle id 概念）
+	if runtime.GOOS == "windows" {
+		return pngFromExe(bundleID), nil
+	}
+
 	if !bundleIDPattern.MatchString(bundleID) {
 		return nil, nil
 	}
