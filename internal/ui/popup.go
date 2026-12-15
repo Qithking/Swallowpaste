@@ -104,9 +104,6 @@ type PopupState struct {
 	// 使预览开合不改变 FitContent 测量高（否则图片预览把面板撑高一截，开合切换时界面闪动）；同值 Set 去重，布局反馈环收敛
 	panelNowH *core.Signal[float64]
 
-	// dragStartH 拖动把手会话开始时的高度（GestureBegan 记录，松手存盘用）
-	dragStartH float64
-
 	// lastPageY 把手会话中上次 GestureChanged/Ended 的 PagePosition.Y（surface 坐标系）：用 surface 增量替代窗口坐标 Translation——窗口高度变化时窗口坐标系原点随底边移动，Translation 反馈振荡（闪动根因）
 	lastPageY float64
 
@@ -141,6 +138,13 @@ type PopupState struct {
 
 	// alignRight 面板右对齐信号：优先左对齐（false），仅当左对齐后面板左缘会超出屏幕左边界时才 Set(true)；根容器 StyleFunc 跟踪读它切换 Direction/Row/RowReverse，响应式更新不重建子树
 	alignRight *core.Signal[bool]
+
+	// expandTop 面板向上展开信号（r86）：托盘图标在屏幕下半（Windows 任务栏）时为 true（PlaceTop，底边固定顶边延伸），
+	// 上半（macOS 菜单栏）为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向
+	expandTop *core.Signal[bool]
+
+	// dragPlaceTop 拖拽会话内的方向快照：GestureBegan 时从 expandTop 取值，会话内固定（重摆不改变进行中手势的参照系）
+	dragPlaceTop bool
 
 	// listRef 列表 Ref：用于 base.List 的程序化滚动定位
 	listRef *core.Ref
@@ -224,6 +228,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
 	state.alignRight = core.NewSignal(cx, false)
+	state.expandTop = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, s)
 	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
