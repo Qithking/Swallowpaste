@@ -20,16 +20,15 @@ func NewInstaller() Installer {
 
 // Install 挂载 dmg → ditto 替换 /Applications/Swallowpaste.app → 卸载 dmg。
 func (macInstaller) Install(dmgPath string) error {
-	// 挂载 dmg（只读）
-	out, err := exec.Command("hdiutil", "attach", dmgPath, "-nobrowse", "-quiet").Output()
+	// 挂载 dmg。不能用 -quiet：它会吞掉 stdout，导致无法从输出解析挂载点（r81：
+	// 之前 mountPoint 解析为空，Glob 在进程工作目录找 *.app，报「dmg 内未找到 .app」）
+	out, err := exec.Command("hdiutil", "attach", dmgPath, "-nobrowse").Output()
 	if err != nil {
 		return fmt.Errorf("挂载 dmg 失败: %w", err)
 	}
-	mountPoint := strings.TrimSpace(string(out))
-	// 最后一行是挂载点路径
-	lines := strings.Split(mountPoint, "\n")
-	if len(lines) > 0 {
-		mountPoint = strings.TrimSpace(lines[len(lines)-1])
+	mountPoint := parseMountPoint(string(out))
+	if mountPoint == "" {
+		return fmt.Errorf("无法确定 dmg 挂载点")
 	}
 	defer func() {
 		_ = exec.Command("hdiutil", "detach", mountPoint, "-force", "-quiet").Run()
@@ -53,6 +52,18 @@ func (macInstaller) Install(dmgPath string) error {
 		return fmt.Errorf("ditto 复制失败: %w", err)
 	}
 	return nil
+}
+
+// parseMountPoint 从 hdiutil attach 的 stdout 解析挂载点。
+// 输出为 tab 分列的多行（/dev/diskXsY<TAB>分区类型<TAB>/Volumes/卷名），分区表行挂载点列为空；
+// 取含 /Volumes/ 的行中 "/Volumes/" 起始到行尾的部分（挂载点是最后一列，卷名含空格也兼容）。
+func parseMountPoint(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, "/Volumes/"); i >= 0 {
+			return strings.TrimSpace(line[i:])
+		}
+	}
+	return ""
 }
 
 // macRestarter macOS 重启器。
