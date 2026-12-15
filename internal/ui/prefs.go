@@ -32,6 +32,7 @@ type prefsState struct {
 	theme                    *core.Signal[string]
 	menuIcon                 *core.Signal[string]
 	imageHeight              *core.Signal[string]
+	panelOpacity             *core.Signal[string]
 	openPreviewAutomatically *core.Signal[bool]
 	showSpecialSymbols       *core.Signal[bool]
 
@@ -78,6 +79,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		theme:                    str(s.Theme),
 		menuIcon:                 str(s.MenuIcon),
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
+		panelOpacity:             str(strconv.FormatFloat(s.PanelOpacity, 'f', -1, 64)),
 		openPreviewAutomatically: flag(s.OpenPreviewAutomatically),
 		showSpecialSymbols:       flag(s.ShowSpecialSymbols),
 
@@ -353,6 +355,12 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 							Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
 						},
 						{
+							ID:          "panel-opacity",
+							Title:       "主界面透明度",
+							Description: "默认 0.92，范围 0.30-1.00",
+							Control:     ps.inputControl(ps.panelOpacity, "prefs-panel-opacity", "0.30-1.00", "主界面透明度"),
+						},
+						{
 							ID:          "auto-preview",
 							Title:       "开启自动预览",
 							Description: "开启后支持鼠标移动展开/关闭预览面板",
@@ -483,6 +491,10 @@ func (ps *prefsState) save(p *PopupState) {
 	s.MenuIcon = ps.menuIcon.Get()
 	if v, err := strconv.ParseFloat(ps.imageHeight.Get(), 64); err == nil && v > 0 {
 		s.ImageHeight = v
+	}
+	// 主界面透明度：0.30-1.00 之外保留原值
+	if v, err := strconv.ParseFloat(ps.panelOpacity.Get(), 64); err == nil && v >= 0.3 && v <= 1 {
+		s.PanelOpacity = v
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
 	s.ShowSpecialSymbols = ps.showSpecialSymbols.Get()

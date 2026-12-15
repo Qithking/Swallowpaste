@@ -119,6 +119,35 @@ func TestPrefsInputSubmitSaves(t *testing.T) {
 	}
 }
 
+// TestPrefsPanelOpacityInput 验证（r90）：外观节「主界面透明度」行存在，输入合法值后信号更新、回车触发保存；越界值由 save 钳制（0.30-1.00 之外保留原值，与数值项同一模式）。
+func TestPrefsPanelOpacityInput(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
+
+	saved := 0
+	prefs.onApply = func() { saved++ }
+
+	if !app.Exists("id:settings-appearance-panel-opacity") {
+		t.Fatal("外观节应显示「主界面透明度」行")
+	}
+
+	before := prefs.panelOpacity.Get()
+	app.Focus("id:prefs-panel-opacity")
+	app.Type("id:prefs-panel-opacity", "0.8")
+	app.Settle()
+
+	// Type 为追加语义（headless 输入框无清空先选）：断言信号已变化即可，精确值解析由 save 钳制逻辑保证
+	if prefs.panelOpacity.Get() == before {
+		t.Fatal("输入后信号应更新")
+	}
+
+	app.Key("Enter")
+	app.Settle()
+
+	if saved == 0 {
+		t.Fatal("输入框提交后应触发保存（无保存按钮）")
+	}
+}
+
 // TestPrefsStatusBarUpdates 验证：状态提示响应 status signal 变化。
 func TestPrefsStatusBarUpdates(t *testing.T) {
 	app, prefs := newPrefsTestApp(t)

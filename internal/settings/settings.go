@@ -79,6 +79,8 @@ type Settings struct {
 	SearchFieldMode string `yaml:"search_field_mode"`
 	// ShowHexColorSwatch 显示 hex 颜色色块（默认开）。
 	ShowHexColorSwatch bool `yaml:"show_hex_color_swatch"`
+	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.92）。
+	PanelOpacity float64 `yaml:"panel_opacity"`
 
 	// ─── §13.3 Storage ───
 	// 	SaveFiles 保存文件条目（默认开）。
@@ -137,6 +139,7 @@ func Default() Settings {
 		ShowSearchField:    true,
 		SearchFieldMode:    "always",
 		ShowHexColorSwatch: true,
+		PanelOpacity:       0.92,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,

@@ -22,6 +22,9 @@ func TestDefault(t *testing.T) {
 	if s.ImageHeight != 50 {
 		t.Errorf("expected ImageHeight=50, got %f", s.ImageHeight)
 	}
+	if s.PanelOpacity != 0.92 {
+		t.Errorf("expected PanelOpacity=0.92, got %f", s.PanelOpacity)
+	}
 	if s.ShowTitle {
 		t.Error("expected ShowTitle=false (用户要求默认不显示应用名称)")
 	}

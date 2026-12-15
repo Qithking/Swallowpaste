@@ -31,7 +31,7 @@ var (
 	textBadgeLight     = core.RGBA(0x86868b, 1)   // 快捷键徽章
 	borderLight        = core.RGBA(0x000000, 0.1) // 分隔线
 	emptyTextLight     = core.RGBA(0x86868b, 1)
-	panelTintLight     = core.RGBA(0xf2f2f4, 0.92) // 配合 BackdropRegular 压底但不盖 vibrancy
+	panelTintLightHex uint32 = 0xf2f2f4 // 配合 BackdropRegular 压底但不盖 vibrancy（alpha 来自外观设置）
 
 	// 暗色模式
 	textPrimaryDark   = core.RGBA(0xf5f5f7, 1)
@@ -39,7 +39,7 @@ var (
 	textBadgeDark     = core.RGBA(0x98989d, 1)
 	borderDark        = core.RGBA(0xffffff, 0.1)
 	emptyTextDark     = core.RGBA(0x98989d, 1)
-	panelTintDark     = core.RGBA(0x1e1e20, 0.92) // 同上
+	panelTintDarkHex uint32 = 0x1e1e20 // 同上
 
 	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
@@ -104,8 +104,10 @@ type PopupState struct {
 	// 使预览开合不改变 FitContent 测量高（否则图片预览把面板撑高一截，开合切换时界面闪动）；同值 Set 去重，布局反馈环收敛
 	panelNowH *core.Signal[float64]
 
-	// lastPageY 把手会话中上次 GestureChanged/Ended 的 PagePosition.Y（surface 坐标系）：用 surface 增量替代窗口坐标 Translation——窗口高度变化时窗口坐标系原点随底边移动，Translation 反馈振荡（闪动根因）
-	lastPageY float64
+	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度（r88 由增量 lastPageY 改快照式，
+	// 与 PlaceTop 原点漂移补偿 dragY 配合）。任何随面板高度移动的参照系（Translation/Position/未补偿 PagePosition）都会反馈振荡（r19 闪动根因家族）。
+	dragStartPage float64
+	dragStartH    float64
 
 	// drag 拖动节流器：GestureChanged 按 dragThrottleInterval 间隔放行 Set——每次高度变化都触发主线程同步等待引擎+全画布重绘，逐事件 Set 的单轮成本超过帧预算导致拖动掉帧
 	drag dragThrottle
@@ -140,7 +142,7 @@ type PopupState struct {
 	alignRight *core.Signal[bool]
 
 	// expandTop 面板向上展开信号（r86）：托盘图标在屏幕下半（Windows 任务栏）时为 true（PlaceTop，底边固定顶边延伸），
-	// 上半（macOS 菜单栏）为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向
+	// 上半（macOS 菜单栏）为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向（r86）并把把手视图放到拉伸边——顶部（r88）
 	expandTop *core.Signal[bool]
 
 	// dragPlaceTop 拖拽会话内的方向快照：GestureBegan 时从 expandTop 取值，会话内固定（重摆不改变进行中手势的参照系）
@@ -314,12 +316,21 @@ func (p *PopupState) emptyTextColor() core.Color {
 	return emptyTextLight
 }
 
-// panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感。
+// panelOpacity 主界面透明度（外观设置 PanelOpacity，默认 0.92，范围 0.30-1.00）：越界值回退默认（UI 保存已钳制，此处兜底配置文件手改）。
+func (p *PopupState) panelOpacity() float32 {
+	v := p.s.PanelOpacity
+	if v < 0.3 || v > 1 {
+		v = 0.92
+	}
+	return float32(v)
+}
+
+// panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感；alpha 来自外观设置「主界面透明度」（r90，默认 0.92），保存后 reloadSettings 触发重建即时生效。
 func (p *PopupState) panelTint() core.Color {
 	if p.dark {
-		return panelTintDark
+		return core.RGBA(panelTintDarkHex, p.panelOpacity())
 	}
-	return panelTintLight
+	return core.RGBA(panelTintLightHex, p.panelOpacity())
 }
 
 // ─── 内容构建 ───
@@ -338,15 +349,21 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			return clipboard.FilterItems(all, q, p.s.SearchMode)
 		}, nil)
 
-		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）→ 拖动把手
+		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）→ 拖动把手（按展开方向放拉伸边）：
+		// PlaceTop（图标下半屏、向上拖变高）把手在面板顶部；PlaceBottom（图标上半屏、向下拖变高）把手在面板底部（r88）。
+		// expandTop 在 Dynamic 内读取：仅方向翻转时整树重建（图标跨半屏移动才发生，低频可接受）。
+		resizeHandle := p.buildResizeHandle()
 		mainChildren := []core.Node{
 			p.buildHeader(cx),
 			p.buildList(cx, filtered),
 			p.buildFooter(cx),
-			// 底部拖动把手：调整面板最大高度，实时适配
-			p.buildResizeHandle(),
 			// 可见性哨兵（零尺寸，不占布局）：面板每次显示时刷新数据、光标置顶并左对齐重摆——覆盖托盘 Panel 直显这条无 Go 回调的路径
 			p.watchShown(),
+		}
+		if p.expandTop != nil && p.expandTop.Get() {
+			mainChildren = append([]core.Node{resizeHandle}, mainChildren...)
+		} else {
+			mainChildren = append(mainChildren, resizeHandle)
 		}
 
 		// 主列容器固定宽：主界面宽度任何时候不变——预览关时面板=主列宽；预览开时预览列在主列侧扩展，主列宽不受预览开关影响（FitContent 按固定宽取面板宽）

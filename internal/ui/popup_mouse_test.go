@@ -3,6 +3,7 @@ package ui
 // 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板衬底不透明度约 0.92。
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -16,13 +17,31 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证面板衬底不透明度约 0.92（RGBA 量化后 235/255≈0.922）。
+// TestPanelTintMoreTransparent 验证默认衬底不透明度约 0.92（外观设置默认值，RGBA 量化后 235/255≈0.922）。
 func TestPanelTintMoreTransparent(t *testing.T) {
-	if a := colorAlpha(panelTintLight); a < 0.91 || a > 0.93 {
-		t.Fatalf("亮色衬底透明度应约 0.92，got %.3f", a)
+	st, _ := newMouseTestPopup(t)
+	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
+		t.Fatalf("亮色衬底透明度应约 0.92（默认），got %.3f", a)
 	}
-	if a := colorAlpha(panelTintDark); a < 0.91 || a > 0.93 {
-		t.Fatalf("暗色衬底透明度应约 0.92，got %.3f", a)
+	st.dark = true
+	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
+		t.Fatalf("暗色衬底透明度应约 0.92（默认），got %.3f", a)
+	}
+}
+
+// TestPanelOpacityAffectsTint 验证（r90）：外观「主界面透明度」设置驱动衬底 alpha，越界值回退默认 0.92（UI 保存钳制 0.30-1.00，此处兜底配置文件手改）。
+func TestPanelOpacityAffectsTint(t *testing.T) {
+	st, _ := newMouseTestPopup(t)
+
+	st.s.PanelOpacity = 0.7
+	if a := colorAlpha(st.panelTint()); math.Abs(a-0.7) > 0.02 {
+		t.Fatalf("设置 0.7 后衬底 alpha 应约 0.7，got %.3f", a)
+	}
+
+	// 越界（<0.30）回退默认
+	st.s.PanelOpacity = 0.1
+	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
+		t.Fatalf("越界 0.1 应回退默认约 0.92，got %.3f", a)
 	}
 }
 
