@@ -70,29 +70,30 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 		Height:      400, // r91：更新说明完整显示需要更高窗口（说明区 MaxHeight 200 + 滚动）
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, p.buildUpdateWindowContent)
-	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）
+	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）。
+	// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
 	p.updateWin.OnClosing(p.cx, func(*core.WindowClosing) {
+		p.abortDownload()
 		p.updateDialog = nil
 		p.updateWin = nil
-		p.abortDownload()
 		p.updateDialogSig.Set(false)
 	})
 }
 
 // closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件）。
+// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
 func (p *PopupState) closeUpdateDialog() {
+	p.abortDownload()
 	if p.updateWin != nil {
 		w := p.updateWin
 		p.updateDialog = nil
 		p.updateWin = nil
-		p.abortDownload()
 		p.updateDialogSig.Set(false)
 		w.Close()
 		return
 	}
 	// 窗口尚未建立（如测试环境）：仅清理状态
 	p.updateDialog = nil
-	p.abortDownload()
 	p.updateDialogSig.Set(false)
 }
 

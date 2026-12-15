@@ -282,6 +282,30 @@ func TestUpdateDialogClosesAndCleans(t *testing.T) {
 	}
 }
 
+// TestCloseUpdateDialogAbortsDownload r98：关闭更新窗口必须真正取消下载。
+// 修复前 abortDownload 在 updateDialog 置 nil 之后调用而空跑——下载 goroutine 不中断。
+func TestCloseUpdateDialogAbortsDownload(t *testing.T) {
+	dl := &blockingDownloader{started: make(chan struct{}), done: make(chan struct{})}
+	app, st := startUpdateTestApp(t, dl, nil, nil)
+
+	// 开始下载
+	app.Press("id:updateStart")
+	select {
+	case <-dl.started:
+	case <-time.After(time.Second):
+		t.Fatal("点击「更新」后应开始下载")
+	}
+
+	// 关闭窗口：下载 goroutine 应被真正取消（收到 ctx 取消信号）
+	app.Post(func() { st.closeUpdateDialog() })
+	app.Settle()
+	select {
+	case <-dl.done:
+	case <-time.After(time.Second):
+		t.Fatal("关闭更新窗口后下载应真正中断（abortDownload 需先于置 nil 执行）")
+	}
+}
+
 // TestFormatProgressFromUpdater 验证 updater.FormatProgress 逻辑。
 func TestFormatProgressFromUpdater(t *testing.T) {
 	got := updater.FormatProgress(0, 0)
