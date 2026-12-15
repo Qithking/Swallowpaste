@@ -191,9 +191,9 @@ func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Nod
 	desc := ui.Text(item.Description, 11.5, ui.Regular, colors.Muted)
 	desc.Style.LineHeight = 15
 	return core.View{
-		Label:   item.Title,
-		TestID:  testID,
-		Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, MinHeight: core.Pt(40), Padding: core.Symmetric(6, 12)},
+		Label:  item.Title,
+		TestID: testID,
+		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, MinHeight: core.Pt(40), Padding: core.Symmetric(6, 12)},
 		Children: []core.Node{
 			core.View{
 				Style: core.Style{Gap: 1, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},

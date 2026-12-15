@@ -35,7 +35,8 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller 周期检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
+// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
+// 文档第 12 项：支持事件驱动的平台（Windows）用原生消息监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
@@ -87,7 +88,45 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		}
 	}
 
-	// scheduleNext 在 interval 后重排单次检查
+	// checkAndProcess 执行一次剪贴板检查（序列号门控 → 读取 → processItems）。
+	// watcher 事件和轮询超时都调用此函数；序列号门控去重避免重复读取。
+	checkAndProcess := func() {
+		if cx.Disposed() {
+			return
+		}
+		cx.ClipboardChangeCount(func(count int64) {
+			if cx.Disposed() {
+				return
+			}
+			if !gate.changed(count) {
+				return
+			}
+			// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，延迟到读剪贴板回调再取会多错记一拍。
+			src := cx.FrontmostApp()
+			cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
+				if err != nil {
+					// Linux 等不支持 ReadClipboardItems 的平台：回退分离 API
+					readClipboardFallback(cx, processItems, src)
+					return
+				}
+				processItems(items, src)
+			})
+		})
+	}
+
+	// 启动事件驱动监听器（Windows；其他平台 nil 回退纯轮询）。
+	// watcher 收到变化时通过 cx.Post 在引擎 goroutine 执行 checkAndProcess，
+	// 不再依赖定时器唤醒，压低常驻 CPU（文档第 12 项）。
+	watcher := newClipboardWatcher()
+	if watcher != nil {
+		watcher.Start(cx, func() {
+			cx.Post(checkAndProcess)
+		})
+		// 作用域销毁时停止监听（应用退出 / 测试清理）
+		cx.Cleanup(watcher.Stop)
+	}
+
+	// scheduleNext 在 interval 后重排单次检查（轮询回退 / watcher 不可用时空转）。
 	var scheduleNext func()
 	scheduleNext = func() {
 		if cx.Disposed() {
@@ -97,29 +136,8 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 			if cx.Disposed() {
 				return
 			}
-			// 序列号门控：内容未变时本 tick 直接结束（不读任何数据）
-			cx.ClipboardChangeCount(func(count int64) {
-				if cx.Disposed() {
-					return
-				}
-				if !gate.changed(count) {
-					scheduleNext()
-					return
-				}
-				// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，延迟到读剪贴板回调再取会多错记一拍；轮询模式仍受 interval 窗口限制（复制后立刻切应用仍可能取到新前台），故默认间隔 500→250ms 缩小窗口。
-				src := cx.FrontmostApp()
-				// 优先用 ReadClipboardItems 读取（macOS/Windows 支持）
-				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
-					scheduleNext()
-
-					if err != nil {
-						// Linux 等不支持 ReadClipboardItems 的平台：回退分离 API
-						readClipboardFallback(cx, processItems, src)
-						return
-					}
-					processItems(items, src)
-				})
-			})
+			checkAndProcess()
+			scheduleNext()
 		})
 	}
 
