@@ -46,6 +46,8 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
 		updateDialogSig: core.NewSignal(cx, false),          // 更新窗口状态建立/销毁信号
+		queueSig:        core.NewSignal(cx, 0),              // 序列粘贴队列徽标跟踪读取（r108 ⑧）
+		pasteFn:         func() error { return nil },        // 测试注入空操作：避免真实向前台发模拟粘贴键
 	}
 }
 

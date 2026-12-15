@@ -294,9 +294,12 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 	p.performActionAndClose(cx, target, act)
 }
 
-// performActionAndClose 执行动作并收尾：清空搜索词、关闭弹窗。
+// performActionAndClose 执行动作并收尾：清空搜索词、关闭弹窗；入队动作（r108 ⑧）保留面板与搜索继续点选。
 func (p *PopupState) performActionAndClose(cx *core.Scope, it *history.Item, act action) {
 	p.performAction(cx, it, act)
+	if act == actionQueueAdd {
+		return
+	}
 	p.search.Set("")
 	if p.panel != nil {
 		p.panel.Hide()

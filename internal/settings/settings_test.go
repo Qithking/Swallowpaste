@@ -209,6 +209,11 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	original.MenuIcon = "scissors"
 	original.ClearHistoryDays = 7
 
+	// 粘贴增强（r108 ⑦⑧）
+	original.CopyAsPlainText = true
+	original.PasteQueue = true
+	original.PasteQueueHotkey = "shift+cmd+x"
+
 	if err := Save(original); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -234,6 +239,17 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 	if loaded.MenuIcon != "scissors" {
 		t.Errorf("expected MenuIcon=scissors, got %q", loaded.MenuIcon)
+	}
+
+	// 粘贴增强（r108 ⑦⑧）持久化回读
+	if !loaded.CopyAsPlainText {
+		t.Error("expected CopyAsPlainText=true after load")
+	}
+	if !loaded.PasteQueue {
+		t.Error("expected PasteQueue=true after load")
+	}
+	if loaded.PasteQueueHotkey != "shift+cmd+x" {
+		t.Errorf("expected PasteQueueHotkey=shift+cmd+x, got %q", loaded.PasteQueueHotkey)
 	}
 	if loaded.ClearHistoryDays != 7 {
 		t.Errorf("expected ClearHistoryDays=7, got %d", loaded.ClearHistoryDays)

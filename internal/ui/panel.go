@@ -18,6 +18,11 @@ type PopupPanel struct {
 	state  *PopupState
 }
 
+// PasteQueueNext 序列粘贴触发键回调（app.go 全局快捷键调用）：队列非空粘贴下一条并模拟粘贴，空时唤起面板收集。
+func (pp *PopupPanel) PasteQueueNext() {
+	pp.state.queueNext()
+}
+
 // SetTray 记录托盘图标，供显示面板时左对齐。
 func (pp *PopupPanel) SetTray(tray *desktop.Tray) {
 	pp.state.tray = tray

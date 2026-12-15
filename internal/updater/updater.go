@@ -4,6 +4,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -214,14 +216,20 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 	}
 	total := resp.ContentLength
 	dst := filepath.Join(os.TempDir(), filename)
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
 	}
 	defer out.Close()
+	// Windows 下打开中的句柄不带 FILE_SHARE_DELETE，须先关句柄再删，否则半成品残留 TempDir
+	closeAndRemove := func() {
+		_ = out.Close()
+		_ = os.Remove(dst)
+	}
+	// 边下载边计算 SHA-256，下载完成后与同名 .sha256 校验文件比对（存在时）
+	hasher := sha256.New()
 	buf := make([]byte, 32*1024)
 	var downloaded int64
-	// 进度回调限频（r100 L4）：每个 32KB chunk 都回调会使 UI 高频重渲染，间隔 ≥100ms 才通知；结束时强制回调一次保证最终进度准确。
 	var lastProgress time.Time
 	notify := func(force bool) {
 		if progress == nil {
@@ -237,9 +245,10 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
-				os.Remove(dst) // 写入失败清理半成品
+				closeAndRemove()
 				return "", werr
 			}
+			hasher.Write(buf[:n])
 			downloaded += int64(n)
 			notify(false)
 		}
@@ -248,12 +257,43 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 			break
 		}
 		if err != nil {
-			// 取消（ctx.Canceled）或网络错误：清理半成品文件
-			os.Remove(dst)
+			closeAndRemove()
 			return "", err
 		}
 	}
+	// 校验完整性：下载同名 .sha256 文件（存在时）比对哈希
+	if err := verifySHA256(ctx, d.client, url, hasher.Sum(nil)); err != nil {
+		closeAndRemove()
+		return "", fmt.Errorf("校验失败: %w", err)
+	}
 	return dst, nil
+}
+
+// verifySHA256 下载 url 同名 .sha256 文件并比对哈希；校验文件不存在时跳过（不阻塞更新）。
+func verifySHA256(ctx context.Context, client *http.Client, downloadURL string, actualHash []byte) error {
+	checkURL := downloadURL + ".sha256"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
+	if err != nil {
+		return nil // URL 构造失败时跳过校验
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil // 网络错误时跳过校验（不阻塞更新）
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil // 校验文件不存在时跳过
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
+	if err != nil {
+		return nil
+	}
+	expected := strings.TrimSpace(strings.SplitN(string(body), " ", 2)[0])
+	actual := hex.EncodeToString(actualHash)
+	if !strings.EqualFold(expected, actual) {
+		return fmt.Errorf("SHA-256 不匹配: 期望 %s, 实际 %s", expected, actual)
+	}
+	return nil
 }
 
 // NewerSemver 判断 latest 是否比 cur 更新（按点分段数字比较；相等或更旧返回 false）。

@@ -3,6 +3,7 @@ package ui
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"sort"
 	"strings"
@@ -98,6 +99,17 @@ type PopupState struct {
 
 	// preloadStop 预载取消标记（r103 H1）：hide 时置位，后台预载 goroutine 每轮检查退出，防跨 Clear 重填缓存
 	preloadStop atomic.Bool
+
+	// 序列粘贴队列（r108 ⑧）：queue 为队内条目（仅主循环访问），queueSig 剩余条数供页脚徽标跟踪刷新
+	queue    []history.Item
+	queueSig *core.Signal[int]
+
+	// queueTaken/queueTakenAt 队列推进中暂存的条目与时间：写板或模拟键失败时回插队首防丢失（5 秒窗口防残留误回插）
+	queueTaken   *history.Item
+	queueTakenAt time.Time
+
+	// pasteFn 模拟粘贴按键注入点：默认 paste.Paste，测试替换为空操作（避免测试向真实前台发 ⌘V）
+	pasteFn func() error
 
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
@@ -238,6 +250,10 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.iconReady = core.NewSignal(cx, false)
 	state.updResult = core.NewSignal(cx, updateResult{})
 	state.updateDialogSig = core.NewSignal(cx, false)
+	// 序列粘贴队列徽标信号（r108 ⑧）
+	state.queueSig = core.NewSignal(cx, 0)
+	// 模拟粘贴按键（r108 ⑥）：真实环境走平台实现，测试经 newTestPopupState 注入空操作
+	state.pasteFn = paste.Paste
 	appicon.SetReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
@@ -578,6 +594,12 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 		clearAction = func(core.PressEvent) { p.clearAll() }
 	}
 
+	// 序列队列徽标行（r108 ⑧）：队列非空时显示剩余条数，点击清空；跟随 queueSig 变化自动刷新
+	var footerItems []core.Node
+	if label, ok := p.queueBadgeLabel(); ok {
+		footerItems = append(footerItems, menuItem(label, footerColor, "", func(core.PressEvent) { p.queueClear() }))
+	}
+
 	return core.View{
 		Style: core.Style{
 			Direction: core.Column,
@@ -585,7 +607,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			Padding: core.Symmetric(4, 4),
 			Gap:     0,
 		},
-		Children: []core.Node{
+		Children: append(footerItems, []core.Node{
 			// 清除 / 全部清除（修饰键互换）
 			menuItem(clearLabel, footerColor, clearShortcut, clearAction),
 			// 偏好设置... ⌘, — 打开偏好设置窗口
@@ -614,7 +636,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 				p.quitCleanup()
 				desktop.RequestQuit(p.cx)
 			}),
-		},
+		}...),
 	}
 }
 
@@ -627,6 +649,7 @@ const (
 	actionCopy                   action = iota // 复制
 	actionPaste                                // 复制并粘贴
 	actionPasteWithoutFormatting               // 复制并粘贴纯文本
+	actionQueueAdd                             // 加入序列粘贴队列（r108 ⑧）
 	actionNone                                 // 未定义组合：不生效
 )
 
@@ -705,7 +728,10 @@ func (p *PopupState) actionFor(m modifiers) action {
 		}
 	}
 	if m.shift {
-		// ⇧（单独 Shift 不参与矩阵）
+		// ⇧（单独 Shift 不参与矩阵）：PasteQueue 开启时用于序列队列收集（r108 ⑧）
+		if s.PasteQueue {
+			return actionQueueAdd
+		}
 		return actionNone
 	}
 	return actionNone
@@ -716,12 +742,18 @@ const skipNextPollWindow = time.Second
 
 // performAction 执行具体动作：复制 / 粘贴 / 无格式粘贴（按条目 Kind 分派：文件写文件引用、图片写 PNG 表示、文本写文本）。铁律「点击复制项重新复制到剪贴板且应用来源与原数据来源一致」：写入内容来自历史列表而非外部复制，先置 skipNextPoll 让轮询器跳过这次自写变化（不产生新条目、不覆盖原条目来源），写入失败撤销标志。使用 p.cx 持久 scope——Dynamic 重建后旧 scope 可能已 disposed，WriteClipboardItems/SetClipboard 会静默失败。
 func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act action) {
+	// 序列入队（r108 ⑧）：加入队列尾并刷新徽标，不写剪贴板、不触发轮询跳过
+	if act == actionQueueAdd {
+		p.queueAdd(*target)
+		return
+	}
 	// 标记跳过下一次 poller 检测（写入前置位：写入完成与轮询检测存在延迟，若写入后才置位，轮询可能先把这次自写内容记成新条目）
 	p.skipNextPoll.Store(time.Now().UnixMilli())
 	// 写入失败时撤销标记：标志只应屏蔽「本次自写」的这一次变化。
 	onWriteErr := func(err error) {
 		if err != nil {
 			p.skipNextPoll.Store(0)
+			p.queueReinsert() // 队列推进中写板失败：条目回插队首防丢失
 		}
 	}
 	if target.Kind == history.KindFile {
@@ -751,10 +783,19 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 		}
 		// 混合条目：文本与文件一起写回剪贴板——一个 item 同时携带 public.utf8-plain-text（文本）与 public.file-url（文件），粘贴到文本框得到文本、访达得到文件；类型名均不含 '/'，nsgo 原样透传
 		if target.IsMixed() {
+			// 粘贴为纯文本（r108 ⑦）：开启后混合条目只写文本部分，剥离文件引用
+			if p.s.CopyAsPlainText {
+				p.cx.SetClipboard(target.Text)
+				p.markCopied(target.ID)
+				if act == actionPaste || act == actionPasteWithoutFormatting {
+					p.performPaste()
+				}
+				return
+			}
 			p.cx.WriteClipboardItems(mixedClipboardItems(target.Text, paths), onWriteErr)
 			p.markCopied(target.ID)
 			if act == actionPaste || act == actionPasteWithoutFormatting {
-				_ = paste.Paste()
+				p.performPaste()
 			}
 			return
 		}
@@ -763,11 +804,11 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 			p.cx.WriteClipboardItems(items, onWriteErr)
 		} else {
 			// 普通文件：写 NSURL 文件引用（系统标准路径，跨进程可见且被识别为文件）。不用 public.file-url 表示：nsgo 把含 '/' 的类型名当 MIME 查 UTType，查不到就在 clearContents 之前报错返回——剪贴板原封不动，粘贴得到旧内容
-			p.cx.WriteClipboardFiles(paths)
+			p.cx.WriteClipboardFiles(paths, onWriteErr)
 		}
 		p.markCopied(target.ID)
 		if act == actionPaste || act == actionPasteWithoutFormatting {
-			_ = paste.Paste()
+			p.performPaste()
 		}
 		return
 	}
@@ -793,7 +834,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 		p.cx.WriteClipboardItems(items, onWriteErr)
 		p.markCopied(target.ID)
 		if act == actionPaste || act == actionPasteWithoutFormatting {
-			_ = paste.Paste()
+			p.performPaste()
 		}
 		return
 	}
@@ -809,8 +850,74 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 
 	if act == actionPaste || act == actionPasteWithoutFormatting {
 		// 向之前聚焦的应用发送 ⌘V
-		_ = paste.Paste()
+		p.performPaste()
 	}
+}
+
+// performPaste 执行自动粘贴，失败时（macOS 多因未授权辅助功能）队列条目回插防丢失并后台发起权限引导。
+func (p *PopupState) performPaste() {
+	if err := p.pasteFn(); err != nil {
+		p.queueReinsert() // 模拟按键失败：队列条目回插，下按触发键重试
+		go paste.EnsureAccessibility()
+	}
+}
+
+// queueReinsert 队列推进失败时把暂存条目插回队首并恢复徽标；5 秒窗口外的残留 taken 忽略，防非队列粘贴失败误回插。
+func (p *PopupState) queueReinsert() {
+	if p.queueTaken == nil || time.Since(p.queueTakenAt) > 5*time.Second {
+		return
+	}
+	it := *p.queueTaken
+	p.queueTaken = nil
+	p.queue = append([]history.Item{it}, p.queue...)
+	p.queueSig.Set(len(p.queue))
+}
+
+// ─── 序列粘贴队列（r108 ⑧）───
+
+// queueAdd 把条目加入序列队列尾并刷新页脚徽标；队内已有同 ID 条目时跳过（去重）。
+func (p *PopupState) queueAdd(it history.Item) {
+	for _, q := range p.queue {
+		if q.ID == it.ID {
+			return
+		}
+	}
+	p.queue = append(p.queue, it)
+	p.queueSig.Set(len(p.queue))
+}
+
+// queueClear 清空序列队列并刷新徽标。
+func (p *PopupState) queueClear() {
+	p.queue = nil
+	p.queueSig.Set(0)
+}
+
+// queueNext 序列粘贴触发键回调（r108 ⑧）：队列空时唤起面板收集；非空取队首按 actionPaste 写入并模拟粘贴，队列耗尽自动清空。
+func (p *PopupState) queueNext() {
+	if len(p.queue) == 0 {
+		if p.panel != nil {
+			p.panel.Show()
+		}
+		return
+	}
+	it := p.queue[0]
+	p.queue = p.queue[1:]
+	p.queueTaken = &it
+	p.queueTakenAt = time.Now()
+	p.performAction(p.cx, &it, actionPaste)
+	if len(p.queue) == 0 {
+		p.queueClear()
+		return
+	}
+	p.queueSig.Set(len(p.queue))
+}
+
+// queueBadgeLabel 序列队列徽标文案（r108 ⑧）：PasteQueue 开启且队列非空时返回剩余条数提示；由 buildFooter 用局部 menuItem 构造行。
+func (p *PopupState) queueBadgeLabel() (string, bool) {
+	if !p.s.PasteQueue || p.queueSig == nil || p.queueSig.Get() == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("序列队列 %d 条 · 点击清空", p.queueSig.Get()), true
 }
 
 // markCopied 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、copy_count 加一，来源应用与名称保持不变（等同再复制一次，走与正常复制一致的入库逻辑），随后刷新列表。

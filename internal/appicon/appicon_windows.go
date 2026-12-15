@@ -95,7 +95,7 @@ func pngFromExe(src string) []byte {
 	}
 	// 落缓存（失败不影响本次返回）
 	if os.MkdirAll(filepath.Dir(dst), 0o755) == nil {
-		_ = os.WriteFile(dst, data, 0o644)
+		_ = os.WriteFile(dst, data, 0o600)
 	}
 	return data
 }

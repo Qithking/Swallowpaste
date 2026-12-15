@@ -46,7 +46,7 @@ func main() {
 	}
 	// 调试日志输出到文件（macOS GUI 应用 stderr 不到统一日志系统）
 	if logDir := filepath.Join(os.Getenv("HOME"), "Library", "Logs"); logDir != "" {
-		if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			log.SetOutput(f)
 		}
 	}
@@ -117,5 +117,12 @@ func main() {
 		desktop.RegisterHotKey(cx, s.Hotkey(), func() {
 			panel.OnHotKey()
 		})
+
+		// 序列粘贴触发键（r108 ⑧）：开启序列粘贴时注册，队列非空粘贴下一条，空时唤起面板收集
+		if s.PasteQueue {
+			desktop.RegisterHotKey(cx, s.PasteQueueHotkey, func() {
+				panel.PasteQueueNext()
+			})
+		}
 	}, nsgo.HideDock())
 }

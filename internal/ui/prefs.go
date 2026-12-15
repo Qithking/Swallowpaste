@@ -2,17 +2,33 @@
 package ui
 
 import (
+	"runtime"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/thking/swallowpaste/internal/paste"
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
 // ─── 偏好设置窗口（nsgo ui.Settings 标准设置界面）───
+
+// pastePermitted 辅助功能授权状态三态值。
+const (
+	pastePermUnknown = iota // 探测中，状态指示不显示
+	pastePermGranted        // 已授权，绿点
+	pastePermDenied         // 未授权，「去授权」按钮
+)
+
+// pastePermDot 实心圆点 SVG（lucide 无实心 Circle 变体；currentColor 跟随 Icon tint）。
+var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="9"/></svg>`))
+
+func pastePermDotSVG() *core.SVG { return pastePermDot }
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
 type prefsState struct {
@@ -48,11 +64,24 @@ type prefsState struct {
 	deleteHotkey  *core.Signal[string]
 	previewHotkey *core.Signal[string]
 
+	// 粘贴增强（r108 ⑥⑦⑧）：自动粘贴 / 复制为纯文本 / 序列粘贴开关与触发键
+	pasteAuto        *core.Signal[bool]
+	copyAsPlainText  *core.Signal[bool]
+	pasteQueue       *core.Signal[bool]
+	pasteQueueHotkey *core.Signal[string]
+
+	// pastePermitted 辅助功能授权状态（仅 macOS 探测）：pastePermUnknown 探测中 / pastePermGranted 已授权 / pastePermDenied 未授权
+	pastePermitted *core.Signal[int]
+
+	// pasteWatchRunning 权限轮询单飞标志：轮询进行中重复点击「去授权」不叠加 goroutine
+	pasteWatchRunning atomic.Bool
+
 	// 快捷键录制控件（替代手动文本输入）；newPrefsState 尾部构造需引用 st 自身
 	hotkeyCtl  hotkeyRecorder
 	pinCtl     hotkeyRecorder
 	deleteCtl  hotkeyRecorder
 	previewCtl hotkeyRecorder
+	queueCtl   hotkeyRecorder
 
 	// 保存结果提示
 	status *core.Signal[string]
@@ -73,6 +102,10 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
 		clearHistoryDays:     str(strconv.Itoa(s.ClearHistoryDays)),
 		clearSystemClipboard: flag(s.ClearSystemClipboard),
+		pasteAuto:            flag(s.PasteAutomatically),
+		copyAsPlainText:      flag(s.CopyAsPlainText),
+		pasteQueue:           flag(s.PasteQueue),
+		pastePermitted:       core.NewSignal(cx, pastePermUnknown),
 
 		// 外观
 		theme:                    str(s.Theme),
@@ -90,10 +123,11 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		maxItems:   str(strconv.Itoa(s.MaxItems)),
 
 		// 快捷键设置
-		hotkey:        str(s.HotkeyStr),
-		pinHotkey:     str(s.PinHotkey),
-		deleteHotkey:  str(s.DeleteHotkey),
-		previewHotkey: str(s.PreviewHotkey),
+		hotkey:           str(s.HotkeyStr),
+		pinHotkey:        str(s.PinHotkey),
+		deleteHotkey:     str(s.DeleteHotkey),
+		previewHotkey:    str(s.PreviewHotkey),
+		pasteQueueHotkey: str(s.PasteQueueHotkey),
 
 		status:  str(""),
 		onApply: func() {},
@@ -104,6 +138,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	st.pinCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pinHotkey, "prefs-pin-hotkey")
 	st.deleteCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.deleteHotkey, "prefs-delete-hotkey")
 	st.previewCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.previewHotkey, "prefs-preview-hotkey")
+	st.queueCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pasteQueueHotkey, "prefs-queue-hotkey")
 	return st
 }
 
@@ -113,6 +148,7 @@ func (p *PopupState) openPreferences() {
 		return
 	}
 	prefs := newPrefsState(p.cx, settings.Load())
+	prefs.probePastePermission()
 	p.prefsWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
@@ -134,6 +170,102 @@ func (ps *prefsState) switchControl(sig *core.Signal[bool], testID, label string
 		Size:     ui.SizeSmall,
 		TestID:   testID,
 	}
+}
+
+// pasteAutoControl 自动粘贴开关：开启时后台引导授权（macOS 未授权辅助功能则打开系统设置面板）。
+func (ps *prefsState) pasteAutoControl() ui.Switch {
+	sw := ps.switchControl(ps.pasteAuto, "prefs-paste-automatically", "自动粘贴")
+	orig := sw.OnChange
+	sw.OnChange = func(v bool) {
+		orig(v)
+		if v {
+			go paste.EnsureAccessibility()
+		}
+	}
+	return sw
+}
+
+// pasteAutoRow 自定义行：授权指示跟随标题文字（复刻 FormRow 布局），开关保持与其他行右对齐不受挤压。
+func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Node {
+	colors := ui.ColorsOf(ps.cx)
+	desc := ui.Text(item.Description, 11.5, ui.Regular, colors.Muted)
+	desc.Style.LineHeight = 15
+	return core.View{
+		Label:   item.Title,
+		TestID:  testID,
+		Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, MinHeight: core.Pt(40), Padding: core.Symmetric(6, 12)},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Gap: 1, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+						Children: []core.Node{
+							ui.Text(item.Title, 13, ui.Regular, colors.Text),
+							ps.pastePermissionIndicator(),
+						},
+					},
+					desc,
+				},
+			},
+			core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{item.Control}},
+		},
+	}
+}
+
+// probePastePermission 后台探测辅助功能授权（仅 macOS，其他平台无需授权不显示指示），更新状态信号；探测带 2 秒超时不卡 UI。
+func (ps *prefsState) probePastePermission() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	go func() {
+		ok := paste.Available()
+		ps.cx.Post(func() {
+			if ok {
+				ps.pastePermitted.Set(pastePermGranted)
+			} else {
+				ps.pastePermitted.Set(pastePermDenied)
+			}
+		})
+	}()
+}
+
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点（10 轮 × 3 秒 + 每轮探测 ≤2 秒，上限约 50 秒防常驻）。
+func (ps *prefsState) watchPastePermission() {
+	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
+	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
+		return
+	}
+	defer ps.pasteWatchRunning.Store(false)
+	for i := 0; i < 10; i++ {
+		time.Sleep(3 * time.Second)
+		if paste.Available() {
+			ps.cx.Post(func() { ps.pastePermitted.Set(pastePermGranted) })
+			return
+		}
+	}
+}
+
+// pastePermissionIndicator 授权状态指示：绿点=已授权；「去授权」按钮=未授权，点击打开系统设置面板并轮询刷新；探测中不显示。
+func (ps *prefsState) pastePermissionIndicator() core.Node {
+	green := core.RGB(0x34C759) // macOS 系统绿
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		switch ps.pastePermitted.Get() {
+		case pastePermGranted:
+			return ui.Icon(pastePermDotSVG, 10, func() core.Color { return green })
+		case pastePermDenied:
+			return ui.Button{
+				Text:    "去授权",
+				Variant: ui.ButtonGhost,
+				TestID:  "prefs-paste-permission",
+				OnPress: func() {
+					go paste.EnsureAccessibility()
+					go ps.watchPastePermission()
+				},
+			}
+		}
+		return core.View{}
+	})
 }
 
 // selectControl 带样式的下拉选择。
@@ -233,11 +365,16 @@ func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
 		for _, group := range cat.Groups {
 			rows := make([]core.Node, 0, len(group.Items))
 			for _, item := range group.Items {
+				testID := "settings-" + cat.ID + "-" + item.ID
+				if item.ID == "paste-automatically" {
+					rows = append(rows, ps.pasteAutoRow(item, testID))
+					continue
+				}
 				rows = append(rows, ui.FormRow{
 					Title:   item.Title,
 					Detail:  item.Description,
 					Control: item.Control,
-					TestID:  "settings-" + cat.ID + "-" + item.ID,
+					TestID:  testID,
 				})
 			}
 			nodes = append(nodes, ui.FormSection{
@@ -266,7 +403,6 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			Icon:  lucide.Settings,
 			Groups: []ui.SettingsGroup{
 				{
-					Title: "常规",
 					Items: []ui.SettingsItem{
 						{
 							ID:          "launch-at-login",
@@ -291,23 +427,22 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 							Title:   "退出时清除系统剪切板",
 							Control: ps.switchControl(ps.clearSystemClipboard, "prefs-clear-system-clipboard", "退出时清除系统剪切板"),
 						},
-					},
-				},
-				{
-					Title: "更新",
-					Items: []ui.SettingsItem{
 						{
-							ID:      "check-for-updates",
-							Title:   "自动检查更新",
-							Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+							ID:          "paste-automatically",
+							Title:       "自动粘贴",
+							Description: "开启后回车键直接把条目粘贴到当前应用；绿点表示 macOS 辅助功能已授权，未授权时可点击「去授权」完成设置",
+							Control:     ps.pasteAutoControl(),
 						},
 						{
-							ID:    "update-channel",
-							Title: "更新通道",
-							Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
-								{Value: "github", Label: "GitHub 官网"},
-								{Value: "proxy", Label: "gh-proxy.com 代理"},
-							}, "更新通道"),
+							ID:      "copy-as-plain-text",
+							Title:   "复制为纯文本",
+							Control: ps.switchControl(ps.copyAsPlainText, "prefs-copy-as-plain-text", "复制为纯文本"),
+						},
+						{
+							ID:          "paste-queue",
+							Title:       "序列粘贴模式",
+							Description: "开启后 ⇧+点击条目加入序列队列，按触发键逐条粘贴；开关与触发键改动均需重启生效",
+							Control:     ps.switchControl(ps.pasteQueue, "prefs-paste-queue", "序列粘贴模式"),
 						},
 					},
 				},
@@ -436,6 +571,12 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 							Description: "与外观下的开启自动预览同一功能",
 							Control:     &ps.previewCtl,
 						},
+						{
+							ID:          "queue-hotkey",
+							Title:       "序列粘贴",
+							Description: "队列非空时按此键粘贴下一条，空时唤起面板收集（重启生效）",
+							Control:     &ps.queueCtl,
+						},
 					},
 				},
 			},
@@ -458,6 +599,19 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 							Title:       "检查更新",
 							Description: "以 GitHub 最新发布为版本基准",
 							Control:     updCtrl,
+						},
+						{
+							ID:      "check-for-updates",
+							Title:   "自动检查更新",
+							Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+						},
+						{
+							ID:    "update-channel",
+							Title: "更新通道",
+							Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
+								{Value: "github", Label: "GitHub 官网"},
+								{Value: "proxy", Label: "gh-proxy.com 代理"},
+							}, "更新通道"),
 						},
 					},
 				},
@@ -509,6 +663,12 @@ func (ps *prefsState) save(p *PopupState) {
 	s.PinHotkey = ps.pinHotkey.Get()
 	s.DeleteHotkey = ps.deleteHotkey.Get()
 	s.PreviewHotkey = ps.previewHotkey.Get()
+	s.PasteQueueHotkey = ps.pasteQueueHotkey.Get()
+
+	// 粘贴增强（r108 ⑥⑦⑧）
+	s.PasteAutomatically = ps.pasteAuto.Get()
+	s.CopyAsPlainText = ps.copyAsPlainText.Get()
+	s.PasteQueue = ps.pasteQueue.Get()
 
 	if err := settings.Save(s); err != nil {
 		ps.status.Set("保存失败：" + err.Error())
