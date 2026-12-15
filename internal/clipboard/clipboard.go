@@ -43,8 +43,10 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	var gate countGate
 	interval := durationFromMS(s.CheckIntervalMS)
 
-	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据
-	processItems := func(items []core.ClipboardItem) {
+	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据。
+	// src 为变化确认时刻的前台应用快照（r93）：在变化 tick 内立即抓取，等不到
+	// ReadClipboardItems 异步往返——否则多错记一拍。
+	processItems := func(items []core.ClipboardItem, src core.FrontmostAppInfo) {
 		if len(items) == 0 {
 			return
 		}
@@ -61,12 +63,12 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		if len(got) == 0 {
 			return
 		}
-		// 记录复制时的前端应用（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
+		// 记录变化时刻的前台应用快照（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
 		hash := ""
 		for i := range got {
-			if app := cx.FrontmostApp(); app.ID != "" {
-				got[i].SourceApp = app.ID
-				got[i].SourceName = app.Name
+			if src.ID != "" {
+				got[i].SourceApp = src.ID
+				got[i].SourceName = src.Name
 			}
 			hash += got[i].Hash
 		}
@@ -106,16 +108,20 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 					scheduleNext()
 					return
 				}
+				// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，
+				// 延迟到读剪贴板回调再取会多错记一拍；轮询模式仍受 interval 窗口限制
+				// （复制后立刻切应用仍可能取到新前台），故默认间隔 500→250ms 缩小窗口。
+				src := cx.FrontmostApp()
 				// 优先用 ReadClipboardItems 读取（macOS/Windows 支持）
 				cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
 					scheduleNext()
 
 					if err != nil {
 						// Linux 等不支持 ReadClipboardItems 的平台：回退分离 API
-						readClipboardFallback(cx, processItems)
+						readClipboardFallback(cx, processItems, src)
 						return
 					}
-					processItems(items)
+					processItems(items, src)
 				})
 			})
 		})
@@ -127,10 +133,10 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	})
 }
 
-// durationFromMS 把毫秒转 Duration：≤0 取默认 500ms，下限 200ms。
+// durationFromMS 把毫秒转 Duration：≤0 取默认 250ms，下限 200ms。
 func durationFromMS(ms int) time.Duration {
 	if ms <= 0 {
-		ms = 500
+		ms = 250
 	}
 	if ms < 200 {
 		ms = 200

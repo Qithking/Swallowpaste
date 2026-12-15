@@ -15,7 +15,9 @@ type Settings struct {
 	HotkeyStr string `yaml:"hotkey"`
 	// MaxItems 历史条目上限。
 	MaxItems int `yaml:"max_items"`
-	// CheckIntervalMS 剪贴板轮询间隔（毫秒，默认 500）。
+	// CheckIntervalMS 剪贴板轮询间隔（毫秒，默认 250，下限 200）。
+	// r93 由 500 调低：轮询模式下来源应用取「检测到变化的 tick」时刻的前台，
+	// 间隔越大数据复制后切窗导致来源错记的窗口越大。
 	CheckIntervalMS int `yaml:"check_interval_ms"`
 	// PopupWidth/PopupHeight 面板尺寸；PopupHeight 为最大高度，底部把手可调，内容不足时自动适配。
 	PopupWidth  float64 `yaml:"popup_width"`
@@ -110,7 +112,7 @@ func Default() Settings {
 	return Settings{
 		HotkeyStr:                "shift+cmd+c",
 		MaxItems:                 100,
-		CheckIntervalMS:          500,
+		CheckIntervalMS:          250,
 		PopupWidth:               350,
 		PopupHeight:              500,
 		SearchMode:               "exact",

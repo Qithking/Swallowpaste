@@ -13,8 +13,8 @@ func TestDefault(t *testing.T) {
 	if s.MaxItems != 100 {
 		t.Errorf("expected MaxItems=100, got %d", s.MaxItems)
 	}
-	if s.CheckIntervalMS != 500 {
-		t.Errorf("expected CheckIntervalMS=500, got %d", s.CheckIntervalMS)
+	if s.CheckIntervalMS != 250 {
+		t.Errorf("expected CheckIntervalMS=250, got %d", s.CheckIntervalMS)
 	}
 	if s.SearchMode != "exact" {
 		t.Errorf("expected SearchMode=exact, got %q", s.SearchMode)
