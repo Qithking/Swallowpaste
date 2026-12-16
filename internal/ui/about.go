@@ -27,13 +27,19 @@ func showFront(w *core.Window) bool {
 // ─── 关于窗口 ───
 
 // openAbout 打开「关于」窗口（参考 Maccy 关于页：居中图标、名称、版本、检查更新、链接与版权）。
+// 窗口信号建立在独立子作用域，关闭时 Dispose 释放。
 func (p *PopupState) openAbout() {
 	if showFront(p.aboutWin) {
 		return
 	}
+	if p.aboutScope != nil {
+		p.aboutScope.Dispose()
+	}
+	scope := p.cx.Child()
+	p.aboutScope = scope
 	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
 	version := currentVersionLabel()
-	p.aboutWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
+	p.aboutWin = desktop.OpenWindow(scope, desktop.WindowOptions{
 		Title:       "关于 Swallowpaste",
 		Width:       280,
 		Height:      300,
@@ -65,6 +71,8 @@ func (p *PopupState) openAbout() {
 					Content: "版本 " + version,
 					Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
 				},
+				// 运行状态提示：热键注册失败 / 历史库降级（仅异常时显示）
+				p.aboutWarningRow(),
 				// 检查更新按钮：用 base.Button 替代裸 View.OnPress（普通窗口中 OnPress 可能不触发）
 				base.Button{
 					TestID:  "checkUpdate",
@@ -93,6 +101,34 @@ func (p *PopupState) openAbout() {
 			},
 		}
 	})
+	// 窗口关闭：释放信号作用域
+	p.aboutWin.OnClosing(p.cx, func(*core.WindowClosing) {
+		if p.aboutScope != nil {
+			p.aboutScope.Dispose()
+			p.aboutScope = nil
+		}
+	})
+}
+
+// aboutWarningRow 关于页运行状态行：热键注册失败与历史库降级原因，均正常时隐藏。
+func (p *PopupState) aboutWarningRow() core.Node {
+	warn := ""
+	if w := p.hotkeyWarn.Get(); w != "" {
+		warn = w
+	}
+	if w := p.store.OpenWarning(); w != "" {
+		if warn != "" {
+			warn += "\n"
+		}
+		warn += "历史库降级：" + w
+	}
+	if warn == "" {
+		return core.View{}
+	}
+	return core.Text{
+		Content: warn,
+		Style:   core.Style{FontSize: 10, Color: core.RGBA(0xD9534F, 1), TextAlign: core.TextAlignCenter},
+	}
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。

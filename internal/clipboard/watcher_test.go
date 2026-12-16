@@ -123,7 +123,7 @@ func TestStartPollerEventIngestDedup(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -157,7 +157,7 @@ func TestStartPollerPausedSkips(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil, nil, nil, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -187,7 +187,7 @@ func TestStartPollerIgnoreSourceSkips(t *testing.T) {
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
 		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil,
-			func(string) bool { return ignored.Load() }, nil, nil)
+			func(string) bool { return ignored.Load() }, nil, nil, nil)
 		return nil
 	})
 

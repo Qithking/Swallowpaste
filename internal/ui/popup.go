@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"slices"
@@ -59,8 +60,14 @@ type PopupState struct {
 	panel    *core.Window
 	selector *base.Selection
 
-	// trayAppIcon 应用图标 PNG 字节缓存：main 包的托盘变量 ui 不可导入，经 ApplyMenuIcon 传入，MenuIcon=app 时回填托盘图标
-	trayAppIcon []byte
+	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 cx.Dark() 选择
+	trayIcons TrayIcons
+	// trayBaseTooltip 托盘基础提示文案：暂停/热键失败状态在其后追加
+	trayBaseTooltip string
+	// hotkeyScope 全局热键注册作用域：设置变更时整体 Dispose 重建实现运行时重注册
+	hotkeyScope *core.Scope
+	// hotkeyErrs 各热键注册失败原因（主循环读写）：非空时同步到托盘与关于页
+	hotkeyErrs map[string]string
 
 	// aboutIcon 应用主图标 PNG（app.go embed 注入）：关于窗口顶部展示
 	aboutIcon []byte
@@ -76,10 +83,15 @@ type PopupState struct {
 	updateDialog    *updateDialogState
 	updateWin       *core.Window
 	updateDialogSig *core.Signal[bool]
+	// updateDialogGen 更新窗口代次：窗口重建后递增，丢弃旧窗口下载 goroutine 的过期回调
+	updateDialogGen int
 
-	// 附属窗口（关于 / 偏好设置），归属应用作用域
-	aboutWin *core.Window
-	prefsWin *core.Window
+	// 附属窗口（关于 / 偏好设置），窗口作用域随打开创建、关闭释放
+	aboutWin    *core.Window
+	aboutScope  *core.Scope
+	prefsWin    *core.Window
+	prefsScope  *core.Scope
+	updDlgScope *core.Scope
 
 	// Signals
 	items   *core.Signal[[]history.Item]
@@ -90,12 +102,20 @@ type PopupState struct {
 
 	// iconReady 应用图标扫描表就绪信号（表异步构建，秒级）：就绪后触发行重渲染补画来源图标（sourceIcon 跟踪读取该信号）
 	iconReady *core.Signal[bool]
+	// namesReady 应用显示名表就绪信号（应用级单例）：偏好设置忽略应用列表据此刷新
+	namesReady *core.Signal[bool]
+	// hotkeyWarn 热键注册失败提示（关于窗口响应式展示，空串表示正常）
+	hotkeyWarn *core.Signal[string]
+	// iconBump 单应用图标就绪 bump 计数：WarmPNG 异步加载完成后 +1 触发行重渲染补画图标
+	iconBump *core.Signal[int]
 
 	// imgBump 图片二进制就绪 bump 计数：图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
 	imgBump *core.Signal[int]
 	// pendingImageBump/imageBumpTimer 图片就绪去抖（r100 H2）：主循环内累计，100ms 窗口统一 bump 一次
 	pendingImageBump int
 	imageBumpTimer   *time.Timer
+	// imageBumpGen 面板显示代次：隐藏后递增，丢弃隐藏前的延迟图片 bump
+	imageBumpGen int
 
 	// imgCache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
 	imgCache *imageCache
@@ -146,6 +166,12 @@ type PopupState struct {
 	// 预览自动展开定时器（规范 §7）：光标停留超过延迟后展开预览
 	previewTimer func() bool
 
+	// batchHideGen 批量复制隐藏定时器代次：每次打开面板 +1，定时器回调检查代次是否匹配才执行隐藏，防止旧定时器误关新打开的面板
+	batchHideGen int
+
+	// storeClosed 数据库已关闭标记：quitCleanup 多次调用时只关闭一次
+	storeClosed bool
+
 	// 条目编辑器状态（规范 §8）：非 nil 时编辑器 Dialog 打开
 	editor *editorState
 
@@ -179,6 +205,9 @@ type PopupState struct {
 
 	// 检查更新进行中标志（仅主循环读写）：防手动点击与自动检查并发重复请求
 	checking bool
+
+	// intervalMS 当前剪贴板轮询间隔（毫秒）：原子读写，供轮询器后台调度动态获取最新设置
+	intervalMS atomic.Int64
 }
 
 // updateResult 检查更新的展示状态。
@@ -192,6 +221,7 @@ type updateResult struct {
 func (p *PopupState) reloadSettings() {
 	old := p.s
 	p.s = settings.Load()
+	p.intervalMS.Store(int64(p.s.CheckIntervalMS))
 	// 开机自启开关变更即时生效：同步系统登录项注册（文档第 13 项）。
 	if p.s.LaunchAtLogin != old.LaunchAtLogin {
 		desktop.SetLaunchAtLogin(p.cx, p.s.LaunchAtLogin)
@@ -207,6 +237,10 @@ func (p *PopupState) reloadSettings() {
 	p.cx.SetAppearance(themeAppearance(p.s.Theme))
 	// 菜单栏图标切换即时生效
 	p.applyMenuIcon()
+	// 热键设置变更即时生效：整体重建热键注册作用域实现运行时重注册
+	if old.Hotkey() != p.s.Hotkey() || old.PasteQueue != p.s.PasteQueue || old.PasteQueueHotkey != p.s.PasteQueueHotkey {
+		p.registerHotkeys(p.cx)
+	}
 	p.settingsSig.Set(p.settingsSig.Get() + 1)
 	p.refresh()
 }
@@ -245,6 +279,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		s:        s,
 		selector: base.NewSelection(cx, true), // 多选（r132 ③）：List 原生 ⌘ 点选 / ⇧ 连选依赖 Multiple
 	}
+	state.intervalMS.Store(int64(s.CheckIntervalMS))
 	// 列表只取元数据不含图片二进制：图片经 imageData 按需加载 + imgCache 缓存，避免大量图片常驻内存
 	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
@@ -258,6 +293,10 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
 	// 图标表就绪信号 + 回调注册：回调可能在后台扫描 goroutine 触发，必须经 cx.Post 回主循环再 Set（Set 仅限主循环调用）
 	state.iconReady = core.NewSignal(cx, false)
+	state.namesReady = core.NewSignal(cx, false)
+	state.hotkeyWarn = core.NewSignal(cx, "")
+	// 单应用图标异步加载就绪 bump：WarmPNG 完成后 +1 触发行重渲染
+	state.iconBump = core.NewSignal(cx, 0)
 	state.updResult = core.NewSignal(cx, updateResult{})
 	state.updateDialogSig = core.NewSignal(cx, false)
 	// 序列粘贴队列徽标信号（r108 ⑧）
@@ -266,6 +305,14 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.pasteFn = paste.Paste
 	appicon.SetReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
+	})
+	// 单应用图标异步加载就绪回调：WarmPNG 完成后 bump 触发行重渲染
+	appicon.SetPNGReadyCallback(func(string) {
+		cx.Post(func() { state.iconBump.Set(state.iconBump.Get() + 1) })
+	})
+	// 应用显示名表就绪回调：仅注册一次，避免偏好设置反复打开覆盖回调导致旧状态泄漏
+	appicon.SetNamesReadyCallback(func() {
+		cx.Post(func() { state.namesReady.Set(true) })
 	})
 	// 图片二进制就绪 bump 信号 + LRU 缓存
 	state.imgBump = core.NewSignal(cx, 0)
@@ -661,6 +708,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			// 退出——退出前按设置清理历史/系统剪贴板
 			menuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
 				p.quitCleanup()
+				p.CloseStore()
 				desktop.RequestQuit(p.cx)
 			}),
 		}...),
@@ -827,6 +875,31 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 			return
 		}
 		// 图片文件：写图片内容表示——粘贴到聊天/文档得到图片本身。
+		// 大文件（>1MB）异步读取防阻塞主循环，读完后回主循环写板并重置跳过窗口（异步耗时可能超过 1 秒窗口）；
+		// 小文件保持同步读，交互即时。
+		if shouldAsyncCopyImageFiles(paths) {
+			id := target.ID
+			go func() {
+				items, ok := imageFileClipboardItems(paths)
+				p.cx.Post(func() {
+					if p.cx.Disposed() {
+						return
+					}
+					// 读图失败回退文件引用路径（普通文件标准写入）
+					if ok {
+						p.skipNextPoll.Store(time.Now().UnixMilli())
+						p.cx.WriteClipboardItems(items, onWriteErr)
+					} else {
+						p.cx.WriteClipboardFiles(paths, onWriteErr)
+					}
+					p.markCopied(id)
+					if act == actionPaste || act == actionPasteWithoutFormatting {
+						p.performPaste()
+					}
+				})
+			}()
+			return
+		}
 		if items, ok := imageFileClipboardItems(paths); ok {
 			p.cx.WriteClipboardItems(items, onWriteErr)
 		} else {
@@ -922,8 +995,8 @@ func (p *PopupState) queueClear() {
 // queueNext 序列粘贴触发键回调（r108 ⑧）：队列空时唤起面板收集；非空取队首按 actionPaste 写入并模拟粘贴，队列耗尽自动清空。
 func (p *PopupState) queueNext() {
 	if len(p.queue) == 0 {
-		if p.panel != nil {
-			p.panel.Show()
+		if p.panel != nil && !p.panel.Visible() {
+			p.openPanel()
 		}
 		return
 	}
@@ -952,8 +1025,21 @@ func (p *PopupState) markCopied(id int64) {
 	if p.store == nil || id == 0 {
 		return
 	}
-	p.store.Touch(id)
+	if err := p.store.Touch(id); err != nil {
+		p.reportStoreErr("更新复制记录", err)
+	}
 	p.refresh()
+}
+
+// reportStoreErr 历史库写操作失败反馈：记录日志并在面板底部提示（p.hint 为空时仅记日志）。
+func (p *PopupState) reportStoreErr(action string, err error) {
+	if err == nil {
+		return
+	}
+	log.Printf("历史库%s失败: %v", action, err)
+	if p.hint != nil {
+		p.hint.Set(action + "失败，请查看日志")
+	}
 }
 
 // mixedClipboardItems 混合条目（文本+文件）的剪贴板内容：第一个 item 同时携带文本表示（public.utf8-plain-text）与文件表示（public.file-url），其余文件各一个 item——同一 NSPasteboardItem 可同时携带两个表示（跨进程 pbpaste 读文本、furl 读文件），类型名均不含 '/'，nsgo 原样透传。
@@ -995,6 +1081,19 @@ func imageFileClipboardItems(paths []string) ([]core.ClipboardItem, bool) {
 
 // imageFileMaxBytes 读为图片内容写入剪贴板的体积上限：超大文件只写文件引用（整份图片塞进剪贴板会拖慢写入与粘贴）。
 const imageFileMaxBytes = 32 << 20 // 32MB
+
+// asyncImageFileMinBytes 图片文件异步读取阈值：超过时读图移出主循环，避免大文件 IO 卡 UI。
+const asyncImageFileMinBytes = 1 << 20 // 1MB
+
+// shouldAsyncCopyImageFiles 判断图片文件复制是否走异步读图路径：任一文件超过阈值即异步。
+func shouldAsyncCopyImageFiles(paths []string) bool {
+	for _, pth := range paths {
+		if info, err := os.Stat(pth); err == nil && info.Size() > asyncImageFileMinBytes {
+			return true
+		}
+	}
+	return false
+}
 
 // readImageFile 读取文件并按文件头魔数判断是否为图片；非图片、读取失败或超过体积上限时返回 false（调用方只写文件引用）。
 func readImageFile(path string) ([]byte, bool) {
@@ -1071,7 +1170,10 @@ func (p *PopupState) deleteSelected() {
 	if target == nil {
 		target = &items[0]
 	}
-	p.store.Delete(target.ID)
+	if err := p.store.Delete(target.ID); err != nil {
+		p.reportStoreErr("删除", err)
+		return
+	}
 	p.refresh()
 	// 光标移到删除位置的第一条
 	p.cursorToFirst()
@@ -1090,7 +1192,10 @@ func (p *PopupState) batchDeleteSelected() {
 	if len(ids) == 0 {
 		return
 	}
-	p.store.DeleteMany(ids)
+	if err := p.store.DeleteMany(ids); err != nil {
+		p.reportStoreErr("批量删除", err)
+		return
+	}
 	p.selector.Clear()
 	p.refresh()
 	p.cursorToFirst()
@@ -1102,7 +1207,10 @@ func (p *PopupState) batchPinSelected() {
 	if len(ids) == 0 {
 		return
 	}
-	p.store.SetPinnedMany(ids, true)
+	if err := p.store.SetPinnedMany(ids, true); err != nil {
+		p.reportStoreErr("批量置顶", err)
+		return
+	}
 	p.refresh()
 }
 
@@ -1134,7 +1242,11 @@ func (p *PopupState) batchCopySelected(cx *core.Scope) {
 	p.search.Set("")
 	if skipped := len(items) - len(parts); skipped > 0 {
 		p.hint.Set(fmt.Sprintf("已拼接 %d 条文本，跳过 %d 条非文本", len(parts), skipped))
+		gen := p.batchHideGen // 记录当前代次
 		p.cx.AfterFunc(1200*time.Millisecond, func() {
+			if gen != p.batchHideGen {
+				return // 面板已被重新打开（代次变化）：不执行旧定时器的隐藏
+			}
 			p.hint.Set("")
 			if p.panel != nil {
 				p.panel.Hide()
@@ -1176,14 +1288,19 @@ func (p *PopupState) togglePinSelected() {
 	if target == nil {
 		target = &items[0]
 	}
-	p.store.TogglePin(target.ID)
+	if err := p.store.TogglePin(target.ID); err != nil {
+		p.reportStoreErr("切换置顶", err)
+		return
+	}
 	p.refresh()
 }
 
 // clearUnpinned 清除未置顶条目（⌘⌥⌫ / Footer「清除」，规范 §9：触发可抑制的确认对话框）。
 func (p *PopupState) clearUnpinned() {
 	p.confirmClear(false, func() {
-		p.store.Clear()
+		if err := p.store.Clear(); err != nil {
+			p.reportStoreErr("清除历史", err)
+		}
 		p.refresh()
 	})
 }
@@ -1411,12 +1528,22 @@ func (p *PopupState) quitCleanup() {
 	p.quitCleanupAt(time.Now())
 }
 
+// CloseStore 关闭数据库（退出流程末尾调用，只关一次；store 为 nil 时跳过）。
+func (p *PopupState) CloseStore() {
+	if !p.storeClosed && p.store != nil {
+		p.storeClosed = true
+		p.store.Close()
+	}
+}
+
 // quitCleanupAt 按当前设置执行退出清理（now 便于测试注入时间）：ClearHistoryOnQuit 开启时清历史（天数为 0 走全清未置顶路径，大于 0 只删 updated_at 早于 now-N 天的未置顶条目）；ClearSystemClipboard 开启时清空系统剪贴板。
 func (p *PopupState) quitCleanupAt(now time.Time) {
 	if p.s.ClearHistoryOnQuit {
 		if p.s.ClearHistoryDays <= 0 {
 			// 0 天 = 全部清除（未置顶）
-			p.store.Clear()
+			if err := p.store.Clear(); err != nil {
+				log.Printf("退出清理历史失败: %v", err)
+			}
 		} else {
 			cutoff := now.AddDate(0, 0, -p.s.ClearHistoryDays).UnixMilli()
 			_, _ = p.store.ClearOlderThan(cutoff)
@@ -1429,7 +1556,9 @@ func (p *PopupState) quitCleanupAt(now time.Time) {
 }
 
 // clearSystemPasteboard 清空系统剪贴板：nsgo 无 Clear API，经 WriteClipboardItems（内部先 clearContents）写一个空文本 item——写入前旧内容已全部清掉，跨进程表现为剪贴板被清空。
+// 写入前设置 skipNextPoll 标记，防止 poller 把空内容入库。
 func (p *PopupState) clearSystemPasteboard() {
+	p.skipNextPoll.Store(time.Now().UnixMilli())
 	items := []core.ClipboardItem{{
 		Representations: []core.ClipboardRepresentation{
 			{Type: "public.utf8-plain-text", Data: []byte("")},
@@ -1480,7 +1609,9 @@ func hotkeyOrDefault(v, fallback string) string {
 // clearAll 清除全部条目（⌘⌥⇧⌫ / Footer「Clear all」）。
 func (p *PopupState) clearAll() {
 	p.confirmClear(true, func() {
-		p.store.ClearAll()
+		if err := p.store.ClearAll(); err != nil {
+			p.reportStoreErr("清除全部", err)
+		}
 		p.refresh()
 	})
 }

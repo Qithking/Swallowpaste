@@ -23,24 +23,65 @@ func ListInstalledApps() []AppEntry {
 	}
 }
 
-// Name 按 bundle id 查应用显示名（懒扫描缓存一次；未收录返回 ""）；UI 线程读取前须先经 WarmNames 后台预热。
+// Name 按 bundle id 查应用显示名；未就绪返回 ""（非阻塞，渲染路径安全）。
+// 调用方须先经 WarmNames 后台预热，就绪后通过 NamesReadyCallback 刷新 UI。
 func Name(id string) string {
-	namesOnce.Do(func() {
+	namesMu.RLock()
+	defer namesMu.RUnlock()
+	if namesTable == nil {
+		return ""
+	}
+	return namesTable[id]
+}
+
+// WarmNames 后台预热显示名缓存（全盘扫描秒级操作，不能在 UI 线程触发）。
+// 完成后调用 onNamesReady 回调（UI 经 cx.Post 刷新）；并发调用只启动一次扫描。
+func WarmNames() {
+	namesMu.Lock()
+	if namesTable != nil {
+		cb := onNamesReady
+		namesMu.Unlock()
+		if cb != nil {
+			cb()
+		}
+		return
+	}
+	if namesLoading {
+		namesMu.Unlock()
+		return
+	}
+	namesLoading = true
+	namesMu.Unlock()
+	go func() {
 		m := map[string]string{}
 		for _, a := range ListInstalledApps() {
 			m[a.BundleID] = a.Name
 		}
+		namesMu.Lock()
 		namesTable = m
-	})
-	return namesTable[id]
+		namesLoading = false
+		cb := onNamesReady
+		namesMu.Unlock()
+		if cb != nil {
+			cb()
+		}
+	}()
 }
 
-// WarmNames 后台预热显示名缓存（Name 首次调用是秒级全盘扫描，不能在 UI 线程触发）。
-func WarmNames() {
-	go func() { Name("") }()
+// SetNamesReadyCallback 注册表就绪回调（UI 刷新用）；已就绪时立即同步调用。
+func SetNamesReadyCallback(fn func()) {
+	namesMu.Lock()
+	onNamesReady = fn
+	ready := namesTable != nil
+	namesMu.Unlock()
+	if ready && fn != nil {
+		fn()
+	}
 }
 
 var (
-	namesOnce  sync.Once
-	namesTable map[string]string
+	namesMu      sync.RWMutex
+	namesTable   map[string]string
+	namesLoading bool
+	onNamesReady func()
 )

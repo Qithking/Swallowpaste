@@ -39,11 +39,19 @@ func (g *countGate) changed(count int64) bool {
 // 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
-	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool) {
+	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
+	intervalMS func() int) {
 	var mu sync.Mutex
 	lastHash := ""
 	var gate countGate
-	interval := durationFromMS(s.CheckIntervalMS)
+	// currentInterval 每次调度读取最新间隔设置；提供器为 nil 时沿用启动快照
+	currentInterval := func() time.Duration {
+		ms := s.CheckIntervalMS
+		if intervalMS != nil {
+			ms = intervalMS()
+		}
+		return durationFromMS(ms)
+	}
 
 	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据。src 为变化确认时刻的前台应用快照（r93）：在变化 tick 内立即抓取，等不到 ReadClipboardItems 异步往返——否则多错记一拍。
 	processItems := func(items []core.ClipboardItem, src core.FrontmostAppInfo) {
@@ -155,7 +163,7 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		if cx.Disposed() {
 			return
 		}
-		cx.AfterFunc(interval, func() {
+		cx.AfterFunc(currentInterval(), func() {
 			if cx.Disposed() {
 				return
 			}
@@ -166,12 +174,13 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 
 	if pollActive {
 		// 轮询模式：首次检查立即启动（不等 interval），之后按间隔重排
-		cx.AfterFunc(200*time.Millisecond, func() {
+		cx.AfterFunc(0, func() {
+			checkAndProcess()
 			scheduleNext()
 		})
 	} else {
 		// 事件独占模式：仅一次初始入库（启动时剪贴板已有内容），后续全由事件驱动
-		cx.AfterFunc(200*time.Millisecond, checkAndProcess)
+		cx.AfterFunc(0, checkAndProcess)
 	}
 }
 

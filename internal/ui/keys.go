@@ -232,6 +232,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	// ⌘Q：退出应用（§12.4），退出前按设置清理历史/系统剪贴板
 	panelCx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
 		p.quitCleanup()
+		p.CloseStore()
 		desktop.RequestQuit(cx)
 	})
 	// ⌘⌥⌫：清除未置顶条目（§12.4）

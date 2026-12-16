@@ -95,6 +95,9 @@ type prefsState struct {
 	// pasteWatchRunning 权限轮询单飞标志：轮询进行中重复点击「去授权」不叠加 goroutine
 	pasteWatchRunning atomic.Bool
 
+	// closed 窗口是否已关闭：后台授权探测/轮询据此退出并丢弃过期 Post
+	closed atomic.Bool
+
 	// 快捷键录制控件（替代手动文本输入）；newPrefsState 尾部构造需引用 st 自身
 	hotkeyCtl  hotkeyRecorder
 	pinCtl     hotkeyRecorder
@@ -181,16 +184,26 @@ func (p *PopupState) openPreferences() {
 	if showFront(p.prefsWin) {
 		return
 	}
+	if p.prefsScope != nil {
+		p.prefsScope.Dispose()
+	}
+	scope := p.cx.Child()
+	p.prefsScope = scope
+	prefs := newPrefsState(scope, settings.Load())
 	// 后台预热 bundle id → 应用显示名缓存（忽略应用列表行显示中文名用）
 	appicon.WarmNames()
-	prefs := newPrefsState(p.cx, settings.Load())
 	prefs.probePastePermission()
-	p.prefsWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
+	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
 		Height: 600,
 	}, func(cx *core.Scope) core.Node {
 		return prefs.content(p)
+	})
+	// 窗口关闭：置关闭标志通知后台探测退出，释放窗口作用域信号
+	p.prefsWin.OnClosing(scope, func(*core.WindowClosing) {
+		prefs.closed.Store(true)
+		scope.Dispose()
 	})
 }
 
@@ -256,7 +269,13 @@ func (ps *prefsState) probePastePermission() {
 	}
 	go func() {
 		ok := paste.Available()
+		if ps.closed.Load() {
+			return
+		}
 		ps.cx.Post(func() {
+			if ps.closed.Load() {
+				return
+			}
 			if ok {
 				ps.pastePermitted.Set(pastePermGranted)
 			} else {
@@ -267,6 +286,7 @@ func (ps *prefsState) probePastePermission() {
 }
 
 // watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点（10 轮 × 3 秒 + 每轮探测 ≤2 秒，上限约 50 秒防常驻）。
+// 窗口关闭时立即退出，避免后台轮询持有已关闭窗口的状态。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
@@ -274,9 +294,21 @@ func (ps *prefsState) watchPastePermission() {
 	}
 	defer ps.pasteWatchRunning.Store(false)
 	for i := 0; i < 10; i++ {
+		// 窗口已关闭：退出轮询
+		if ps.closed.Load() {
+			return
+		}
 		time.Sleep(3 * time.Second)
+		// 再次检查窗口关闭（Sleep 期间可能已关闭）
+		if ps.closed.Load() {
+			return
+		}
 		if paste.Available() {
-			ps.cx.Post(func() { ps.pastePermitted.Set(pastePermGranted) })
+			ps.cx.Post(func() {
+				if !ps.closed.Load() {
+					ps.pastePermitted.Set(pastePermGranted)
+				}
+			})
 			return
 		}
 	}
@@ -505,6 +537,9 @@ func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int)
 		}}
 	if sub == "apps" {
 		// 来源应用行：图标 + 显示名（选中应用后仅展示不可改，删除名单走 − 按钮）
+		if p.namesReady != nil {
+			p.namesReady.Get() // 跟踪：显示名就绪后重渲染补画中文名
+		}
 		id := ops.items()[i]
 		name := appicon.Name(id)
 		if name == "" {
@@ -624,8 +659,17 @@ func (ps *prefsState) openAppPicker() {
 	ps.appPickerScan.Set(true)
 	ps.appPickerOpen.Set(true)
 	go func() {
-		ps.appPickerApps.Set(appicon.ListInstalledApps())
-		ps.appPickerScan.Set(false)
+		apps := appicon.ListInstalledApps()
+		if ps.closed.Load() {
+			return
+		}
+		ps.cx.Post(func() {
+			if ps.closed.Load() {
+				return
+			}
+			ps.appPickerApps.Set(apps)
+			ps.appPickerScan.Set(false)
+		})
 	}()
 }
 
@@ -747,10 +791,12 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 }
 
 // appPickerIcon 候选应用图标（20pt）：复用来源图标缓存读取，找不到返回占位图标。
+// 缓存未命中时触发异步加载（WarmPNG），完成后经回调刷新；渲染路径绝不执行子进程。
 func (ps *prefsState) appPickerIcon(p *PopupState, bundleID string) core.Node {
 	if data, err := appicon.PNG(bundleID); err == nil && len(data) > 0 {
 		return core.Image{Source: core.ImageSource{Data: data}, Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}}
 	}
+	appicon.WarmPNG(bundleID) // 异步加载，完成后回调刷新
 	return core.Icon{SVG: lucide.AppWindow(), Label: "应用", Style: core.Style{FontSize: 24, Color: p.textSecondary()}}
 }
 
@@ -1164,7 +1210,7 @@ func (ps *prefsState) save(p *PopupState) {
 	}
 	s.SortBy = ps.sortBy.Get()
 
-	// 快捷键设置（保存后重启生效：bindKeys 启动时注册一次）
+	// 快捷键设置（保存后立即生效：reloadSettings 运行时重注册热键）
 	s.HotkeyStr = ps.hotkey.Get()
 	s.PinHotkey = ps.pinHotkey.Get()
 	s.DeleteHotkey = ps.deleteHotkey.Get()

@@ -220,7 +220,10 @@ func (p *PopupState) rowMenuItems(cx *core.Scope, it history.Item) []core.Node {
 	items := []core.Node{
 		nsgoui.MenuItem{TestID: "ctxCopy", Text: "复制", OnSelect: func() { p.rowCopyAction(cx, it) }},
 		nsgoui.MenuItem{TestID: "ctxPin", Text: pinLabel(it), OnSelect: func() {
-			p.store.TogglePin(it.ID)
+			if err := p.store.TogglePin(it.ID); err != nil {
+				p.reportStoreErr("切换置顶", err)
+				return
+			}
 			p.refresh()
 		}},
 	}
@@ -234,7 +237,10 @@ func (p *PopupState) rowMenuItems(cx *core.Scope, it history.Item) []core.Node {
 		items = append(items, nsgoui.MenuItem{TestID: "ctxIgnoreSource", Text: "忽略来源应用", OnSelect: func() { p.addIgnoredSourceApp(it.SourceApp) }})
 	}
 	items = append(items, nsgoui.MenuItem{TestID: "ctxDelete", Text: "删除", Variant: nsgoui.MenuItemDanger, OnSelect: func() {
-		p.store.Delete(it.ID)
+		if err := p.store.Delete(it.ID); err != nil {
+			p.reportStoreErr("删除", err)
+			return
+		}
 		p.refresh()
 	}})
 	return items
@@ -463,8 +469,10 @@ func (p *PopupState) imageData(it history.Item) []byte {
 }
 
 // sourceIcon 返回来源应用图标节点（16pt）；设置关闭返回 nil；找不到图标返回默认占位图标使行左缘对齐。
+// 缓存未命中时触发异步加载（WarmPNG），完成后经 iconBump 信号刷新；渲染路径绝不执行子进程。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
-	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
+	p.iconReady.Get()  // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
+	p.iconBump.Get()   // 跟踪读取：单应用图标异步加载完成时触发行重渲染
 	if !p.s.ShowAppIcons {
 		return nil
 	}
@@ -475,6 +483,7 @@ func (p *PopupState) sourceIcon(it history.Item) core.Node {
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
 		}
+		appicon.WarmPNG(it.SourceApp) // 异步加载，完成后回调刷新
 	}
 	// 默认占位图标（16pt，与其他行对齐）
 	return core.Icon{

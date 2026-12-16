@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -58,12 +59,31 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 }
 
 // ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
+// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
 	if p.updateDialog == nil {
-		p.updateDialog = newUpdateDialogState(p.cx, info)
+		if p.updDlgScope != nil {
+			p.updDlgScope.Dispose()
+		}
+		p.updDlgScope = p.cx.Child()
+		p.updateDialog = newUpdateDialogState(p.updDlgScope, info)
 		p.updateDialogSig.Set(true)
 	}
 	return p.updateDialog
+}
+
+// releaseUpdateDialog 清理更新窗口状态并释放信号作用域（abortDownload 须在置 nil 前调用，r98）。
+// 递增代次使旧窗口下载 goroutine 的过期回调失效。
+func (p *PopupState) releaseUpdateDialog() {
+	p.abortDownload()
+	p.updateDialogGen++
+	if p.updDlgScope != nil {
+		p.updDlgScope.Dispose()
+		p.updDlgScope = nil
+	}
+	p.updateDialog = nil
+	p.updateWin = nil
+	p.updateDialogSig.Set(false)
 }
 
 // openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口。
@@ -80,13 +100,9 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 		Height:      updateWinMaxH, // 初始用上限高，OnLayout 回填后立即收紧
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, p.buildUpdateWindowContent)
-	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）。
-	// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
+	// 用户点标题栏关闭：取消下载、释放信号作用域并清理状态（与 closeUpdateDialog 同口径）
 	p.updateWin.OnClosing(p.cx, func(*core.WindowClosing) {
-		p.abortDownload()
-		p.updateDialog = nil
-		p.updateWin = nil
-		p.updateDialogSig.Set(false)
+		p.releaseUpdateDialog()
 	})
 }
 
@@ -119,21 +135,16 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 	desktop.SetWindowFrame(cx, f)
 }
 
-// closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件）。
-// abortDownload 必须在置 nil 之前调用：它内部读 p.updateDialog，置 nil 后空跑（r98 资源泄漏修复）。
+// closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件、释放信号作用域）。
 func (p *PopupState) closeUpdateDialog() {
-	p.abortDownload()
 	if p.updateWin != nil {
 		w := p.updateWin
-		p.updateDialog = nil
-		p.updateWin = nil
-		p.updateDialogSig.Set(false)
-		w.Close()
+		p.releaseUpdateDialog()
+		w.Close() // 触发 OnClosing，releaseUpdateDialog 幂等
 		return
 	}
 	// 窗口尚未建立（如测试环境）：仅清理状态
-	p.updateDialog = nil
-	p.updateDialogSig.Set(false)
+	p.releaseUpdateDialog()
 }
 
 // abortDownload 取消进行中的下载并清理临时文件（主循环调用）。
@@ -152,18 +163,40 @@ func (p *PopupState) abortDownload() {
 	}
 }
 
-// startDownload 开始下载安装包（phaseIdle/phaseError 时可触发）。
+// startDownload 开始下载安装包（phaseIdle/phaseError 时可触发）。防重入：已有下载进行中时直接返回。
 func (p *PopupState) startDownload() {
 	if p.updateDialog == nil || p.updater == nil || p.updater.Downloader == nil {
 		return
 	}
 	ud := p.updateDialog
+	// 防重入：已有下载进行中时拒绝
+	if ud.cancel != nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ud.cancel = cancel
 	ud.phase.Set(phaseDownloading)
 	ud.progress.Set(0)
 	ud.progText.Set("准备下载…")
 	ud.errMsg.Set("")
+	gen := p.updateDialogGen
+
+	// 节流：进度回调高频触发，约 100ms 或到达 100% 才提交一次 UI 更新
+	var lastPost time.Time
+	throttled := func(pct float64, text string) {
+		if time.Since(lastPost) < 100*time.Millisecond && pct < 1 {
+			return
+		}
+		lastPost = time.Now()
+		p.cx.Post(func() {
+			// 用户已取消：不更新进度
+			if ctx.Err() != nil {
+				return
+			}
+			ud.progress.Set(pct)
+			ud.progText.Set(text)
+		})
+	}
 
 	go func() {
 		path, err := p.updater.Downloader.Download(ctx, ud.asset.URL, ud.asset.Name, func(downloaded, total int64) {
@@ -171,17 +204,19 @@ func (p *PopupState) startDownload() {
 			if total > 0 {
 				pct = float64(downloaded) / float64(total)
 			}
-			text := updater.FormatProgress(downloaded, total)
-			p.cx.Post(func() {
-				ud.progress.Set(pct)
-				ud.progText.Set(text)
-			})
+			throttled(pct, updater.FormatProgress(downloaded, total))
 		})
 		p.cx.Post(func() {
+			// 窗口已重建/关闭（代次变化）：丢弃旧窗口的结果回调
+			if gen != p.updateDialogGen {
+				return
+			}
 			// 用户已取消：abortDownload 已切回 phaseIdle 并清理，此处不动状态
 			if ctx.Err() != nil {
 				return
 			}
+			cancel() // 释放 WithCancel 资源（下载正常结束）
+			ud.cancel = nil // 清除取消标记
 			if err != nil {
 				ud.phase.Set(phaseError)
 				ud.errMsg.Set("下载失败：" + err.Error())
@@ -239,6 +274,7 @@ func (p *PopupState) installAndRestart() {
 				_ = p.updater.Restarter.Restart()
 			}
 			p.quitCleanup()
+			p.CloseStore()
 			desktop.RequestQuit(p.cx)
 		})
 	}()

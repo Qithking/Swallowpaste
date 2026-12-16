@@ -42,6 +42,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:         core.NewSignal(cx, false),
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		iconBump:        core.NewSignal(cx, 0),     // sourceIcon 跟踪读取（单应用图标异步加载）
 		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取

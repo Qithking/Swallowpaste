@@ -125,6 +125,7 @@ func newUpdateTestPopupState(cx *core.Scope) *PopupState {
 		preview:         core.NewSignal(cx, false),
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false),
+		iconBump:        core.NewSignal(cx, 0),
 		imgBump:         core.NewSignal(cx, 0),
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}),

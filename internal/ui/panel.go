@@ -2,7 +2,10 @@
 package ui
 
 import (
+	"fmt"
+	"log"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -39,9 +42,19 @@ func (pp *PopupPanel) SetUpdater(u *updater.Updater) {
 	pp.state.updater = u
 }
 
+// CloseStore 关闭数据库（退出流程末尾调用）。
+func (pp *PopupPanel) CloseStore() {
+	pp.state.CloseStore()
+}
+
 // Paused 返回是否暂停记录（§3 ignoreEvents）。
 func (pp *PopupPanel) Paused() bool {
 	return pp.state.Paused()
+}
+
+// CheckIntervalMS 返回当前剪贴板轮询间隔（毫秒），供轮询器后台调度动态读取。
+func (pp *PopupPanel) CheckIntervalMS() int {
+	return pp.state.CheckIntervalMS()
 }
 
 // ConsumeIgnoreNext 消费「仅忽略下一次复制」标记（§3）。
@@ -251,6 +264,9 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
+	if p.hint != nil {
+		p.hint.Set("")
+	}
 	p.closeEditor()
 	// 主循环内取 items 快照再传参（r105 竞态修复：后台 goroutine 不读响应式 Signal）
 	items := p.items.Get()
@@ -278,6 +294,12 @@ func (p *PopupState) onPanelHidden() {
 // hideCleanup 面板隐藏后的内存回收：置预载取消标记（r103 H1 防存活预载循环重填）→ 清空 Go 侧图片缓存 → 驱逐平台侧缓存 → 强制 GC。
 func (p *PopupState) hideCleanup() {
 	p.preloadStop.Store(true)
+	p.imageBumpGen++
+	p.pendingImageBump = 0
+	if p.imageBumpTimer != nil {
+		p.imageBumpTimer.Stop()
+		p.imageBumpTimer = nil
+	}
 	p.imgCache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
@@ -331,17 +353,19 @@ func (p *PopupState) buildResizeHandle() core.Node {
 				p.dragStartPage = p.dragY(e)
 				// 重置节流：新会话首个 Changed 立即生效
 				p.drag.last = time.Time{}
-			case core.GestureChanged:
-				// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
-				if p.drag.fire(time.Now()) {
-					p.panelH.Set(p.targetH(e))
-				}
-			case core.GestureEnded:
+		case core.GestureChanged:
+			// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
+			if p.drag.fire(time.Now()) {
 				p.panelH.Set(p.targetH(e))
-				p.s.PopupHeight = p.panelH.Get()
-				_ = settings.Save(p.s)
 			}
-		},
+		case core.GestureEnded:
+			p.panelH.Set(p.targetH(e))
+			p.s.PopupHeight = p.panelH.Get()
+			if err := settings.Save(p.s); err != nil {
+				log.Printf("保存面板高度失败: %v", err)
+			}
+		}
+	},
 		Children: []core.Node{
 			core.View{Style: core.Style{
 				Width:        core.Pt(36),
@@ -399,7 +423,13 @@ func (pp *PopupPanel) Refresh() {
 	pp.state.refresh()
 }
 
-// Toggle 切换弹窗显隐（规范 §11 toggle 模式），每次显示时重新从数据库加载最新数据。
+// openPanel 统一打开路径：递增批量复制定时器代次使旧定时器失效后对齐显示；刷新/重置由 watchShown 统一执行。
+func (p *PopupState) openPanel() {
+	p.batchHideGen++
+	p.showAligned()
+}
+
+// Toggle 切换弹窗显隐（规范 §11 toggle 模式）。显示路径统一由 watchShown → onPanelShown 执行刷新/重摆，避免双重执行。
 func (pp *PopupPanel) Toggle() {
 	if pp.Window == nil {
 		return
@@ -408,38 +438,94 @@ func (pp *PopupPanel) Toggle() {
 		pp.state.hidePanel()
 		return
 	}
-	pp.state.resetForShow()
-	pp.state.refresh()
-	pp.showAligned()
-	pp.state.selector.SetCursor(pp.state.firstItemID())
-	pp.state.scrollToTop(pp.state.cx)
+	pp.state.openPanel()
 }
 
 // OnHotKey 全局快捷键 ⇧⌘C 回调（规范 §11 状态机）：弹窗关闭时按下 → 打开（opening）；打开且修饰键仍按住 → 循环下移（cycle）；打开但修饰键已松开 → 关闭（toggle）。
 func (pp *PopupPanel) OnHotKey() {
-	st := pp.state
-	if pp.Window == nil {
+	pp.state.onHotKey()
+}
+
+// onHotKey 热键处理主体：状态机逻辑与注册回调共用（注册失败提示时也经此重注册绑定）。
+func (p *PopupState) onHotKey() {
+	if p.panel == nil {
 		return
 	}
-	if !pp.Window.Visible() {
+	if !p.panel.Visible() {
 		// opening：打开弹窗
-		st.resetForShow()
-		st.refresh()
-		pp.showAligned()
-		st.selector.SetCursor(st.firstItemID())
-		st.scrollToTop(st.cx)
+		p.openPanel()
 		// 检测修饰键是否仍按住：若是则进入 cycle 状态
-		st.startCycleWatch()
+		p.startCycleWatch()
 		return
 	}
 	// 弹窗已打开
-	if st.cycleActive {
+	if p.cycleActive {
 		// cycle：下移高亮
-		st.cycleNext()
+		p.cycleNext()
 	} else {
 		// toggle：关闭弹窗
-		st.hidePanel()
+		p.hidePanel()
 	}
+}
+
+// RegisterHotkeys 注册全局热键（主热键 + 序列粘贴热键）：重建注册作用域实现运行时重注册，失败状态同步托盘/关于页。
+func (pp *PopupPanel) RegisterHotkeys(cx *core.Scope) {
+	pp.state.registerHotkeys(cx)
+}
+
+// registerHotkeys 释放旧热键作用域并按当前设置重新注册。
+func (p *PopupState) registerHotkeys(cx *core.Scope) {
+	if p.hotkeyScope != nil {
+		p.hotkeyScope.Dispose()
+	}
+	p.hotkeyScope = cx.Child()
+	p.hotkeyErrs = map[string]string{}
+	p.watchHotKey(p.hotkeyScope, p.s.Hotkey(), "全局热键", p.onHotKey)
+	if p.s.PasteQueue {
+		p.watchHotKey(p.hotkeyScope, p.s.PasteQueueHotkey, "序列粘贴热键", func() { p.queueNext() })
+	}
+	p.refreshHotkeyWarn()
+}
+
+// watchHotKey 注册单个热键并跟踪状态，失败时记录原因并刷新提示。
+func (p *PopupState) watchHotKey(cx *core.Scope, key, label string, fn func()) {
+	if key == "" {
+		return
+	}
+	hk := desktop.RegisterHotKey(cx, key, fn)
+	cx.Effect(func() {
+		st := hk.State()
+		if st == core.HotKeyPending || st == core.HotKeyRegistered {
+			return
+		}
+		msg := fmt.Sprintf("%s %s 注册失败（%s）", label, key, st)
+		log.Printf("%s", msg)
+		p.hotkeyErrs[key] = msg
+		p.refreshHotkeyWarn()
+	})
+}
+
+// hotkeyWarning 拼接当前所有热键注册失败说明（空串表示正常）。
+func (p *PopupState) hotkeyWarning() string {
+	keys := []string{p.s.Hotkey()}
+	if p.s.PasteQueue {
+		keys = append(keys, p.s.PasteQueueHotkey)
+	}
+	var out []string
+	for _, k := range keys {
+		if m := p.hotkeyErrs[k]; m != "" {
+			out = append(out, m)
+		}
+	}
+	return strings.Join(out, "；")
+}
+
+// refreshHotkeyWarn 同步热键失败提示到关于页信号与托盘 Tooltip。
+func (p *PopupState) refreshHotkeyWarn() {
+	if p.hotkeyWarn != nil {
+		p.hotkeyWarn.Set(p.hotkeyWarning())
+	}
+	p.refreshTrayTooltip()
 }
 
 // hidePanel 关闭弹窗并清空搜索词；Go 侧主动关闭（Esc/托盘切换）立即可感知，直接回收内存（blur 关闭走 showAligned 打开前的兜底回收）。

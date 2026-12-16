@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/thking/swallowpaste/internal/history"
 )
+
+// errItemGone 编辑的条目已被并发删除时的占位错误。
+var errItemGone = errors.New("条目不存在")
 
 // editorState 持有条目编辑器打开期间的编辑状态（信号不随 Dialog 重渲染重置）。
 type editorState struct {
@@ -98,14 +102,23 @@ func (p *PopupState) saveEditor() {
 	if !es.pinned {
 		pinKey = ""
 	}
-	// 图片条目不改内容
+	// 图片/文件条目不改内容字段，但需保留原伴随文本（混合条目的 Text）
 	if es.kind == history.KindImage || es.kind == history.KindFile {
-		content = "" // 保留原内容，Update 不改图片/文件字段
+		orig, ok := p.store.Get(es.itemID)
+		if !ok {
+			// 条目已被并发删除：中止保存，避免回填空串清空混合条目伴随文本
+			p.reportStoreErr("读取条目", errItemGone)
+			return
+		}
+		content = orig.Text // 回填原伴随文本，防止 Update 清空
 	}
 	if title == "" {
 		title = "（无标题）"
 	}
-	p.store.Update(es.itemID, title, content, pinKey)
+	if err := p.store.Update(es.itemID, title, content, pinKey); err != nil {
+		p.reportStoreErr("保存条目", err)
+		return
+	}
 	p.refresh()
 	p.closeEditor()
 }
