@@ -6,7 +6,6 @@ package ui
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -139,7 +138,7 @@ func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 }
 
 // TestAutoCheckOnPanelShown 开启自动检查更新后，面板显示应静默检查；发现新版本不直接弹独立更新窗口
-// （新窗口抢焦点会触发主面板 HideOnBlur 收起，r133），改为底部 hint 提示 + 页脚版本号 badge。
+// （新窗口抢焦点会触发主面板 HideOnBlur 收起，r133），仅更新页脚版本号 badge。
 func TestAutoCheckOnPanelShown(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -160,9 +159,6 @@ func TestAutoCheckOnPanelShown(t *testing.T) {
 	}
 	if st.updateDialog != nil {
 		t.Fatal("自动检查发现新版本不应直接弹独立更新窗口（会收起主面板）")
-	}
-	if !strings.Contains(st.hint.Get(), "发现新版本") {
-		t.Fatalf("发现新版本应底部提示, got %q", st.hint.Get())
 	}
 	if app.Exists("text:检查中…") {
 		t.Fatal("自动检查应为静默模式，不显示「检查中」")

@@ -4,7 +4,6 @@ package ui
 import (
 	"log"
 	"os/exec"
-	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -198,10 +197,8 @@ func (p *PopupState) checkUpdate(silent bool) {
 			log.Printf("[update] %s", res.Text)
 			p.updResult.Set(res)
 			// r133：自动检查发现新版本不直接弹独立更新窗口——新窗口抢焦点会触发主面板 HideOnBlur 自动收起；
-			// 改为面板内提示（底部 hint + 页脚版本号 badge），用户点击 badge 或关于页再打开独立更新窗口
+			// 只更新页脚版本号 badge，用户点击 badge 或关于页再打开独立更新窗口
 			if silent {
-				p.hint.Set(res.Text + "，点击页脚版本号查看")
-				p.cx.AfterFunc(5*time.Second, func() { p.hint.Set("") })
 				return
 			}
 			// 手动检查（关于窗口内发起）发现新版本时打开更新对话框

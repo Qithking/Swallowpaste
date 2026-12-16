@@ -433,9 +433,9 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 		Children: buttons,
 	}
 
-	// 文件大小信息
+	// 文件大小信息（r134：点击「更新」进入下载流程后才展示，初始 phaseIdle 不显示）
 	sizeText := ""
-	if ud.asset.Size > 0 {
+	if phase != phaseIdle && ud.asset.Size > 0 {
 		sizeText = fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, ud.asset.Size))
 	}
 
