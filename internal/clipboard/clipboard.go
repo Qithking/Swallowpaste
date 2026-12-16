@@ -35,14 +35,23 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
+// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource / ignoreTypes / ignoreContent 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」、r132 ①忽略来源应用与 r139 忽略生成器类型/内容正则，回调读最新名单避免快照过期）。
 // 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
-	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
+	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
+	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
+	intervalMS func() int) {
 	var mu sync.Mutex
 	lastHash := ""
 	var gate countGate
-	interval := durationFromMS(s.CheckIntervalMS)
+	// currentInterval 每次调度读取最新间隔设置；提供器为 nil 时沿用启动快照
+	currentInterval := func() time.Duration {
+		ms := s.CheckIntervalMS
+		if intervalMS != nil {
+			ms = intervalMS()
+		}
+		return durationFromMS(ms)
+	}
 
 	// processItems 提取条目、判重、入库并回调刷新；返回是否处理了数据。src 为变化确认时刻的前台应用快照（r93）：在变化 tick 内立即抓取，等不到 ReadClipboardItems 异步往返——否则多错记一拍。
 	processItems := func(items []core.ClipboardItem, src core.FrontmostAppInfo) {
@@ -57,10 +66,39 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		if consumeIgnoreNext != nil && consumeIgnoreNext() {
 			return
 		}
+		// 忽略来源应用（r132 ①）：名单命中的来源整批不入库，且不更新判重基线——名单移除后同内容仍可入库
+		if ignoreSource != nil && ignoreSource(src.ID) {
+			return
+		}
+		// 忽略剪贴板生成器类型（r139）：原始类型名集合命中忽略清单则整批不入库，在内容提取前短路，同样不动判重基线
+		if ignoreTypes != nil && len(items) > 0 {
+			ts := make([]string, 0, len(items)*2)
+			for i := range items {
+				for _, rep := range items[i].Representations {
+					ts = append(ts, rep.Type)
+				}
+			}
+			if ignoreTypes(ts) {
+				return
+			}
+		}
 		// 提取条目（可多条）：多文件复制时每个文件是一个 item
 		got := extractItems(items)
 		if len(got) == 0 {
 			return
+		}
+		// 忽略内容正则（r139）：命中条目（文本匹配文本、文件匹配路径）丢弃，剩余照常入库；命中同样不动判重基线
+		if ignoreContent != nil && len(got) > 0 {
+			kept := make([]history.Item, 0, len(got))
+			for i := range got {
+				if !ignoreContent(got[i]) {
+					kept = append(kept, got[i])
+				}
+			}
+			got = kept
+			if len(got) == 0 {
+				return
+			}
 		}
 		// 记录变化时刻的前台应用快照（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
 		hash := ""
@@ -125,7 +163,7 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		if cx.Disposed() {
 			return
 		}
-		cx.AfterFunc(interval, func() {
+		cx.AfterFunc(currentInterval(), func() {
 			if cx.Disposed() {
 				return
 			}
@@ -136,12 +174,13 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 
 	if pollActive {
 		// 轮询模式：首次检查立即启动（不等 interval），之后按间隔重排
-		cx.AfterFunc(200*time.Millisecond, func() {
+		cx.AfterFunc(0, func() {
+			checkAndProcess()
 			scheduleNext()
 		})
 	} else {
 		// 事件独占模式：仅一次初始入库（启动时剪贴板已有内容），后续全由事件驱动
-		cx.AfterFunc(200*time.Millisecond, checkAndProcess)
+		cx.AfterFunc(0, checkAndProcess)
 	}
 }
 
@@ -171,8 +210,8 @@ func durationFromMS(ms int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// buildItem 从剪贴板文本构造文本条目。
-func buildItem(text string) history.Item {
+// BuildItem 从文本构造文本条目（r132 ③ 批量复制拼接复用；剪贴板入库与 UI 拼接入库共用同一 hash/preview 口径）。
+func BuildItem(text string) history.Item {
 	return history.Item{
 		Kind:    history.KindText,
 		Text:    text,

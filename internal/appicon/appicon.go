@@ -159,17 +159,80 @@ func cachePath(bundleID string) (string, error) {
 // 行重建的高频 PNG() 调用避免重复读盘/资源提取分配。键为入参 id（bundle id / exe 路径 / AUMID），失败不缓存。
 var memIcons sync.Map // id string -> []byte
 
-// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1），未命中走平台解析链路。
+// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1）。
+// 渲染路径安全：磁盘缓存未命中时返回 nil（不执行子进程），由 WarmPNG 异步加载后回调刷新。
 func PNG(id string) ([]byte, error) {
 	if v, ok := memIcons.Load(id); ok {
 		return v.([]byte), nil
 	}
-	b, err := pngUncached(id)
-	if err == nil && b != nil {
+	// 渲染路径只读磁盘缓存，绝不执行 locateApp/sips 子进程
+	if b := pngFromCache(id); b != nil {
 		memIcons.Store(id, b)
+		return b, nil
 	}
-	return b, err
+	return nil, nil
 }
+
+// pngFromCache 只读磁盘缓存（不执行子进程），未命中返回 nil。
+func pngFromCache(id string) []byte {
+	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		return nil
+	}
+	if !bundleIDPattern.MatchString(id) {
+		return nil
+	}
+	dst, err := cachePath(id)
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	return data
+}
+
+// pngWarming 正在异步加载的图标 id 集合：并发去重，避免列表重建时重复派生子进程。
+var pngWarming sync.Map
+
+// WarmPNG 异步加载图标（后台执行 locateApp + sips），完成后回调通知 UI 刷新。
+// 渲染路径调用 PNG 未命中时由 UI 层触发此函数。
+func WarmPNG(id string) {
+	if _, ok := memIcons.Load(id); ok {
+		return
+	}
+	if pngFromCache(id) != nil {
+		return
+	}
+	if _, loading := pngWarming.LoadOrStore(id, struct{}{}); loading {
+		return
+	}
+	go func() {
+		defer pngWarming.Delete(id)
+		b, err := pngUncached(id)
+		if err == nil && b != nil {
+			memIcons.Store(id, b)
+			onPNGReadyMu.RLock()
+			cb := onPNGReady
+			onPNGReadyMu.RUnlock()
+			if cb != nil {
+				cb(id)
+			}
+		}
+	}()
+}
+
+// SetPNGReadyCallback 注册图标就绪回调（UI 刷新用）。
+func SetPNGReadyCallback(fn func(id string)) {
+	onPNGReadyMu.Lock()
+	onPNGReady = fn
+	onPNGReadyMu.Unlock()
+}
+
+var (
+	onPNGReadyMu sync.RWMutex
+	onPNGReady   func(id string)
+)
 
 // pngUncached 无缓存解析链路（macOS 入参为 bundle id；Windows 入参为 exe 绝对路径；Linux 入参为 _GTK_APPLICATION_ID 或 WM_CLASS class）。
 func pngUncached(bundleID string) ([]byte, error) {

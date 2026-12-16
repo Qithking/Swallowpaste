@@ -24,24 +24,25 @@ import (
 
 // newTestPopupState 构造仅含列表渲染所需字段的最小 PopupState。
 func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
-	// settingsSig 与 s 保持一致：buildContent 跟踪读取该信号（设置保存后整体重建），测试环境无 reloadSettings 写入路径
+	// settingsSig 为版本号信号：buildContent 跟踪读取该信号（设置保存后整体重建），测试环境无 reloadSettings 写入路径
 	s := settings.Settings{ShowAppIcons: false, PopupWidth: 350}
 	return &PopupState{
 		cx:       cx,
-		selector: base.NewSelection(cx, false),
+		selector: base.NewSelection(cx, true), // 与生产一致开多选（r132 ③ 批量用例直接 Toggle 构造选择态）
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
 		s:           s,
-		settingsSig: core.NewSignal(cx, s),
+		settingsSig: core.NewSignal(cx, 1),
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
 		panelNowH:       core.NewSignal[float64](cx, 0),
-		dark:            cx.Dark(),
 		items:           core.NewSignalFunc(cx, items, nil),
 		search:          core.NewSignal(cx, ""),
+		hint:            core.NewSignal(cx, ""),
 		preview:         core.NewSignal(cx, false),
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
+		iconBump:        core.NewSignal(cx, 0),     // sourceIcon 跟踪读取（单应用图标异步加载）
 		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
@@ -1572,5 +1573,283 @@ func TestImageBumpDebounced(t *testing.T) {
 	}
 	if st.pendingImageBump != 0 {
 		t.Fatalf("触发后 pendingImageBump = %d, want 0", st.pendingImageBump)
+	}
+}
+
+// ─── r132 ② 快捷删除 ───
+
+// deleteKeysTestApp 启动带按键绑定与两条文本条目的测试面板（裸 ⌫ 与清空历史入口用例）。
+func deleteKeysTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.s.ShowFooter = false
+		st.s.MaxItems = 50 // refresh 按 MaxItems 拉列表，零值会导致 LIMIT 0 空列表
+		st.store = history.OpenStore(20)
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目甲", Preview: "条目甲", Hash: "a", SourceApp: "com.example.editor"})
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目乙", Preview: "条目乙", Hash: "b", SourceApp: "com.example.editor"})
+		st.bindKeys(cx)
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Post(func() { st.refresh() })
+	app.Settle()
+	return app, st
+}
+
+// TestDeleteSelectedDeletesHighlighted 裸 ⌫/⌥⌫ 绑定的动作（r132 ②）：删除高亮条目。
+// 不走 app.Key：headless 下聚焦 Input 先于 keymap 消费退格（nsgotest steps_test #287），绑定理据由 core KeyNotEditing 语义保证。
+func TestDeleteSelectedDeletesHighlighted(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Post(func() { st.deleteSelected() })
+	app.Settle()
+
+	if left := len(st.store.ListMeta(10)); left != 1 {
+		t.Fatalf("删除动作应移除高亮条目，剩 %d 条", left)
+	}
+}
+
+// TestBackspaceYieldsToFocusedInput 裸 ⌫ 仅非编辑态生效（r132 ②）：搜索框聚焦时退格由 Input 消费，不删条目。
+func TestBackspaceYieldsToFocusedInput(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Focus("id:popup-search")
+	app.Key("backspace")
+	app.Settle()
+
+	if left := len(st.store.ListMeta(10)); left != 2 {
+		t.Fatalf("搜索框聚焦时 ⌫ 不应删条目，剩 %d 条", left)
+	}
+}
+
+// TestClearHistoryHeaderButton 清空历史入口：点击弹确认框，确认后清空未置顶条目。
+func TestClearHistoryHeaderButton(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Press("id:clearHistory")
+	app.Settle()
+	if len(app.Alerts()) != 1 {
+		t.Fatalf("清空历史入口应弹出确认对话框，got %d", len(app.Alerts()))
+	}
+	app.Answer(1)
+	app.Settle()
+	if left := len(st.store.ListMeta(10)); left != 0 {
+		t.Fatalf("确认后未置顶条目应为 0，got %d", left)
+	}
+}
+
+// TestIgnoredSourceAddRemove 忽略名单（r132 ①）：加入即命中去重、移除恢复，且持久化到磁盘。
+func TestIgnoredSourceAddRemove(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Post(func() { st.addIgnoredSourceApp("com.example.app") })
+	app.Settle()
+	if !st.IgnoredSource("com.example.app") {
+		t.Fatal("加入后应命中忽略名单")
+	}
+	if loaded := settings.Load(); len(loaded.IgnoredSourceApps) != 1 || loaded.IgnoredSourceApps[0] != "com.example.app" {
+		t.Fatalf("加入应持久化到磁盘，got %+v", loaded.IgnoredSourceApps)
+	}
+
+	app.Post(func() { st.addIgnoredSourceApp("com.example.app") })
+	app.Settle()
+	if loaded := settings.Load(); len(loaded.IgnoredSourceApps) != 1 {
+		t.Fatalf("重复加入不应产生重复条目，got %+v", loaded.IgnoredSourceApps)
+	}
+
+	app.Post(func() { st.removeIgnoredSourceApp("com.example.app") })
+	app.Settle()
+	if st.IgnoredSource("com.example.app") {
+		t.Fatal("移除后不应命中忽略名单")
+	}
+}
+
+// ─── r132 ① 右键菜单 / ③ 多选批量 ───
+
+// revealTestApp 构造带一条文件条目的面板（右键菜单「在 Finder 中显示」用例）。
+func revealTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.s.ShowFooter = false
+		st.s.MaxItems = 50
+		st.store = history.OpenStore(20)
+		st.store.Record(&history.Item{Kind: history.KindFile, Text: "/tmp/报告.txt", Files: []string{"/tmp/报告.txt"}, Preview: "报告.txt", Hash: "f1"})
+		st.bindKeys(cx)
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Post(func() { st.refresh() })
+	app.Settle()
+	return app, st
+}
+
+// selectTwoPost 多选前两条（批量菜单用例：多选交互由 List 原生提供，此处直接构造选择态）。
+func selectTwoPost(app *nsgotest.App, st *PopupState) {
+	app.Post(func() {
+		items := st.items.Get()
+		st.selector.Toggle(items[0].ID)
+		st.selector.Toggle(items[1].ID)
+	})
+	app.Settle()
+}
+
+// TestRowContextMenuDelete 右键行弹上下文菜单，「删除」移除该条目。
+func TestRowContextMenuDelete(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxDelete") {
+		t.Fatal("右键行应弹出上下文菜单（缺 id:ctxDelete）")
+	}
+
+	app.Press("id:ctxDelete")
+	app.Settle()
+
+	if left := len(st.store.ListMeta(10)); left != 1 {
+		t.Fatalf("右键菜单「删除」应移除该条目，剩 %d 条", left)
+	}
+}
+
+// TestRowContextMenuIgnoreSource 右键菜单「忽略来源应用」：把该条目来源加入名单并持久化。
+func TestRowContextMenuIgnoreSource(t *testing.T) {
+	app, _ := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxIgnoreSource") {
+		t.Fatal("带来源条目的右键菜单应含「忽略来源应用」")
+	}
+
+	app.Press("id:ctxIgnoreSource")
+	app.Settle()
+
+	if loaded := settings.Load(); len(loaded.IgnoredSourceApps) != 1 || loaded.IgnoredSourceApps[0] != "com.example.editor" {
+		t.Fatalf("「忽略来源应用」应加入名单，got %+v", loaded.IgnoredSourceApps)
+	}
+}
+
+// TestRowContextMenuRevealForFile 右键文件条目：「在 Finder 中显示」项存在（不点击，避免拉起进程）。
+func TestRowContextMenuRevealForFile(t *testing.T) {
+	app, _ := revealTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxReveal") {
+		t.Fatal("文件条目右键菜单应含「在 Finder 中显示」")
+	}
+}
+
+// TestRowContextMenuBatchDelete 多选批量（r132 ③）：选中两行后右键，菜单切批量项，「删除 N 条」删除全部选中。
+func TestRowContextMenuBatchDelete(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	selectTwoPost(app, st)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxBatchDelete") {
+		t.Fatal("多选后右键应切换批量菜单（缺 id:ctxBatchDelete）")
+	}
+
+	app.Press("id:ctxBatchDelete")
+	app.Settle()
+
+	if left := len(st.store.ListMeta(10)); left != 0 {
+		t.Fatalf("批量删除应清空两条选中条目，剩 %d 条", left)
+	}
+}
+
+// TestRowContextMenuBatchPin 多选批量置顶（r132 ③）：「置顶 N 条」一次置顶全部选中。
+func TestRowContextMenuBatchPin(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	selectTwoPost(app, st)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	app.Press("id:ctxBatchPin")
+	app.Settle()
+
+	for _, it := range st.store.ListMeta(10) {
+		if !it.Pinned {
+			t.Fatalf("批量置顶后条目 %s 应置顶", it.Preview)
+		}
+	}
+}
+
+// TestRowContextMenuBatchCopy 多选批量复制（r132 ③，决策：拼接且入库）：按列表顺序换行拼接为新文本条目入库。
+func TestRowContextMenuBatchCopy(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	selectTwoPost(app, st)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	app.Press("id:ctxBatchCopy")
+	app.Settle()
+
+	items := st.store.ListMeta(10)
+	if len(items) != 3 {
+		t.Fatalf("批量复制应拼接入库新条目（2 原条目 + 1 新条目），got %d", len(items))
+	}
+	if !strings.Contains(items[0].Text, "条目甲") || !strings.Contains(items[0].Text, "条目乙") {
+		t.Fatalf("拼接条目应含两条内容，got %q", items[0].Text)
+	}
+}
+
+// TestRowContextMenuBatchCopySkipsNonText 批量复制混合选区（r132 决策 b 补充）：文件条目跳过不拼接，底部提示跳过数量。
+func TestRowContextMenuBatchCopySkipsNonText(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Post(func() {
+		// 文件条目带 Text（文件名）：验证跳过按 Kind 判断而非 Text 是否为空
+		st.store.Record(&history.Item{Kind: history.KindFile, FilePath: "/tmp/设计稿.png", Text: "设计稿.png", Hash: "f"})
+		st.refresh()
+		sel := st.items.Get()
+		st.selector.Toggle(sel[0].ID)
+		st.selector.Toggle(sel[1].ID)
+		st.selector.Toggle(sel[2].ID)
+	})
+	app.Settle()
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	app.Press("id:ctxBatchCopy")
+	app.Settle()
+
+	items := st.store.ListMeta(10)
+	if len(items) != 4 {
+		t.Fatalf("批量复制应拼接入库 1 条新条目（3 原条目 + 1 新条目），got %d", len(items))
+	}
+	if !strings.Contains(items[0].Text, "条目甲") || !strings.Contains(items[0].Text, "条目乙") || strings.Contains(items[0].Text, "设计稿") {
+		t.Fatalf("拼接条目只应含两条文本，文件名不拼入，got %q", items[0].Text)
+	}
+	if got := st.hint.Get(); !strings.Contains(got, "跳过 1 条非文本") {
+		t.Fatalf("混合选区应提示跳过非文本条目，got %q", got)
+	}
+}
+
+// TestRowContextMenuQueueAdd 序列入队入口（r132 决策 a）：PasteQueue 开启时右键菜单提供「加入序列队列」，替代原 ⇧+单击。
+func TestRowContextMenuQueueAdd(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.Post(func() { st.s.PasteQueue = true })
+	app.Settle()
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxQueueAdd") {
+		t.Fatal("PasteQueue 开启时右键菜单应含「加入序列队列」")
+	}
+
+	app.Press("id:ctxQueueAdd")
+	app.Settle()
+	if len(st.queue) != 1 {
+		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue))
 	}
 }

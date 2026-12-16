@@ -68,7 +68,15 @@ func (p *PopupState) scheduleImageBump() {
 	if p.imageBumpTimer != nil {
 		return
 	}
-	p.imageBumpTimer = time.AfterFunc(100*time.Millisecond, func() { p.cx.Post(p.fireImageBump) })
+	gen := p.imageBumpGen
+	p.imageBumpTimer = time.AfterFunc(100*time.Millisecond, func() {
+		p.cx.Post(func() {
+			if gen != p.imageBumpGen {
+				return
+			}
+			p.fireImageBump()
+		})
+	})
 }
 
 // fireImageBump 统一触发一次 imgBump 递增（主循环内执行）。

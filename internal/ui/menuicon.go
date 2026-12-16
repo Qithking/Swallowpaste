@@ -9,19 +9,32 @@ import (
 	"image/png"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// ApplyMenuIcon 应用菜单栏图标设置：缓存应用图标 PNG 字节并按当前 MenuIcon 设置切换托盘图标。
-func (pp *PopupPanel) ApplyMenuIcon(tray *desktop.Tray, appIcon []byte) {
+// TrayIcons 亮/暗两版托盘应用图标字节对（main 内嵌资源，app.go 注入）。
+type TrayIcons struct {
+	Light []byte
+	Dark  []byte
+}
+
+// WatchMenuIcon 缓存托盘图标字节并监听系统外观变化，主题切换时按 MenuIcon 重新应用。
+func (pp *PopupPanel) WatchMenuIcon(cx *core.Scope, tray *desktop.Tray, icons TrayIcons) {
+	pp.ApplyMenuIcon(tray, icons)
+	cx.Effect(func() { pp.state.applyMenuIcon() })
+}
+
+// ApplyMenuIcon 缓存亮/暗托盘图标字节，并按当前 MenuIcon 与系统外观切换托盘图标。
+func (pp *PopupPanel) ApplyMenuIcon(tray *desktop.Tray, icons TrayIcons) {
 	if tray != nil {
 		pp.state.tray = tray
 	}
-	pp.state.trayAppIcon = appIcon
+	pp.state.trayIcons = icons
 	pp.state.applyMenuIcon()
 }
 
-// applyMenuIcon 按 MenuIcon 设置切换托盘图标（clipboard/scissors 为模板图标，默认 app 用应用图标）。
+// applyMenuIcon 按 MenuIcon 设置切换托盘图标（clipboard/scissors 为模板图标，默认 app 按系统外观选亮/暗图标）。
 func (p *PopupState) applyMenuIcon() {
 	if p.tray == nil {
 		return
@@ -32,8 +45,12 @@ func (p *PopupState) applyMenuIcon() {
 	case "scissors":
 		p.tray.SetIcon(scissorsTrayIconPNG(), true)
 	default: // "app"
-		if len(p.trayAppIcon) > 0 {
-			p.tray.SetIcon(p.trayAppIcon, false)
+		icon := p.trayIcons.Light
+		if p.cx.Dark() {
+			icon = p.trayIcons.Dark
+		}
+		if len(icon) > 0 {
+			p.tray.SetIcon(icon, false)
 		}
 	}
 }

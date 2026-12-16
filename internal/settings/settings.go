@@ -2,6 +2,7 @@
 package settings
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -101,6 +102,12 @@ type Settings struct {
 	IgnoreEvents bool `yaml:"ignore_events"`
 	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
+	// IgnoredSourceApps 忽略来源应用名单（r132 ①）：名单内来源应用的复制不入库（§13.5 隐私）。
+	IgnoredSourceApps []string `yaml:"ignored_source_apps"`
+	// IgnoredPasteboardTypes 忽略剪贴板生成器类型清单（r139）：原始类型名命中的复制在提取前整条不入库。
+	IgnoredPasteboardTypes []string `yaml:"ignored_pasteboard_types"`
+	// IgnoredPatterns 忽略内容正则清单（r139）：文本条目匹配文本、文件条目匹配全部路径，命中不入库。
+	IgnoredPatterns []string `yaml:"ignored_patterns"`
 	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
 	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
 	// ClearHistoryDays 退出清除历史的天数阈值：清除超过 N 天的未置顶条目；0=全部清除（默认 1）。
@@ -154,6 +161,8 @@ func Default() Settings {
 
 		// §13.5 Advanced 默认值
 		ClearHistoryDays: 1,
+		// 忽略剪贴板生成器类型默认清单（r139，对齐 Maccy）：瞬态类型不入库
+		IgnoredPasteboardTypes: []string{"de.petermaurer.TransientPasteboardType", "com.typeit4me.clipping"},
 	}
 }
 
@@ -166,28 +175,61 @@ func configPath() string {
 	return filepath.Join(dir, "swallowpaste", "settings.yaml")
 }
 
-// Load 从磁盘读取设置，失败回退默认值。
+// Load 从磁盘读取设置，失败回退默认值。解析失败时备份坏文件，避免下次保存把默认值写回覆盖用户配置。
 func Load() Settings {
 	s := Default()
 	path := configPath()
 	data, err := os.ReadFile(path)
-	if err == nil {
-		_ = yaml.Unmarshal(data, &s) // 解析错误忽略，用默认值
+	if err != nil {
+		return s // 文件不存在：返回默认值
+	}
+	if err := yaml.Unmarshal(data, &s); err != nil {
+		// 解析失败：备份坏文件，保留原文件不覆盖（下次保存时用户可恢复）
+		if backup := path + ".corrupt"; os.WriteFile(backup, data, 0o600) == nil {
+			fmt.Fprintf(os.Stderr, "swallowpaste: 设置文件解析失败，已备份到 %s\n", backup)
+		}
+		return Default() // 返回默认值，但不覆盖磁盘上的坏文件
 	}
 	return s
 }
 
-// Save 将设置写入磁盘。
+// Save 将设置原子写入磁盘：先写临时文件，再 rename 替换，避免进程被杀/断电留下半截文件。
+// 覆盖前若盘上文件已损坏且尚无备份，先备份到 .corrupt 防止损坏内容丢失。
 func Save(s Settings) error {
 	path := configPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	if cur, err := os.ReadFile(path); err == nil {
+		var probe Settings
+		if yaml.Unmarshal(cur, &probe) != nil {
+			if _, statErr := os.Stat(path + ".corrupt"); os.IsNotExist(statErr) {
+				if os.WriteFile(path+".corrupt", cur, 0o600) == nil {
+					fmt.Fprintf(os.Stderr, "swallowpaste: 设置文件损坏，覆盖前已备份到 %s\n", path+".corrupt")
+				}
+			}
+		}
+	}
 	data, err := yaml.Marshal(s)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	// 写临时文件后原子 rename
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // 清理临时文件（rename 后已不存在）
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// os.CreateTemp 固定 0600 权限（不经 umask），无需额外 Chmod
+	return os.Rename(tmpName, path)
 }
 
 // Hotkey 返回全局快捷键字符串（desktop.RegisterHotKey 用）。

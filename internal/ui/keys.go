@@ -170,6 +170,10 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 
 	// 删除快捷键（默认 ⌥⌫）：删除高亮条目（§12.2）；bindKeys 仅在 NewPopupPanel 时执行一次，修改后重启生效
 	panelCx.OnKeyWith(hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace"), core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSelected() })
+	// 裸 ⌫（r132 ②，KeyNotEditing）：仅非编辑态生效——搜索框聚焦时按键让位 Input 正常退格（光标保真），非聚焦时删高亮条目。删除快捷键自定义为裸 ⌫ 时不重复注册（同键绑定会都执行）
+	if hotkeyOrDefault(p.s.DeleteHotkey, "alt+backspace") != "backspace" {
+		panelCx.OnKeyWith("backspace", core.KeyOptions{When: core.KeyNotEditing}, p.deleteSelected)
+	}
 	// 置顶快捷键（默认 ⌥P）：置顶/取消置顶（§12.2）
 	panelCx.OnKeyWith(hotkeyOrDefault(p.s.PinHotkey, "alt+p"), core.KeyOptions{When: core.KeyAlways}, func() { p.togglePinSelected() })
 
@@ -228,6 +232,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	// ⌘Q：退出应用（§12.4），退出前按设置清理历史/系统剪贴板
 	panelCx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
 		p.quitCleanup()
+		p.CloseStore()
 		desktop.RequestQuit(cx)
 	})
 	// ⌘⌥⌫：清除未置顶条目（§12.4）

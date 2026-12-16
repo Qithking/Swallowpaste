@@ -123,7 +123,7 @@ func TestStartPollerEventIngestDedup(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -157,7 +157,7 @@ func TestStartPollerPausedSkips(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -170,5 +170,48 @@ func TestStartPollerPausedSkips(t *testing.T) {
 	}
 	if items := store.List(10); len(items) != 0 {
 		t.Fatalf("暂停记录时 store 应为空，got %+v", items)
+	}
+}
+
+// TestStartPollerIgnoreSourceSkips 来源应用命中忽略名单时整批不入库（r132 ①），
+// 且不污染判重基线：名单移除后同内容可正常入库。
+func TestStartPollerIgnoreSourceSkips(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	ignored := atomic.Bool{}
+	ignored.Store(true)
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil,
+			func(string) bool { return ignored.Load() }, nil, nil, nil)
+		return nil
+	})
+
+	app.Post(func() { cx.SetClipboard("被忽略的内容") })
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 0 {
+		t.Fatalf("命中忽略名单的来源不应入库，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 0 {
+		t.Fatalf("命中忽略名单时 store 应为空，got %+v", items)
+	}
+
+	// 名单移除后同内容可入库（忽略分支未更新 lastHash 判重基线）；重新写剪贴板使序列号变化过门控
+	ignored.Store(false)
+	app.Post(func() { cx.SetClipboard("被忽略的内容") })
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("名单移除后同内容应可入库，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 1 || items[0].Text != "被忽略的内容" {
+		t.Fatalf("名单移除后应入库 1 条，got %+v", items)
 	}
 }

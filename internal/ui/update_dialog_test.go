@@ -6,6 +6,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -115,15 +116,16 @@ func newUpdateTestPopupState(cx *core.Scope) *PopupState {
 		cx:              cx,
 		selector:        base.NewSelection(cx, false),
 		s:               s,
-		settingsSig:     core.NewSignal(cx, s),
+		settingsSig:     core.NewSignal(cx, 1),
 		panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		panelNowH:       core.NewSignal[float64](cx, 0),
-		dark:            cx.Dark(),
 		items:           core.NewSignalFunc(cx, []history.Item{}, nil),
 		search:          core.NewSignal(cx, ""),
+		hint:            core.NewSignal(cx, ""),
 		preview:         core.NewSignal(cx, false),
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false),
+		iconBump:        core.NewSignal(cx, 0),
 		imgBump:         core.NewSignal(cx, 0),
 		imgCache:        newImageCache(imageCacheMax),
 		updResult:       core.NewSignal(cx, updateResult{}),
@@ -209,6 +211,10 @@ func TestUpdateDialogAppears(t *testing.T) {
 	if app.Exists("text:安装并重启") {
 		t.Fatal("下载完成前不应显示「安装并重启」按钮")
 	}
+	// r134：初始 phaseIdle 不展示下载大小（点击「更新」后才出现）
+	if app.Exists("text:" + updateSizeText()) {
+		t.Fatal("初始不应显示下载大小")
+	}
 }
 
 // TestUpdateDialogStartButton 点击「更新」按钮才开始下载，完成后进入 phaseReady
@@ -229,6 +235,18 @@ func TestUpdateDialogStartButton(t *testing.T) {
 	if !app.Exists("text:安装并重启") {
 		t.Fatal("下载完成后应显示「安装并重启」按钮")
 	}
+	// r134：点击「更新」进入下载流程后才展示下载大小与进度条
+	if !app.Exists("text:" + updateSizeText()) {
+		t.Fatal("下载开始后应显示下载大小")
+	}
+	if !app.Exists("text:下载完成，点击「安装并重启」继续") {
+		t.Fatal("下载完成后应显示进度区域文本")
+	}
+}
+
+// updateSizeText 测试期望的下载大小行文本（fixture asset Size=14000000）。
+func updateSizeText() string {
+	return fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, 14000000))
 }
 
 // TestCancelDownload 下载中点「取消」应真正中断下载 goroutine 并回到

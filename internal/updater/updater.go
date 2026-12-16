@@ -215,7 +215,8 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 		return "", fmt.Errorf("下载返回 %d", resp.StatusCode)
 	}
 	total := resp.ContentLength
-	dst := filepath.Join(os.TempDir(), filename)
+	// 临时路径加随机后缀，避免并发下载同文件名互相截断
+	dst := filepath.Join(os.TempDir(), fmt.Sprintf("%s.%d", filename, time.Now().UnixNano()))
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err

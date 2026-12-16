@@ -44,12 +44,19 @@ func main() {
 	if err := yaml.Unmarshal(nsgoManifestYAML, &m); err == nil && m.Version != "" {
 		ui.SetEmbeddedVersion(m.Version)
 	}
-	// 调试日志输出到文件（macOS GUI 应用 stderr 不到统一日志系统）
+	// 调试日志输出到文件（macOS GUI 应用 stderr 不到统一日志系统），退出时关闭句柄
+	var debugLogFile *os.File
 	if logDir := filepath.Join(os.Getenv("HOME"), "Library", "Logs"); logDir != "" {
 		if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			log.SetOutput(f)
+			debugLogFile = f
 		}
 	}
+	defer func() {
+		if debugLogFile != nil {
+			_ = debugLogFile.Close()
+		}
+	}()
 	// GC 目标压半：heap 上限减半换 GC 稍频繁（托盘应用 CPU 富余），配合 GODEBUG=madvdontneed=1 降低常驻内存
 	debug.SetGCPercent(50)
 	// HideDock 使应用不出现在 Dock（等价 LSUIElement=true），纯托盘应用
@@ -61,8 +68,11 @@ func main() {
 		// 文档第 13 项：settings 开关 + 平台实现；nsgo 已封装三平台 API。
 		desktop.SetLaunchAtLogin(cx, s.LaunchAtLogin)
 
-		// 打开历史库
+		// 打开历史库：打开失败降级内存库时记录原因，供关于页提示
 		store := history.OpenStore(s.MaxItems)
+		if warn := store.OpenWarning(); warn != "" {
+			log.Printf("历史库降级: %s", warn)
+		}
 
 		// 所有窗口关闭后保持运行（托盘应用）
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
@@ -82,10 +92,10 @@ func main() {
 		// 预热应用图标扫描表：优先毫秒级读持久化 JSON，否则后台全盘扫描不阻塞主线程
 		appicon.Warmup()
 
-		// 启动剪贴板轮询器：有新条目入库后刷新面板列表
-		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext)
+		// 启动剪贴板轮询器：有新条目入库后刷新面板列表；忽略回调（来源应用/生成器类型/内容正则）读最新名单
+		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource, panel.IgnoredTypes, panel.IgnoredContent, panel.CheckIntervalMS)
 
-		// 按系统外观选择托盘图标
+		// 按系统外观选择托盘图标（初始值，后续由 WatchMenuIcon 监听主题变化自动更新）
 		icon := trayIconLight
 		if cx.Dark() {
 			icon = trayIconDark
@@ -110,23 +120,13 @@ func main() {
 		// 应用主图标注入关于窗口
 		panel.SetAboutIcon(appIcon)
 
-		// 应用菜单栏图标设置并缓存亮暗适配后的应用图标字节供切换回「应用图标」用
-		panel.ApplyMenuIcon(tray, icon)
+		// 应用菜单栏图标设置并监听系统主题变化（主题切换时按 MenuIcon 重新应用）
+		panel.WatchMenuIcon(cx, tray, ui.TrayIcons{Light: trayIconLight, Dark: trayIconDark})
 
 		// 暂停状态变化时更新托盘 Tooltip（禁用态提示）
-		baseTooltip := "Swallowpaste — clipboard history"
-		panel.UpdateTrayIcon(tray, baseTooltip)
+		panel.UpdateTrayIcon(tray, "Swallowpaste — clipboard history")
 
-		// 注册全局热键（默认 ⇧⌘C）回调驱动 toggle/cycle 状态机
-		desktop.RegisterHotKey(cx, s.Hotkey(), func() {
-			panel.OnHotKey()
-		})
-
-		// 序列粘贴触发键（r108 ⑧）：开启序列粘贴时注册，队列非空粘贴下一条，空时唤起面板收集
-		if s.PasteQueue {
-			desktop.RegisterHotKey(cx, s.PasteQueueHotkey, func() {
-				panel.PasteQueueNext()
-			})
-		}
+		// 注册全局热键；设置变更时由 reloadSettings 触发运行时重注册，失败状态经托盘/关于页提示
+		panel.RegisterHotkeys(cx)
 	}, nsgo.HideDock())
 }

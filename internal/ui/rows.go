@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
@@ -163,36 +164,104 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 
 	row := p.rowView(children, p.hoverFollow(it), it.ID)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试选择器挂载点：popup_reactive_test 经 id:row-N 悬停/按下
-	// 单击行直接复制并关闭面板：base.List 桌面语义单击仅选中，行 View OnPress 补上单击复制
-	row.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
-	return row
+	// 单击行直接复制并关闭面板：base.List 桌面语义单击仅选中，行 View OnPress 补上单击复制；修饰键按住时跳过（⌘ 点选/⇧ 连选由 List 原生处理，r132 ③）
+	row.OnPress = p.rowCopyOnPress(cx, it)
+	return p.withContextMenu(cx, it, row)
 }
 
-// withRowCopy 给文件行/图片行附加单击复制（与文字行一致）。
+// rowCopyOnPress 行单击复制回调（文字/文件/图片行共用）：修饰键按住时让位 List 原生点选/连选（r132 ③）。
+func (p *PopupState) rowCopyOnPress(cx *core.Scope, it history.Item) func(core.PressEvent) {
+	return func(e core.PressEvent) {
+		if e.Modifiers.Platform || e.Modifiers.Control || e.Modifiers.Shift {
+			return
+		}
+		p.rowCopyAction(cx, it)
+	}
+}
+
+// withRowCopy 给文件行/图片行附加单击复制（与文字行一致）并挂右键菜单（r132 ①）。
 func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node) core.Node {
 	if v, ok := row.(core.View); ok {
-		v.OnPress = func(e core.PressEvent) { p.rowCopyAction(cx, it) }
+		v.OnPress = p.rowCopyOnPress(cx, it)
 		v.Style.Cursor = core.CursorPointer
-		return v
+		return p.withContextMenu(cx, it, v)
 	}
 	return row
 }
 
-// rowCopyAction 单击行执行动作：默认复制；PasteQueue 开启且按住 ⇧ 时加入序列队列（r108 ⑧），入队保留面板与搜索继续点选。非入队动作后清空搜索词并关闭面板；测试环境 panel 为 nil 时跳过关闭。
+// rowCopyAction 单击行执行动作：复制；复制后清空搜索词并关闭面板；测试环境 panel 为 nil 时跳过关闭。序列入队改由右键菜单提供（r132 决策 a：⇧ 单击让位范围连选）。
 func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 	target := it
-	act := actionCopy
-	if p.s.PasteQueue && core.KeyHeld(cx, "shift") {
-		act = actionQueueAdd
-	}
-	p.performAction(cx, &target, act)
-	if act == actionQueueAdd {
-		return
-	}
+	p.performAction(cx, &target, actionCopy)
 	p.search.Set("")
 	if p.panel != nil {
 		p.panel.Hide()
 	}
+}
+
+// ─── 右键上下文菜单（r132 ① / ③）───
+
+// withContextMenu 给行包一层右键上下文菜单（r132 ①）。菜单项经 Dynamic 延迟到菜单打开时构建：
+// 行渲染期不读选择状态（selector.Len/Has 为跟踪读取），避免悬停/⌘ 点选的版本号变更触发全行重建（r96 闪动回归）。
+func (p *PopupState) withContextMenu(cx *core.Scope, it history.Item, row core.View) core.Node {
+	return nsgoui.ContextMenu{
+		Trigger: row,
+		Children: []core.Node{core.Dynamic(func(openCx *core.Scope) core.Node {
+			return core.Group(p.rowMenuItems(openCx, it))
+		})},
+	}
+}
+
+// rowMenuItems 行右键菜单项：选中该行且多选时切换批量菜单（r132 ③），否则提供单条操作。
+func (p *PopupState) rowMenuItems(cx *core.Scope, it history.Item) []core.Node {
+	if p.selector.Len() > 1 && p.selector.Has(it.ID) {
+		return p.batchMenuItems(cx)
+	}
+	items := []core.Node{
+		nsgoui.MenuItem{TestID: "ctxCopy", Text: "复制", OnSelect: func() { p.rowCopyAction(cx, it) }},
+		nsgoui.MenuItem{TestID: "ctxPin", Text: pinLabel(it), OnSelect: func() {
+			if err := p.store.TogglePin(it.ID); err != nil {
+				p.reportStoreErr("切换置顶", err)
+				return
+			}
+			p.refresh()
+		}},
+	}
+	if p.s.PasteQueue {
+		items = append(items, nsgoui.MenuItem{TestID: "ctxQueueAdd", Text: "加入序列队列", OnSelect: func() { p.queueAdd(it) }})
+	}
+	if it.Kind == history.KindFile && len(it.Paths()) > 0 {
+		items = append(items, nsgoui.MenuItem{TestID: "ctxReveal", Text: revealLabel(), OnSelect: func() { revealItem(it) }})
+	}
+	if it.SourceApp != "" {
+		items = append(items, nsgoui.MenuItem{TestID: "ctxIgnoreSource", Text: "忽略来源应用", OnSelect: func() { p.addIgnoredSourceApp(it.SourceApp) }})
+	}
+	items = append(items, nsgoui.MenuItem{TestID: "ctxDelete", Text: "删除", Variant: nsgoui.MenuItemDanger, OnSelect: func() {
+		if err := p.store.Delete(it.ID); err != nil {
+			p.reportStoreErr("删除", err)
+			return
+		}
+		p.refresh()
+	}})
+	return items
+}
+
+// batchMenuItems 多选批量菜单项（r132 ③）：作用于全部选中条目。
+func (p *PopupState) batchMenuItems(cx *core.Scope) []core.Node {
+	n := p.selector.Len()
+	return []core.Node{
+		nsgoui.MenuItem{TestID: "ctxBatchCopy", Text: fmt.Sprintf("复制并拼接 %d 条", n), OnSelect: func() { p.batchCopySelected(cx) }},
+		nsgoui.MenuItem{TestID: "ctxBatchPin", Text: fmt.Sprintf("置顶 %d 条", n), OnSelect: func() { p.batchPinSelected() }},
+		nsgoui.MenuItem{TestID: "ctxBatchDelete", Text: fmt.Sprintf("删除 %d 条", n), Variant: nsgoui.MenuItemDanger, OnSelect: func() { p.batchDeleteSelected() }},
+	}
+}
+
+// pinLabel 置顶菜单文案：按条目当前置顶状态切换。
+func pinLabel(it history.Item) string {
+	if it.Pinned {
+		return "取消置顶"
+	}
+	return "置顶"
 }
 
 // buildFileRow 创建文件条目行：[来源图标] file:/// 全路径（多文件用「，」连接，超长按前段+...+后段截断）；混合条目分两行（上行文本，下行路径）。
@@ -400,8 +469,10 @@ func (p *PopupState) imageData(it history.Item) []byte {
 }
 
 // sourceIcon 返回来源应用图标节点（16pt）；设置关闭返回 nil；找不到图标返回默认占位图标使行左缘对齐。
+// 缓存未命中时触发异步加载（WarmPNG），完成后经 iconBump 信号刷新；渲染路径绝不执行子进程。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
-	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
+	p.iconReady.Get()  // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
+	p.iconBump.Get()   // 跟踪读取：单应用图标异步加载完成时触发行重渲染
 	if !p.s.ShowAppIcons {
 		return nil
 	}
@@ -412,6 +483,7 @@ func (p *PopupState) sourceIcon(it history.Item) core.Node {
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
 		}
+		appicon.WarmPNG(it.SourceApp) // 异步加载，完成后回调刷新
 	}
 	// 默认占位图标（16pt，与其他行对齐）
 	return core.Icon{

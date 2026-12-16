@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/history"
 )
@@ -23,7 +24,7 @@ func TestPanelTintMoreTransparent(t *testing.T) {
 	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
 		t.Fatalf("亮色衬底透明度应约 0.92（默认），got %.3f", a)
 	}
-	st.dark = true
+	st.cx.SetAppearance(core.AppearanceDark)
 	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
 		t.Fatalf("暗色衬底透明度应约 0.92（默认），got %.3f", a)
 	}
@@ -205,6 +206,10 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	textRow := st.buildRow(st.cx, testItem(1, "条目甲"), 0)
+	// r132 ①：buildRow 经 ContextMenu 包装，行 View 在 Trigger 内
+	if m, ok := textRow.(nsgoui.ContextMenu); ok {
+		textRow = m.Trigger
+	}
 	if v, ok := textRow.(core.View); !ok || v.OnMouseMove == nil {
 		t.Fatal("文本行应挂 OnMouseMove 回调")
 	}
