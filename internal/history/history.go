@@ -145,6 +145,10 @@ func (s *Store) migrate() {
 
 // hasColumn 报告表是否存在指定列（旧库迁移用）。
 func (s *Store) hasColumn(table, column string) bool {
+	// table 来自代码内常量，仍加白名单防护防注入
+	if !isValidIdentifier(table) {
+		return false
+	}
 	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return false
@@ -259,6 +263,19 @@ func (s *Store) decBytes(b []byte) []byte {
 // now 返回当前 Unix 毫秒时间。
 func now() int64 { return time.Now().UnixMilli() }
 
+// isValidIdentifier 报告 s 是否为合法 SQLite 标识符（字母数字下划线，防 PRAGMA 注入）。
+func isValidIdentifier(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // joinPaths 把路径列表序列化为入库文本（\n 分隔）。
 func joinPaths(paths []string) string { return strings.Join(paths, "\n") }
 
@@ -298,9 +315,9 @@ func (s *Store) Record(it *Item) (int64, error) {
 	}
 	id, _ := res.LastInsertId()
 
-	// 裁剪超额未置顶条目（保留置顶与最近 max 条）
+	// 裁剪超额未置顶条目（保留置顶与最近 max 条）；id DESC 为同毫秒写入的稳定次序（时钟粒度竞态）
 	s.db.Exec(`DELETE FROM items WHERE id IN (
-		SELECT id FROM items WHERE pinned = 0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?
+		SELECT id FROM items WHERE pinned = 0 ORDER BY updated_at DESC, id DESC LIMIT -1 OFFSET ?
 	)`, s.max)
 	return id, nil
 }
@@ -327,7 +344,7 @@ func (s *Store) List(limit int) []Item {
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
-		FROM items ORDER BY pinned DESC, updated_at DESC LIMIT ?`, limit)
+		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}
@@ -381,7 +398,7 @@ func (s *Store) ListMeta(limit int) []Item {
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
-		FROM items ORDER BY pinned DESC, updated_at DESC LIMIT ?`, limit)
+		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}

@@ -710,6 +710,11 @@ rerun_latest_action() {
 }
 
 # ─── 推送分支内容到远程 main ───
+# 分支相对远程 main 的提交列表（合并前展示与合并信息共用）
+branch_commit_list() {
+    git log --oneline --no-decorate "refs/remotes/$1/main..$2" 2>/dev/null | sed 's/^/- /'
+}
+
 push_branch_to_main() {
     echo ""
     echo "=== 推送分支内容到远程 main 分支 ==="
@@ -763,6 +768,11 @@ push_branch_to_main() {
     # 场景 3: fast-forward
     if git merge-base --is-ancestor "refs/remotes/$remote_name/main" "$branch"; then
         echo_info "远程 main 落后于 $branch，fast-forward 推送..."
+        commits=$(branch_commit_list "$remote_name" "$branch")
+        if [ -n "$commits" ]; then
+            echo_info "本次同步到 main 的提交:"
+            echo "$commits"
+        fi
         if git push "$remote_name" "$branch:main"; then
             echo_success "远程 main 已同步到 $branch!"
             return 0
@@ -779,7 +789,18 @@ push_branch_to_main() {
             return 1
         fi
         echo_info "分支已分叉，调用 GitHub API 远程合并 $branch -> main..."
-        if merge_output=$(gh api -X POST "repos/$REPO_NAME/merges" -f base=main -f head="$branch" 2>&1); then
+        # 合并提交信息=分支提交列表：main 上的合并记录保留本次更新内容，发布时可查看
+        branch_log=$(branch_commit_list "$remote_name" "$branch")
+        merge_msg="Merge branch '$branch' into main"
+        if [ -n "$branch_log" ]; then
+            echo_info "本次将合并到 main 的提交:"
+            echo "$branch_log"
+            merge_msg="Merge branch '$branch' into main
+
+本次合并包含的提交:
+$branch_log"
+        fi
+        if merge_output=$(gh api -X POST "repos/$REPO_NAME/merges" -f base=main -f head="$branch" -f commit_message="$merge_msg" 2>&1); then
             echo_success "GitHub API 远程合并完成: $branch 已合并到 main!"
             return 0
         fi

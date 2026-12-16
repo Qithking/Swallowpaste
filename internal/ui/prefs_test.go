@@ -66,6 +66,23 @@ func TestPrefsToggleSwitch(t *testing.T) {
 	}
 }
 
+// TestPastePermissionIndicator 验证：授权状态信号驱动指示控件——未授权渲染「去授权」按钮，已授权切换为绿点（按钮消失）。不点击按钮（OnPress 会真实执行系统授权引导）。
+func TestPastePermissionIndicator(t *testing.T) {
+	app, prefs := newPrefsTestApp(t)
+
+	prefs.pastePermitted.Set(pastePermDenied)
+	app.Settle()
+	if !app.Exists("id:prefs-paste-permission") {
+		t.Fatal("未授权时应显示「去授权」按钮")
+	}
+
+	prefs.pastePermitted.Set(pastePermGranted)
+	app.Settle()
+	if app.Exists("id:prefs-paste-permission") {
+		t.Fatal("已授权时应切换为绿点指示（按钮消失）")
+	}
+}
+
 // TestHotkeyRecorderCaptures 验证：点击录制控件进入录制态，按下组合键自动捕获并立即保存，随后退出录制态。
 func TestHotkeyRecorderCaptures(t *testing.T) {
 	app, prefs := newPrefsTestApp(t)

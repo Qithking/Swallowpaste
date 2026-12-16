@@ -178,10 +178,17 @@ func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node)
 	return row
 }
 
-// rowCopyAction 单击行直接复制该条目内容（actionCopy），随后清空搜索词并关闭面板；测试环境 panel 为 nil 时跳过关闭。
+// rowCopyAction 单击行执行动作：默认复制；PasteQueue 开启且按住 ⇧ 时加入序列队列（r108 ⑧），入队保留面板与搜索继续点选。非入队动作后清空搜索词并关闭面板；测试环境 panel 为 nil 时跳过关闭。
 func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 	target := it
-	p.performAction(cx, &target, actionCopy)
+	act := actionCopy
+	if p.s.PasteQueue && core.KeyHeld(cx, "shift") {
+		act = actionQueueAdd
+	}
+	p.performAction(cx, &target, act)
+	if act == actionQueueAdd {
+		return
+	}
 	p.search.Set("")
 	if p.panel != nil {
 		p.panel.Hide()

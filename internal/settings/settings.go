@@ -25,6 +25,12 @@ type Settings struct {
 	PasteAutomatically bool `yaml:"paste_automatically"`
 	// PasteWithoutFormatting 粘贴时去除格式。
 	PasteWithoutFormatting bool `yaml:"paste_without_formatting"`
+	// CopyAsPlainText 复制条目时只写纯文本（混合条目剥离文件引用，r108 ⑦，默认关）。
+	CopyAsPlainText bool `yaml:"copy_as_plain_text"`
+	// PasteQueue 启用序列粘贴模式（r108 ⑧，默认关）：Shift+点击条目加入队列，触发键逐条粘贴。
+	PasteQueue bool `yaml:"paste_queue"`
+	// PasteQueueHotkey 序列粘贴触发键（默认 ⇧⌘V）：队列非空时每次触发粘贴下一条，空时唤起面板收集。
+	PasteQueueHotkey string `yaml:"paste_queue_hotkey"`
 	// ShowTitle 搜索框前显示应用标题。
 	ShowTitle bool `yaml:"show_title"`
 	// ShowFooter 显示底部栏。
@@ -125,6 +131,7 @@ func Default() Settings {
 		PinHotkey:           "alt+p",
 		DeleteHotkey:        "alt+backspace",
 		PreviewHotkey:       "ctrl+space",
+		PasteQueueHotkey:    "shift+cmd+v",
 
 		// §13.2 Appearance 默认值
 		Theme:              "system",
@@ -180,7 +187,7 @@ func Save(s Settings) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	return os.WriteFile(path, data, 0o600)
 }
 
 // Hotkey 返回全局快捷键字符串（desktop.RegisterHotKey 用）。

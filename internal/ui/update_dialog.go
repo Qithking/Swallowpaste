@@ -24,6 +24,13 @@ const (
 )
 
 // updateDialogState 更新窗口状态（updateWin 非 nil 且窗口未关闭时存在）。
+// updateWinMaxH 更新窗口内容区高上限：短说明窗口随内容收紧无留白，长说明由说明区
+// MaxHeight 200 + 内部滚动承载，窗口最高 400（r91/r99/r122）
+const updateWinMaxH = 400
+
+// updateNotesMaxH 更新说明区最大高度（长文本时内部滚动，短文本时自适应收紧）。
+const updateNotesMaxH = 200
+
 type updateDialogState struct {
 	phase    *core.Signal[updatePhase] // 当前阶段
 	progress *core.Signal[float64]     // 下载进度 0.0~1.0
@@ -34,7 +41,7 @@ type updateDialogState struct {
 	info    *updater.ReleaseInfo // 发布信息
 	asset   updater.Asset        // 选中的下载资产
 	tmpFile string               // 下载的临时文件路径
-	winH    float64              // 当前窗口高（内容根 OnLayout 回填，同值去重收敛反馈环，r99）
+	winH    float64              // 当前窗口内容区高（OnLayout 回填去重 + chrome 校准锚点，初始为 OpenWindow 的 Height）
 }
 
 // newUpdateDialogState 从发布信息初始化更新窗口状态（默认 phaseIdle：不自动下载）。
@@ -65,10 +72,12 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 		return
 	}
 	p.ensureUpdateDialog(info)
+	// winH 初始为 OpenWindow 的 Height（内容区高），resizeUpdateWin 用 Frame.Height - winH 实测 chrome（r120）
+	p.updateDialog.winH = updateWinMaxH
 	p.updateWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
 		Title:       "软件更新",
 		Width:       440,
-		Height:      400, // r91：更新说明完整显示需要更高窗口（说明区 MaxHeight 200 + 滚动）
+		Height:      updateWinMaxH, // 初始用上限高，OnLayout 回填后立即收紧
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, p.buildUpdateWindowContent)
 	// 用户点标题栏关闭：取消下载并清理状态（与 closeUpdateDialog 同口径）。
@@ -81,21 +90,32 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 	})
 }
 
-// resizeUpdateWin 按内容实测高调整更新窗口高度（内容根 OnLayout 回调，r99）：
-// 说明短时窗口随内容收紧（消除取消按钮下方留白）；长说明由说明区 MaxHeight 200 钳制，
-// 窗口最高 ≈ 400（r91 语义不变）。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
+// resizeUpdateWin 按内容实测高调整更新窗口高度（内层内容列 OnLayout 回调，r99/r120/r122）：
+// 说明短时窗口随内容收紧（消除按钮下方留白）；长说明由说明区 MaxHeight 钳制，
+// 窗口最高 400。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
 // cx 必须是更新窗口内容作用域：Frame/SetWindowFrame 操作该作用域对应的窗口。
 func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 	if p.updateDialog == nil || h <= 0 {
 		return
 	}
+	// 钳制到设计上限：长说明由说明区 MaxHeight + 内部滚动承载
+	if h > updateWinMaxH {
+		h = updateWinMaxH
+	}
 	ud := p.updateDialog
 	if ud.winH == h {
 		return
 	}
-	ud.winH = h
 	f := desktop.Frame(cx)
-	f.Height = core.Points(h)
+	// SetWindowFrame 的 Height 是整窗高（含系统标题栏），winH 记的是内容区高：
+	// 差值即 chrome，回填须补上，否则真机每轮矮一个标题栏单调收缩塌陷（r120）；
+	// desktop.TitleBar 仅对 Hidden 标题栏有效，标准窗口返回 0 不能用
+	chrome := f.Height - core.Points(ud.winH)
+	if chrome < 0 {
+		chrome = 0 // Frame 未就绪时兜底防负
+	}
+	ud.winH = h
+	f.Height = core.Points(h) + chrome
 	desktop.SetWindowFrame(cx, f)
 }
 
@@ -259,18 +279,18 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 		},
 	}
 
-	// 更新说明（完整显示，超长滚动——r91 去掉 200 字符截断省略号）
+	// 更新说明（完整显示，超长由 MaxHeight 200 + 滚动承载——r122 恢复 MaxHeight 钳制）
 	notes := ud.info.Body
 	var notesRow core.Node
 	if notes != "" {
 		notesRow = core.View{
 			Style: core.Style{
 				Padding: core.All(8), BorderWidth: 1, BorderColor: p.borderColor(),
-				CornerRadius: core.Points(8), MaxHeight: core.Pt(200),
+				CornerRadius: core.Points(8),
+				MaxHeight:    core.Pt(updateNotesMaxH), // r122：钳制说明区高度，短文本自适应收紧，长文本内部滚动
 			},
 			Children: []core.Node{
 				core.Scroll{
-					Style: core.Style{FlexGrow: 1},
 					Children: []core.Node{
 						core.Text{
 							Content: notes,
@@ -419,26 +439,36 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 		sizeText = fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, ud.asset.Size))
 	}
 
+	// 外层 View 作为窗口根节点（被 stretch 填满窗口内容区），
+	// 内层内容列的 OnLayout 报告内容固有高（Column 主轴按内容排列，不被 stretch）
 	return core.View{
-		Style: core.Style{Direction: core.Column, Padding: core.All(20), Gap: 12},
-		// r99：内容根 OnLayout 实测高回填窗口高（消除固定 400 时取消按钮下方留白）；
-		// 同值 Set 去重不形成反馈环；长说明由说明区 MaxHeight 200 钳制，窗口最高 ≈ 400（r91 语义不变）
-		OnLayout: func(b core.Bounds) { p.resizeUpdateWin(cx, float64(b.Size.Height)) },
+		Style: core.Style{Direction: core.Column},
 		Children: []core.Node{
-			versionRow,
-			core.Show{
-				When: func() bool { return sizeText != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return core.Text{
-						Content: sizeText,
-						Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
-					}
+			core.View{
+				Style: core.Style{
+					Direction: core.Column,
+					Padding:   core.All(20),
+					Gap:       12,
+					MaxHeight: core.Pt(updateWinMaxH), // 内容不超窗口上限
+				},
+				OnLayout: func(b core.Bounds) { p.resizeUpdateWin(cx, float64(b.Size.Height)) },
+				Children: []core.Node{
+					versionRow,
+					core.Show{
+						When: func() bool { return sizeText != "" },
+						Then: func(cx *core.Scope) core.Node {
+							return core.Text{
+								Content: sizeText,
+								Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
+							}
+						},
+					},
+					notesRow,
+					progressArea,
+					errorRow,
+					buttonRow,
 				},
 			},
-			notesRow,
-			progressArea,
-			errorRow,
-			buttonRow,
 		},
 	}
 }
