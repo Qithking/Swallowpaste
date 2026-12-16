@@ -115,7 +115,6 @@ func newCleanupTestState(cx *core.Scope, store *history.Store, s settings.Settin
 	st := newTestPopupState(cx, nil)
 	st.store = store
 	st.s = s
-	st.settingsSig.Set(s)
 	return st
 }
 

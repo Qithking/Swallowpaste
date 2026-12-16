@@ -446,6 +446,35 @@ func (s *Store) Delete(id int64) {
 	s.db.Exec("DELETE FROM items WHERE id = ?", id)
 }
 
+// DeleteMany 按 ID 批量删除（r132 ③ 多选批量）：占位符由 len 生成，值全走参数。
+func (s *Store) DeleteMany(ids []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.db.Exec("DELETE FROM items WHERE id IN ("+placeholders(len(ids))+")", idArgs(ids)...)
+}
+
+// SetPinnedMany 批量置顶/取消置顶（r132 ③ 多选批量）。
+func (s *Store) SetPinnedMany(ids []int64, pinned bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.db.Exec("UPDATE items SET pinned = ? WHERE id IN ("+placeholders(len(ids))+")",
+		append([]any{pinned}, idArgs(ids)...)...)
+}
+
+// placeholders 生成 n 个 SQLite 占位符（?, ?...），n 至少 1。
+func placeholders(n int) string {
+	return strings.Repeat("?,", n-1) + "?"
+}
+
+// idArgs 把 id 切片转为 SQL 参数。
+func idArgs(ids []int64) []any {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return args
+}
+
 // Clear 清除全部未置顶条目。
 func (s *Store) Clear() {
 	s.mu.Lock()

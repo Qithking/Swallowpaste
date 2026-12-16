@@ -7,6 +7,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,6 +85,8 @@ type PopupState struct {
 	items   *core.Signal[[]history.Item]
 	search  *core.Signal[string]
 	preview *core.Signal[bool] // 左侧预览面板开关
+	// hint 底部临时提示（r132 ③ 批量复制跳过非文本条目时显示）
+	hint *core.Signal[string]
 
 	// iconReady 应用图标扫描表就绪信号（表异步构建，秒级）：就绪后触发行重渲染补画来源图标（sourceIcon 跟踪读取该信号）
 	iconReady *core.Signal[bool]
@@ -96,6 +99,9 @@ type PopupState struct {
 
 	// imgCache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
 	imgCache *imageCache
+
+	// ignoreMu 保护 IgnoredSourceApps 跨 goroutine 读写：poller 后台 goroutine 经 IgnoredSource 读，UI 线程增删写
+	ignoreMu sync.Mutex
 
 	// preloadStop 预载取消标记（r103 H1）：hide 时置位，后台预载 goroutine 每轮检查退出，防跨 Clear 重填缓存
 	preloadStop atomic.Bool
@@ -124,8 +130,8 @@ type PopupState struct {
 	// drag 拖动节流器：GestureChanged 按 dragThrottleInterval 间隔放行 Set——每次高度变化都触发主线程同步等待引擎+全画布重绘，逐事件 Set 的单轮成本超过帧预算导致拖动掉帧
 	drag dragThrottle
 
-	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新
-	settingsSig *core.Signal[settings.Settings]
+	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新（r132 ①改版本号计数：Settings 加切片字段后不再 comparable）
+	settingsSig *core.Signal[int]
 
 	// cycle 模式状态（规范 §11）
 	cycleActive bool      // 弹窗已打开且修饰键仍按住
@@ -200,7 +206,7 @@ func (p *PopupState) reloadSettings() {
 	p.dark = p.cx.Dark()
 	// 菜单栏图标切换即时生效
 	p.applyMenuIcon()
-	p.settingsSig.Set(p.s)
+	p.settingsSig.Set(p.settingsSig.Get() + 1)
 	p.refresh()
 }
 
@@ -236,7 +242,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		cx:       cx,
 		store:    store,
 		s:        s,
-		selector: base.NewSelection(cx, false),
+		selector: base.NewSelection(cx, true), // 多选（r132 ③）：List 原生 ⌘ 点选 / ⇧ 连选依赖 Multiple
 		// 主题：dark/light 显式设置优先，system 跟随系统外观
 		sysDark: cx.Dark(),
 		dark:    themeDark(s.Theme, cx.Dark()),
@@ -245,9 +251,10 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
+	state.hint = core.NewSignal(cx, "")
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
-	state.settingsSig = core.NewSignal(cx, s)
+	state.settingsSig = core.NewSignal(cx, 1)
 	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
@@ -375,6 +382,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			p.buildHeader(cx),
 			p.buildList(cx, filtered),
 			p.buildFooter(cx),
+			p.buildHint(),
 			// 可见性哨兵（零尺寸，不占布局）：面板每次显示时刷新数据、光标置顶并左对齐重摆——覆盖托盘 Panel 直显这条无 Go 回调的路径
 			p.watchShown(),
 		}
@@ -485,6 +493,20 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 			Color:    p.textPrimary(),
 		},
 	})
+
+	// 清空历史入口（r132 ②）：走「清除」同款确认弹窗；无未置顶条目时隐藏
+	if len(p.items.Get()) > 0 {
+		children = append(children, base.Button{
+			TestID:  "clearHistory",
+			OnPress: func(core.PressEvent) { p.clearUnpinned() },
+			Style:   core.Style{Cursor: core.CursorPointer},
+			Children: []core.Node{core.Icon{
+				SVG:   lucide.Trash(),
+				Label: "清空历史",
+				Style: core.Style{FontSize: 14, Color: p.textSecondary()},
+			}},
+		})
+	}
 
 	// 右侧预览开关按钮：点击在主界面左侧展开预览面板
 	children = append(children, base.Button{
@@ -1004,8 +1026,36 @@ func imageDataUTI(data []byte) string {
 
 // ─── 条目操作（规范 §12.2 / §12.4）───
 
-// deleteSelected 删除高亮条目（⌥⌫）。
+// selectedItems 返回当前多选的完整条目（按列表顺序）；不足两条返回 nil（单条走高亮路径）。
+func (p *PopupState) selectedItems() []history.Item {
+	if p.selector.Len() <= 1 {
+		return nil
+	}
+	var out []history.Item
+	for _, it := range p.items.Get() {
+		if p.selector.Has(it.ID) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// selectedIDs 当前多选条目的 ID 列表（按列表顺序）。
+func (p *PopupState) selectedIDs() []int64 {
+	items := p.selectedItems()
+	ids := make([]int64, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	return ids
+}
+
+// deleteSelected 删除高亮条目（⌥⌫ / 裸 ⌫）；多选（r132 ③）时批量删除全部选中并清空选择。
 func (p *PopupState) deleteSelected() {
+	if p.selector.Len() > 1 {
+		p.batchDeleteSelected()
+		return
+	}
 	items := p.items.Get()
 	if len(items) == 0 {
 		return
@@ -1024,10 +1074,89 @@ func (p *PopupState) deleteSelected() {
 	p.store.Delete(target.ID)
 	p.refresh()
 	// 光标移到删除位置的第一条
-	items = p.items.Get()
-	if len(items) > 0 {
+	p.cursorToFirst()
+}
+
+// cursorToFirst 把高亮移到列表第一条（删除/清空后的落点）。
+func (p *PopupState) cursorToFirst() {
+	if items := p.items.Get(); len(items) > 0 {
 		p.selector.SetCursor(items[0].ID)
 	}
+}
+
+// batchDeleteSelected 批量删除选中条目（r132 ③）并清空选择。
+func (p *PopupState) batchDeleteSelected() {
+	ids := p.selectedIDs()
+	if len(ids) == 0 {
+		return
+	}
+	p.store.DeleteMany(ids)
+	p.selector.Clear()
+	p.refresh()
+	p.cursorToFirst()
+}
+
+// batchPinSelected 批量置顶选中条目（r132 ③）。
+func (p *PopupState) batchPinSelected() {
+	ids := p.selectedIDs()
+	if len(ids) == 0 {
+		return
+	}
+	p.store.SetPinnedMany(ids, true)
+	p.refresh()
+}
+
+// batchCopySelected 批量复制（r132 ③，决策 b：拼接且入库）：按列表顺序换行拼接选中文本，作为新条目入库并写回剪贴板；
+// 混合选区跳过非文本条目时底部提示（1.2s 提示窗口后自动关面板），全文本与单条复制一致立即关面板。
+func (p *PopupState) batchCopySelected(cx *core.Scope) {
+	items := p.selectedItems()
+	if len(items) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		// 只拼文本条目：文件/图片条目即使带文件名（Text）也不拼入，跳过计数走提示
+		if it.Kind == history.KindText && it.Text != "" {
+			parts = append(parts, it.Text)
+		}
+	}
+	if len(parts) == 0 {
+		return
+	}
+	newItem := clipboard.BuildItem(strings.Join(parts, "\n"))
+	id, err := p.store.Record(&newItem)
+	if err != nil {
+		return
+	}
+	newItem.ID = id
+	p.refresh()
+	p.performAction(cx, &newItem, actionCopy)
+	p.search.Set("")
+	if skipped := len(items) - len(parts); skipped > 0 {
+		p.hint.Set(fmt.Sprintf("已拼接 %d 条文本，跳过 %d 条非文本", len(parts), skipped))
+		p.cx.AfterFunc(1200*time.Millisecond, func() {
+			p.hint.Set("")
+			if p.panel != nil {
+				p.panel.Hide()
+			}
+		})
+	} else if p.panel != nil {
+		p.panel.Hide()
+	}
+}
+
+// buildHint 底部临时提示行（r132 ③）：hint 非空时渲染小字，空时零占位。
+func (p *PopupState) buildHint() core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		msg := p.hint.Get()
+		if msg == "" {
+			return core.View{}
+		}
+		return core.Text{
+			Content: msg,
+			Style:   core.Style{FontSize: 11, Color: p.textSecondary(), Padding: core.Symmetric(2, 12)},
+		}
+	})
 }
 
 // togglePinSelected 置顶 / 取消置顶高亮条目（⌥P）。
@@ -1057,6 +1186,62 @@ func (p *PopupState) clearUnpinned() {
 		p.store.Clear()
 		p.refresh()
 	})
+}
+
+// ─── 忽略来源应用（r132 ①）───
+
+// IgnoredSource 报告来源应用是否命中忽略名单：供轮询器在入库前过滤（app.go 传入 StartPoller，后台 goroutine 读与 UI 写并发，加锁）。
+func (p *PopupState) IgnoredSource(srcID string) bool {
+	p.ignoreMu.Lock()
+	defer p.ignoreMu.Unlock()
+	return p.ignoredSourceLocked(srcID)
+}
+
+// ignoredSourceLocked 无锁版名单命中检查：调用方须持 ignoreMu。
+func (p *PopupState) ignoredSourceLocked(srcID string) bool {
+	for _, id := range p.s.IgnoredSourceApps {
+		if id == srcID {
+			return true
+		}
+	}
+	return false
+}
+
+// addIgnoredSourceApp 把来源应用加入忽略名单并保存：该来源后续复制不入库（右键菜单入口）。
+func (p *PopupState) addIgnoredSourceApp(srcID string) {
+	if srcID == "" {
+		return
+	}
+	p.ignoreMu.Lock()
+	if p.ignoredSourceLocked(srcID) {
+		p.ignoreMu.Unlock()
+		return
+	}
+	p.s.IgnoredSourceApps = append(p.s.IgnoredSourceApps, srcID)
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
+// removeIgnoredSourceApp 从忽略名单移除来源应用并保存（设置页名单管理入口）。
+func (p *PopupState) removeIgnoredSourceApp(srcID string) {
+	p.ignoreMu.Lock()
+	list := p.s.IgnoredSourceApps[:0:0]
+	for _, id := range p.s.IgnoredSourceApps {
+		if id != srcID {
+			list = append(list, id)
+		}
+	}
+	p.s.IgnoredSourceApps = list
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
+// saveIgnoredSource 保存忽略名单变更：p.s 就地已改，落盘后 bump 设置版本触发弹窗与设置页重建（无需 reloadSettings 全量重载）。
+func (p *PopupState) saveIgnoredSource() {
+	if err := settings.Save(p.s); err != nil {
+		return
+	}
+	p.settingsSig.Set(p.settingsSig.Get() + 1)
 }
 
 // ─── 退出清理与排序/主题辅助 ───

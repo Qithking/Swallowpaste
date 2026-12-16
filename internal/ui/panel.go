@@ -48,6 +48,11 @@ func (pp *PopupPanel) ConsumeIgnoreNext() bool {
 	return pp.state.ConsumeIgnoreNext()
 }
 
+// IgnoredSource 报告来源应用是否命中忽略名单（r132 ①，供轮询器入库前过滤）。
+func (pp *PopupPanel) IgnoredSource(srcID string) bool {
+	return pp.state.IgnoredSource(srcID)
+}
+
 // showAligned 显示面板：能取到托盘图标边界时优先左对齐，左边空间不够才右对齐；之前回退主显示器可见区域右上角锚点。
 func (pp *PopupPanel) showAligned() {
 	pp.state.showAligned()

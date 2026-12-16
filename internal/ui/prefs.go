@@ -300,6 +300,28 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 	}
 }
 
+// ignoreSourceGroup 忽略来源应用名单分组（r132 ①）：每行展示来源 bundle id + 「移除」按钮，移除即保存；名单为空时整组隐藏。
+func (ps *prefsState) ignoreSourceGroup(p *PopupState) *ui.SettingsGroup {
+	if len(p.s.IgnoredSourceApps) == 0 {
+		return nil
+	}
+	items := make([]ui.SettingsItem, 0, len(p.s.IgnoredSourceApps))
+	for i, id := range p.s.IgnoredSourceApps {
+		items = append(items, ui.SettingsItem{
+			ID:          "ignore-app-" + strconv.Itoa(i),
+			Title:       id,
+			Description: "该来源应用的复制不再记入历史",
+			Control: ui.Button{
+				Text:    "移除",
+				Variant: ui.ButtonGhost,
+				TestID:  "prefs-ignore-remove-" + strconv.Itoa(i),
+				OnPress: func() { p.removeIgnoredSourceApp(id) },
+			},
+		})
+	}
+	return &ui.SettingsGroup{Title: "忽略来源应用", Items: items}
+}
+
 // content 构建偏好设置界面（单页分组卡片布局）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
@@ -308,17 +330,20 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 		Children: []core.Node{
 			core.Scroll{
 				Style: ui.FillRest,
-				Children: []core.Node{core.View{
-					Children: ps.pageNodes(p),
-					StyleFunc: func() core.Style {
-						st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
-						if !ps.prefDark(p) {
-							// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
-							st.Background = core.RGBA(0xECECEC, 1)
-						}
-						return st
-					},
-				}},
+				Children: []core.Node{core.Dynamic(func(pageCx *core.Scope) core.Node {
+					// 页面包 Dynamic：pageNodes 读 settingsSig，忽略名单增删等设置保存后整页重建（r132 ①）
+					return core.View{
+						Children: ps.pageNodes(p),
+						StyleFunc: func() core.Style {
+							st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
+							if !ps.prefDark(p) {
+								// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
+								st.Background = core.RGBA(0xECECEC, 1)
+							}
+							return st
+						},
+					}
+				})},
 			},
 			// 底部状态条：保存成功/失败提示（右下小字，空提示时整条隐藏）
 			core.Show{
@@ -356,6 +381,7 @@ func (ps *prefsState) prefDark(p *PopupState) bool {
 
 // pageNodes 单页全量节点：分类标题 + 分组卡片，与 ui.Settings 单页渲染等价。
 func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
+	p.settingsSig.Get() // 跟踪设置版本：忽略名单增删等保存后整页重建（r132 ①）
 	colors := ui.ColorsOf(ps.cx)
 	var nodes []core.Node
 	for _, cat := range ps.categories(p) {
@@ -396,57 +422,61 @@ func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
 // categories 偏好设置分类（通用/外观/存储/快捷键设置/关于）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
-	return []ui.SettingsCategory{
+	generalGroups := []ui.SettingsGroup{
 		{
-			ID:    "general",
-			Title: "通用",
-			Icon:  lucide.Settings,
-			Groups: []ui.SettingsGroup{
+			Items: []ui.SettingsItem{
 				{
-					Items: []ui.SettingsItem{
-						{
-							ID:          "launch-at-login",
-							Title:       "登录时启动",
-							Description: "开机登录后自动运行 Swallowpaste",
-							Control:     ps.switchControl(ps.launchAtLogin, "prefs-launch-at-login", "登录时启动"),
-						},
-						{
-							ID:          "clear-history-on-quit",
-							Title:       "退出时清除历史记录",
-							Description: "清除距今天超过设定天数的旧条目（置顶条目不受影响）",
-							Control:     ps.switchControl(ps.clearHistoryOnQuit, "prefs-clear-history-on-quit", "退出时清除历史记录"),
-						},
-						{
-							ID:          "clear-history-days",
-							Title:       "保留天数",
-							Description: "仅保留最近 N 天内复制的历史，超出部分在退出时清除（0=全部清除，默认 1 天）",
-							Control:     ps.inputControl(ps.clearHistoryDays, "prefs-clear-history-days", "0=全部清除，默认 1 天", "保留天数"),
-						},
-						{
-							ID:      "clear-system-clipboard",
-							Title:   "退出时清除系统剪切板",
-							Control: ps.switchControl(ps.clearSystemClipboard, "prefs-clear-system-clipboard", "退出时清除系统剪切板"),
-						},
-						{
-							ID:          "paste-automatically",
-							Title:       "自动粘贴",
-							Description: "开启后回车键直接把条目粘贴到当前应用；绿点表示 macOS 辅助功能已授权，未授权时可点击「去授权」完成设置",
-							Control:     ps.pasteAutoControl(),
-						},
-						{
-							ID:      "copy-as-plain-text",
-							Title:   "复制为纯文本",
-							Control: ps.switchControl(ps.copyAsPlainText, "prefs-copy-as-plain-text", "复制为纯文本"),
-						},
-						{
-							ID:          "paste-queue",
-							Title:       "序列粘贴模式",
-							Description: "开启后 ⇧+点击条目加入序列队列，按触发键逐条粘贴；开关与触发键改动均需重启生效",
-							Control:     ps.switchControl(ps.pasteQueue, "prefs-paste-queue", "序列粘贴模式"),
-						},
-					},
+					ID:          "launch-at-login",
+					Title:       "登录时启动",
+					Description: "开机登录后自动运行 Swallowpaste",
+					Control:     ps.switchControl(ps.launchAtLogin, "prefs-launch-at-login", "登录时启动"),
+				},
+				{
+					ID:          "clear-history-on-quit",
+					Title:       "退出时清除历史记录",
+					Description: "清除距今天超过设定天数的旧条目（置顶条目不受影响）",
+					Control:     ps.switchControl(ps.clearHistoryOnQuit, "prefs-clear-history-on-quit", "退出时清除历史记录"),
+				},
+				{
+					ID:          "clear-history-days",
+					Title:       "保留天数",
+					Description: "仅保留最近 N 天内复制的历史，超出部分在退出时清除（0=全部清除，默认 1 天）",
+					Control:     ps.inputControl(ps.clearHistoryDays, "prefs-clear-history-days", "0=全部清除，默认 1 天", "保留天数"),
+				},
+				{
+					ID:      "clear-system-clipboard",
+					Title:   "退出时清除系统剪切板",
+					Control: ps.switchControl(ps.clearSystemClipboard, "prefs-clear-system-clipboard", "退出时清除系统剪切板"),
+				},
+				{
+					ID:          "paste-automatically",
+					Title:       "自动粘贴",
+					Description: "开启后回车键直接把条目粘贴到当前应用；绿点表示 macOS 辅助功能已授权，未授权时可点击「去授权」完成设置",
+					Control:     ps.pasteAutoControl(),
+				},
+				{
+					ID:      "copy-as-plain-text",
+					Title:   "复制为纯文本",
+					Control: ps.switchControl(ps.copyAsPlainText, "prefs-copy-as-plain-text", "复制为纯文本"),
+				},
+				{
+					ID:          "paste-queue",
+					Title:       "序列粘贴模式",
+					Description: "开启后可右键条目选「加入序列队列」，按触发键逐条粘贴；开关与触发键改动均需重启生效",
+					Control:     ps.switchControl(ps.pasteQueue, "prefs-paste-queue", "序列粘贴模式"),
 				},
 			},
+		},
+	}
+	if g := ps.ignoreSourceGroup(p); g != nil {
+		generalGroups = append(generalGroups, *g)
+	}
+	return []ui.SettingsCategory{
+		{
+			ID:     "general",
+			Title:  "通用",
+			Icon:   lucide.Settings,
+			Groups: generalGroups,
 		},
 		{
 			ID:    "appearance",

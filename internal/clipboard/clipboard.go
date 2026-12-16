@@ -35,10 +35,10 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
+// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」与 r132 ①忽略来源应用，回调读最新名单避免快照过期）。
 // 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
-	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
+	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool) {
 	var mu sync.Mutex
 	lastHash := ""
 	var gate countGate
@@ -55,6 +55,10 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		}
 		// 仅忽略下一次复制（§3 ignoreOnlyNextEvent）：消费后跳过
 		if consumeIgnoreNext != nil && consumeIgnoreNext() {
+			return
+		}
+		// 忽略来源应用（r132 ①）：名单命中的来源整批不入库，且不更新判重基线——名单移除后同内容仍可入库
+		if ignoreSource != nil && ignoreSource(src.ID) {
 			return
 		}
 		// 提取条目（可多条）：多文件复制时每个文件是一个 item
@@ -171,8 +175,8 @@ func durationFromMS(ms int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// buildItem 从剪贴板文本构造文本条目。
-func buildItem(text string) history.Item {
+// BuildItem 从文本构造文本条目（r132 ③ 批量复制拼接复用；剪贴板入库与 UI 拼接入库共用同一 hash/preview 口径）。
+func BuildItem(text string) history.Item {
 	return history.Item{
 		Kind:    history.KindText,
 		Text:    text,

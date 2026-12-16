@@ -12,27 +12,33 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// newPrefsTestApp 启动偏好设置界面（ui.Settings）的测试实例。
-func newPrefsTestApp(t *testing.T) (*nsgotest.App, *prefsState) {
+// newPrefsTestApp 启动偏好设置界面（ui.Settings）的测试实例；cfg 在内容构建前定制 PopupState（如预置忽略名单）。
+func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *prefsState, *PopupState) {
 	var prefs *prefsState
+	var p *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		p := &PopupState{
+		p = &PopupState{
 			cx:              cx,
 			s:               settings.Default(),
 			dark:            cx.Dark(),
+			settingsSig:     core.NewSignal(cx, 1),
 			search:          core.NewSignal(cx, ""),
+			hint:            core.NewSignal(cx, ""),
 			updResult:       core.NewSignal(cx, updateResult{}),
 			updateDialogSig: core.NewSignal(cx, false),
+		}
+		for _, f := range cfg {
+			f(p)
 		}
 		prefs = newPrefsState(cx, settings.Load())
 		return prefs.content(p)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
-	return app, prefs
+	return app, prefs, p
 }
 
 // TestPrefsAllCategoriesShown 验证：单页分组卡片布局下 4 个分类的行全部直接显示（HideSidebar 无导航），行 TestID 为 settings-<分类ID>-<项ID>。
 func TestPrefsAllCategoriesShown(t *testing.T) {
-	app, _ := newPrefsTestApp(t)
+	app, _, _ := newPrefsTestApp(t)
 
 	for _, row := range []string{
 		"id:settings-general-launch-at-login", // 通用
@@ -49,7 +55,7 @@ func TestPrefsAllCategoriesShown(t *testing.T) {
 
 // TestPrefsToggleSwitch 验证：点击开关后信号值翻转并立即保存；不依赖初始值（从 settings.Load 装载真实配置），onApply 注入记号避免测试写真实配置文件。
 func TestPrefsToggleSwitch(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
@@ -68,7 +74,7 @@ func TestPrefsToggleSwitch(t *testing.T) {
 
 // TestPastePermissionIndicator 验证：授权状态信号驱动指示控件——未授权渲染「去授权」按钮，已授权切换为绿点（按钮消失）。不点击按钮（OnPress 会真实执行系统授权引导）。
 func TestPastePermissionIndicator(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	prefs.pastePermitted.Set(pastePermDenied)
 	app.Settle()
@@ -85,7 +91,7 @@ func TestPastePermissionIndicator(t *testing.T) {
 
 // TestHotkeyRecorderCaptures 验证：点击录制控件进入录制态，按下组合键自动捕获并立即保存，随后退出录制态。
 func TestHotkeyRecorderCaptures(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
@@ -113,7 +119,7 @@ func TestHotkeyRecorderCaptures(t *testing.T) {
 
 // TestPrefsInputSubmitSaves 验证：输入框编辑后回车即保存（无保存按钮；失焦保存走同一 apply 路径，真机验收）。
 func TestPrefsInputSubmitSaves(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
@@ -138,7 +144,7 @@ func TestPrefsInputSubmitSaves(t *testing.T) {
 
 // TestPrefsPanelOpacityInput 验证（r90）：外观节「主界面透明度」行存在，输入合法值后信号更新、回车触发保存；越界值由 save 钳制（0.30-1.00 之外保留原值，与数值项同一模式）。
 func TestPrefsPanelOpacityInput(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
@@ -165,9 +171,29 @@ func TestPrefsPanelOpacityInput(t *testing.T) {
 	}
 }
 
+// TestPrefsIgnoreSourceList 验证：忽略来源应用名单在设置页分组展示，点「移除」从名单删除并立即保存（r132 ①）。
+func TestPrefsIgnoreSourceList(t *testing.T) {
+	// 移除会真实走 settings.Save + Load，HOME 隔离防污染用户配置
+	t.Setenv("HOME", t.TempDir())
+	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
+		p.s.IgnoredSourceApps = []string{"com.example.editor"}
+	})
+
+	if !app.Exists("text:com.example.editor") {
+		t.Fatal("名单分组应展示来源应用")
+	}
+
+	app.Press("id:prefs-ignore-remove-0")
+	app.Settle()
+
+	if app.Exists("text:com.example.editor") {
+		t.Fatal("移除后名单不应再展示该应用（保存并重建生效）")
+	}
+}
+
 // TestPrefsStatusBarUpdates 验证：状态提示响应 status signal 变化。
 func TestPrefsStatusBarUpdates(t *testing.T) {
-	app, prefs := newPrefsTestApp(t)
+	app, prefs, _ := newPrefsTestApp(t)
 
 	// 初始状态提示为空
 	if app.Exists("text:已保存") {
@@ -200,10 +226,10 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 		t.Fatal("初始不应显示标题")
 	}
 
-	// 修改设置并触发 settingsSig（模拟 reloadSettings）
+	// 修改设置并触发 settingsSig（模拟 reloadSettings：版本号递增）
 	app.Post(func() {
 		st.s.ShowTitle = true
-		st.settingsSig.Set(st.s)
+		st.settingsSig.Set(st.settingsSig.Get() + 1)
 	})
 	app.Settle()
 

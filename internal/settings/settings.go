@@ -101,6 +101,8 @@ type Settings struct {
 	IgnoreEvents bool `yaml:"ignore_events"`
 	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
+	// IgnoredSourceApps 忽略来源应用名单（r132 ①）：名单内来源应用的复制不入库（§13.5 隐私）。
+	IgnoredSourceApps []string `yaml:"ignored_source_apps"`
 	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
 	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
 	// ClearHistoryDays 退出清除历史的天数阈值：清除超过 N 天的未置顶条目；0=全部清除（默认 1）。

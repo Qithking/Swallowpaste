@@ -180,7 +180,7 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 			out = append(out, buildMultiFileItem(paths))
 		}
 	case text != "":
-		out = append(out, buildItem(text))
+		out = append(out, BuildItem(text))
 	}
 	if len(out) > 0 {
 		return out

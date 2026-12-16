@@ -83,7 +83,7 @@ func main() {
 		appicon.Warmup()
 
 		// 启动剪贴板轮询器：有新条目入库后刷新面板列表
-		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext)
+		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource)
 
 		// 按系统外观选择托盘图标
 		icon := trayIconLight

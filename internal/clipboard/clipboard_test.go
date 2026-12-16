@@ -31,11 +31,11 @@ func TestContentHashEmpty(t *testing.T) {
 	}
 }
 
-// TestBuildItemHash 验证 buildItem 哈希与字节版 contentHash 一致（r103 M4 回退：字符串版反多 3 次分配已删）。
+// TestBuildItemHash 验证 BuildItem 哈希与字节版 contentHash 一致（r103 M4 回退：字符串版反多 3 次分配已删）。
 func TestBuildItemHash(t *testing.T) {
-	item := buildItem("abc")
+	item := BuildItem("abc")
 	if item.Hash != contentHash([]byte("abc")) {
-		t.Error("buildItem 哈希应与 contentHash([]byte) 一致")
+		t.Error("BuildItem 哈希应与 contentHash([]byte) 一致")
 	}
 	if item.Hash == contentHash([]byte("xyz")) {
 		t.Error("不同输入应产生不同哈希")
@@ -253,7 +253,7 @@ func TestFuzzyMatchFold(t *testing.T) {
 }
 
 func TestBuildItem(t *testing.T) {
-	item := buildItem("test clipboard content")
+	item := BuildItem("test clipboard content")
 	if item.Kind != history.KindText {
 		t.Errorf("expected KindText, got %v", item.Kind)
 	}
@@ -270,7 +270,7 @@ func TestBuildItem(t *testing.T) {
 
 func TestBuildItemLongText(t *testing.T) {
 	long := "this is a very long text that exceeds the preview limit of eighty characters and should be truncated with an ellipsis at the end"
-	item := buildItem(long)
+	item := BuildItem(long)
 	if len([]rune(item.Preview)) > 80 {
 		t.Errorf("preview should be <= 80 chars, got %d", len([]rune(item.Preview)))
 	}
