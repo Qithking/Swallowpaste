@@ -36,20 +36,87 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 	return app, prefs, p
 }
 
-// TestPrefsAllCategoriesShown 验证：单页分组卡片布局下 4 个分类的行全部直接显示（HideSidebar 无导航），行 TestID 为 settings-<分类ID>-<项ID>。
-func TestPrefsAllCategoriesShown(t *testing.T) {
+// TestPrefsDefaultTabShowsGeneral 验证：默认选中「通用」tab，其余分类行不显示（tab 切换语义，行 TestID 为 settings-<分类ID>-<项ID>）。
+func TestPrefsDefaultTabShowsGeneral(t *testing.T) {
 	app, _, _ := newPrefsTestApp(t)
 
+	if !app.Exists("id:settings-general-launch-at-login") {
+		t.Fatal("默认 tab 应为通用（登录时启动行可见）")
+	}
 	for _, row := range []string{
-		"id:settings-general-launch-at-login", // 通用
-		"id:settings-appearance-theme",        // 外观
-		"id:settings-storage-save-files",      // 存储
-		"id:settings-shortcuts-hotkey",        // 快捷键设置
-		"id:settings-about-check-update",      // 关于
+		"id:settings-appearance-theme",
+		"id:settings-storage-save-files",
+		"id:settings-shortcuts-hotkey",
+		"id:settings-about-check-update",
 	} {
-		if !app.Exists(row) {
-			t.Fatalf("单页布局应直接显示 %s（无需导航）", row)
+		if app.Exists(row) {
+			t.Fatalf("未选中的分类行不应显示：%s", row)
 		}
+	}
+}
+
+// TestPrefsTabSwitching 验证：点击 tab 切换显示对应分类全部行（其余分类消失），切回通用后控件交互仍正常（翻转+保存）。
+func TestPrefsTabSwitching(t *testing.T) {
+	app, prefs, _ := newPrefsTestApp(t)
+
+	// 各 tab 的全部行 TestID：防拆分丢项
+	tabRows := map[string][]string{
+		"general": {
+			"settings-general-launch-at-login", "settings-general-clear-history-on-quit",
+			"settings-general-clear-history-days", "settings-general-clear-system-clipboard",
+			"settings-general-paste-automatically", "settings-general-copy-as-plain-text",
+			"settings-general-paste-queue",
+		},
+		"appearance": {
+			"settings-appearance-theme", "settings-appearance-menu-icon",
+			"settings-appearance-show-special-symbols", "settings-appearance-image-height",
+			"settings-appearance-panel-opacity", "settings-appearance-auto-preview",
+		},
+		"storage": {
+			"settings-storage-save-files", "settings-storage-save-images",
+			"settings-storage-save-text", "settings-storage-max-items", "settings-storage-sort-by",
+		},
+		"shortcuts": {
+			"settings-shortcuts-hotkey", "settings-shortcuts-pin-hotkey",
+			"settings-shortcuts-delete-hotkey", "settings-shortcuts-preview-hotkey",
+			"settings-shortcuts-queue-hotkey",
+		},
+		"about": {
+			"settings-about-version", "settings-about-check-update",
+			"settings-about-check-for-updates", "settings-about-update-channel",
+		},
+	}
+	for tab, rows := range tabRows {
+		app.Press("id:prefs-tab-" + tab)
+		app.Settle()
+		for _, row := range rows {
+			if !app.Exists("id:" + row) {
+				t.Fatalf("tab %s 切换后应显示行 %s", tab, row)
+			}
+		}
+		for other := range tabRows {
+			if other == tab {
+				continue
+			}
+			if app.Exists("id:" + tabRows[other][0]) {
+				t.Fatalf("tab %s 选中时其他分类行不应显示：%s", tab, tabRows[other][0])
+			}
+		}
+	}
+
+	// 切回通用后控件可用：点击开关翻转信号并触发保存
+	app.Press("id:prefs-tab-general")
+	app.Settle()
+	saved := 0
+	prefs.onApply = func() { saved++ }
+	before := prefs.launchAtLogin.Get()
+	app.Press("id:prefs-launch-at-login")
+	app.Settle()
+	if prefs.launchAtLogin.Get() == before {
+		t.Fatal("切回通用 tab 后开关交互应翻转信号")
+	}
+	if saved == 0 {
+		t.Fatal("切回通用 tab 后开关变更应立即触发保存")
 	}
 }
 
@@ -95,6 +162,10 @@ func TestHotkeyRecorderCaptures(t *testing.T) {
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
+
+	// 快捷键行在「快捷键设置」tab 下
+	app.Press("id:prefs-tab-shortcuts")
+	app.Settle()
 
 	app.Press("id:prefs-hotkey")
 	app.Settle()
@@ -148,6 +219,10 @@ func TestPrefsPanelOpacityInput(t *testing.T) {
 
 	saved := 0
 	prefs.onApply = func() { saved++ }
+
+	// 透明度行在「外观」tab 下
+	app.Press("id:prefs-tab-appearance")
+	app.Settle()
 
 	if !app.Exists("id:settings-appearance-panel-opacity") {
 		t.Fatal("外观节应显示「主界面透明度」行")

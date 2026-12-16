@@ -1,4 +1,4 @@
-// Package ui 的附属窗口：「偏好设置」（nsgo ui.Settings 标准设置界面，单页分组卡片布局，可滚动）。控件直接绑定信号即时写盘生效，重复打开时前置已有窗口。
+// Package ui 的附属窗口：「偏好设置」（顶部 tab 栏按分类切换 + 分组卡片布局，可滚动）。控件直接绑定信号即时写盘生效，重复打开时前置已有窗口。
 package ui
 
 import (
@@ -34,6 +34,9 @@ func pastePermDotSVG() *core.SVG { return pastePermDot }
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
+
+	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/about），重开窗口随新状态重置回通用
+	tab *core.Signal[string]
 
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
@@ -95,6 +98,9 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	str := func(v string) *core.Signal[string] { return core.NewSignal(cx, v) }
 	flag := func(v bool) *core.Signal[bool] { return core.NewSignal(cx, v) }
 	st := &prefsState{
+		// 顶部 tab：默认通用
+		tab: str("general"),
+
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
 		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
@@ -322,18 +328,19 @@ func (ps *prefsState) ignoreSourceGroup(p *PopupState) *ui.SettingsGroup {
 	return &ui.SettingsGroup{Title: "忽略来源应用", Items: items}
 }
 
-// content 构建偏好设置界面（单页分组卡片布局）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
+// content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 底部状态条）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
 		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
 		Children: []core.Node{
+			ps.tabBar(p),
 			core.Scroll{
 				Style: ui.FillRest,
 				Children: []core.Node{core.Dynamic(func(pageCx *core.Scope) core.Node {
-					// 页面包 Dynamic：pageNodes 读 settingsSig，忽略名单增删等设置保存后整页重建（r132 ①）
+					// 页面包 Dynamic：读取 tab 信号与 settingsSig，tab 切换或忽略名单增删等设置保存后整页重建（r132 ①）
 					return core.View{
-						Children: ps.pageNodes(p),
+						Children: ps.pageNodes(p, ps.tab.Get()),
 						StyleFunc: func() core.Style {
 							st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
 							if !ps.prefDark(p) {
@@ -374,20 +381,53 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 	}
 }
 
+// tabBar 顶部 tab 栏：分类即 tab（Segmented 等宽），切换仅改 tab 信号，内容区随之过滤重建。
+func (ps *prefsState) tabBar(p *PopupState) core.Node {
+	return core.View{
+		StyleFunc: func() core.Style {
+			st := core.Style{FlexShrink: core.NoShrink, Padding: core.Symmetric(12, 16)}
+			if !ps.prefDark(p) {
+				st.Background = core.RGBA(0xECECEC, 1) // 亮色：与内容区同底色
+			}
+			return st
+		},
+		Children: []core.Node{
+			ui.Tabs[string]{
+				Variant:  ui.TabsSegmented,
+				Equal:    true,
+				Options:  ps.tabOptions(p),
+				Value:    ps.tab.Get,
+				OnChange: func(v string) { ps.tab.Set(v) },
+				Label:    "设置分区",
+				TestID:   "prefs-tabs",
+			},
+		},
+	}
+}
+
+// tabOptions 从分类数据生成 tab 选项（ID 与标题同源，未来增删分类自动同步为 tab）。
+func (ps *prefsState) tabOptions(p *PopupState) []ui.Option[string] {
+	cats := ps.categories(p)
+	opts := make([]ui.Option[string], 0, len(cats))
+	for _, cat := range cats {
+		opts = append(opts, ui.Option[string]{Value: cat.ID, Label: cat.Title, TestID: "prefs-tab-" + cat.ID})
+	}
+	return opts
+}
+
 // prefDark 偏好页暗色判定：应用主题叠加系统外观（cx.Dark 信号跟踪实时重建）。
 func (ps *prefsState) prefDark(p *PopupState) bool {
 	return themeDark(p.s.Theme, ps.cx.Dark())
 }
 
-// pageNodes 单页全量节点：分类标题 + 分组卡片，与 ui.Settings 单页渲染等价。
-func (ps *prefsState) pageNodes(p *PopupState) []core.Node {
+// pageNodes 单个分类（tabID 对应）的分组卡片节点；分类大标题移除（tab 即分区标题），分组小标题保留。
+func (ps *prefsState) pageNodes(p *PopupState, tabID string) []core.Node {
 	p.settingsSig.Get() // 跟踪设置版本：忽略名单增删等保存后整页重建（r132 ①）
-	colors := ui.ColorsOf(ps.cx)
 	var nodes []core.Node
 	for _, cat := range ps.categories(p) {
-		title := ui.Text(cat.Title, 13, ui.Bold, colors.Text)
-		title.Role = core.RoleHeader
-		nodes = append(nodes, title)
+		if cat.ID != tabID {
+			continue
+		}
 		for _, group := range cat.Groups {
 			rows := make([]core.Node, 0, len(group.Items))
 			for _, item := range group.Items {
