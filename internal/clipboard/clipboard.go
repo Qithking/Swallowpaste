@@ -36,7 +36,7 @@ func (g *countGate) changed(count int64) bool {
 }
 
 // StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」）。
-// 文档第 12 项：支持事件驱动的平台（Windows）用原生消息监听替代轮询压低 CPU；不支持的平台回退纯轮询。
+// 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool) {
 	var mu sync.Mutex
@@ -114,19 +114,12 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		})
 	}
 
-	// 启动事件驱动监听器（Windows；其他平台 nil 回退纯轮询）。
-	// watcher 收到变化时通过 cx.Post 在引擎 goroutine 执行 checkAndProcess，
-	// 不再依赖定时器唤醒，压低常驻 CPU（文档第 12 项）。
-	watcher := newClipboardWatcher()
-	if watcher != nil {
-		watcher.Start(cx, func() {
-			cx.Post(checkAndProcess)
-		})
-		// 作用域销毁时停止监听（应用退出 / 测试清理）
-		cx.Cleanup(watcher.Stop)
-	}
+	// 启动事件驱动监听器：事件可用即停轮询（Windows/Linux 独占），失败或不支持的平台回退纯轮询。
+	pollActive := startWatcher(cx, func() {
+		cx.Post(checkAndProcess)
+	})
 
-	// scheduleNext 在 interval 后重排单次检查（轮询回退 / watcher 不可用时空转）。
+	// scheduleNext 在 interval 后重排单次检查（轮询模式）。
 	var scheduleNext func()
 	scheduleNext = func() {
 		if cx.Disposed() {
@@ -141,10 +134,30 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		})
 	}
 
-	// 首次检查立即启动（不等 interval）
-	cx.AfterFunc(200*time.Millisecond, func() {
-		scheduleNext()
-	})
+	if pollActive {
+		// 轮询模式：首次检查立即启动（不等 interval），之后按间隔重排
+		cx.AfterFunc(200*time.Millisecond, func() {
+			scheduleNext()
+		})
+	} else {
+		// 事件独占模式：仅一次初始入库（启动时剪贴板已有内容），后续全由事件驱动
+		cx.AfterFunc(200*time.Millisecond, checkAndProcess)
+	}
+}
+
+// startWatcher 启动平台剪贴板监听器，返回是否轮询兜底：
+// 不可用（nil）或初始化失败回退轮询（true）；成功则事件独占（false，轮询不启动）。
+func startWatcher(cx *core.Scope, onChange func()) bool {
+	w := newClipboardWatcher()
+	if w == nil {
+		return true
+	}
+	if err := w.Start(cx, onChange); err != nil {
+		return true
+	}
+	// 作用域销毁时停止监听（应用退出 / 测试清理）
+	cx.Cleanup(w.Stop)
+	return false
 }
 
 // durationFromMS 把毫秒转 Duration：≤0 取默认 250ms，下限 200ms。

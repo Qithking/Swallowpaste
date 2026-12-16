@@ -1,11 +1,9 @@
 //go:build windows
 
-// Windows 事件驱动剪贴板监听（文档第 12 项）：
-// 创建隐藏消息窗口，用 AddClipboardFormatListener 注册，
-// 在窗口消息循环中监听 WM_CLIPBOARDUPDATE，替代纯轮询压低常驻 CPU。
 package clipboard
 
 import (
+	"errors"
 	"runtime"
 	"sync"
 	"syscall"
@@ -27,6 +25,7 @@ var (
 	procTranslateMessage              = clipUser32.NewProc("TranslateMessage")
 	procDispatchMessageW              = clipUser32.NewProc("DispatchMessageW")
 	procPostMessageW                  = clipUser32.NewProc("PostMessageW")
+	procPostQuitMessage               = clipUser32.NewProc("PostQuitMessage")
 	procDestroyWindow                 = clipUser32.NewProc("DestroyWindow")
 	procGetModuleHandleW              = clipKernel32.NewProc("GetModuleHandleW")
 )
@@ -38,6 +37,8 @@ const (
 	HWND_MESSAGE = ^uintptr(0)
 	// WM_QUIT 让 GetMessageW 返回 0，终止消息循环。
 	WM_QUIT = 0x0012
+	// WM_APP_STOP 触发 wndProc 调 PostQuitMessage 产生 WM_QUIT（MSDN 规定的合规停止路径）。
+	WM_APP_STOP = 0x8001
 )
 
 // wndClassExW 是 RegisterClassExW 的参数结构。
@@ -66,36 +67,42 @@ type msg struct {
 	Pt      struct{ X, Y int32 }
 }
 
-// winWatcher 是 Windows 平台的剪贴板事件监听器。
+// winWatcher 是 Windows 平台的剪贴板事件监听器，事件独占（启动成功后轮询停止）。
 type winWatcher struct {
 	mu       sync.Mutex
 	hwnd     uintptr
+	stopped  bool
 	onChange func()
-	done     chan struct{}
 	stopOnce sync.Once
 }
 
 // newPlatformWatcher 创建 Windows 剪贴板监听器。
 func newPlatformWatcher() clipboardWatcher {
-	return &winWatcher{done: make(chan struct{})}
+	return &winWatcher{}
 }
 
-// Start 在独立 OS 线程上创建隐藏消息窗口并运行消息循环，监听 WM_CLIPBOARDUPDATE。
-// onChange 在检测到剪贴板变化时调用（由调用方负责 post 到引擎 goroutine）。
-func (w *winWatcher) Start(cx *core.Scope, onChange func()) {
+// Start 同步创建监听窗口并注册剪贴板监听：成功返回 nil（事件独占），失败返回 error 由 StartPoller 回退轮询。
+// 窗口创建与消息循环必须同线程，故在锁定 OS 线程的 goroutine 内创建，经就绪 channel 等待结果。
+func (w *winWatcher) Start(cx *core.Scope, onChange func()) error {
 	w.mu.Lock()
 	w.onChange = onChange
 	w.mu.Unlock()
-	go w.run()
+	ready := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		hwnd, err := w.setupWindow()
+		if err != nil {
+			ready <- err
+			return
+		}
+		ready <- nil
+		w.messageLoop(hwnd)
+	}()
+	return <-ready
 }
 
-// run 在锁定的 OS 线程上创建窗口并运行消息循环。
-func (w *winWatcher) run() {
-	// Windows 窗口和消息循环必须在其创建的线程上运行。
-	// LockOSThread 确保 goroutine 不迁移到其他线程；此 goroutine 永不解锁，随进程退出而终止。
-	runtime.LockOSThread()
-
-	// 注册窗口类
+// setupWindow 注册窗口类、创建 message-only 窗口并注册剪贴板格式监听（锁定 OS 线程上调用）。
+func (w *winWatcher) setupWindow() (uintptr, error) {
 	className, _ := syscall.UTF16PtrFromString("SwallowpasteClipboardWatcher")
 	wc := wndClassExW{
 		Size:      uint32(unsafe.Sizeof(wndClassExW{})),
@@ -104,69 +111,74 @@ func (w *winWatcher) run() {
 	}
 	procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	// 创建 message-only 隐藏窗口
-	title, _ := syscall.UTF16PtrFromString("")
-	mod, _, _ := procGetModuleHandleW.Call(0)
-	hwnd, _, _ := procCreateWindowExW.Call(
-		0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)),
-		0, 0, 0, 0, 0, HWND_MESSAGE, 0, mod, 0,
-	)
-	if hwnd == 0 {
-		return
+	hwnd, ok := w.createClipboardWindow(className)
+	if !ok {
+		return 0, errors.New("clipboard: create clipboard window failed")
 	}
-	w.mu.Lock()
-	w.hwnd = hwnd
-	w.mu.Unlock()
+	if r, _, _ := procAddClipboardFormatListener.Call(hwnd); r == 0 {
+		procDestroyWindow.Call(hwnd)
+		return 0, errors.New("clipboard: AddClipboardFormatListener failed")
+	}
+	return hwnd, nil
+}
 
-	// 注册剪贴板格式监听器
-	procAddClipboardFormatListener.Call(hwnd)
-
-	// 消息循环
+// messageLoop 在窗口所属线程泵消息；GetMessageW 仅 >0 继续（MSDN：0=WM_QUIT、-1=错误均退出，
+// 避免窗口被外部销毁后持续 -1 忙循环）。
+func (w *winWatcher) messageLoop(hwnd uintptr) {
 	var m msg
 	for {
 		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if r == 0 { // WM_QUIT
+		if int32(r) <= 0 {
 			procRemoveClipboardFormatListener.Call(hwnd)
 			procDestroyWindow.Call(hwnd)
 			return
-		}
-		// 检查停止信号（非阻塞）：done 关闭时退出循环
-		select {
-		case <-w.done:
-			procRemoveClipboardFormatListener.Call(hwnd)
-			procDestroyWindow.Call(hwnd)
-			return
-		default:
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 }
 
-// wndProc 处理窗口消息：WM_CLIPBOARDUPDATE 时触发 onChange。
+// createClipboardWindow 与 Stop 用同一把锁序列化「停止检查/窗口发布」：
+// 消灭 hwnd 就绪前 Stop 导致消息循环永久阻塞的泄漏路径。
+func (w *winWatcher) createClipboardWindow(className *uint16) (uintptr, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.stopped {
+		return 0, false
+	}
+	title, _ := syscall.UTF16PtrFromString("")
+	mod, _, _ := procGetModuleHandleW.Call(0)
+	hwnd, _, _ := procCreateWindowExW.Call(
+		0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(title)),
+		0, 0, 0, 0, 0, HWND_MESSAGE, 0, mod, 0,
+	)
+	w.hwnd = hwnd
+	return hwnd, hwnd != 0
+}
+
+// wndProc 处理窗口消息：WM_CLIPBOARDUPDATE 触发 onChange，WM_APP_STOP 产生 WM_QUIT 结束循环。
 func (w *winWatcher) wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
-	if message == WM_CLIPBOARDUPDATE {
-		w.mu.Lock()
-		cb := w.onChange
-		w.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
+	switch message {
+	case WM_CLIPBOARDUPDATE:
+		fireOnChange(&w.mu, &w.onChange)
+	case WM_APP_STOP:
+		// wndProc 运行在窗口所属线程，此处调 PostQuitMessage 是 MSDN 规定的 WM_QUIT 合规产生方式
+		procPostQuitMessage.Call(0)
+		return 0
 	}
 	r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(message), wParam, lParam)
 	return r
 }
 
-// Stop 停止监听：向窗口发送 WM_QUIT 让消息循环退出。
+// Stop 停止监听：窗口已就绪则投递 WM_APP_STOP，未就绪则置 stopped 由 run 在创建前检查退出。
 func (w *winWatcher) Stop() {
 	w.stopOnce.Do(func() {
-		close(w.done)
 		w.mu.Lock()
+		w.stopped = true
 		hwnd := w.hwnd
 		w.mu.Unlock()
 		if hwnd != 0 {
-			// PostMessageW 向窗口所属线程的消息队列发送 WM_QUIT（PostQuitMessage 只发当前线程）。
-			procPostMessageW.Call(hwnd, WM_QUIT, 0, 0)
+			procPostMessageW.Call(hwnd, WM_APP_STOP, 0, 0)
 		}
 	})
 }

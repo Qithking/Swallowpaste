@@ -1,0 +1,174 @@
+package clipboard
+
+// watcher 接口层行为测试（r126，spec: .work/specs/linux-event-watcher.md）：
+// startWatcher 决策（独占停轮询/失败与不支持回退）、Cleanup→Stop 链、事件路径入库与去重。
+
+import (
+	"errors"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/thking/swallowpaste/internal/history"
+	"github.com/thking/swallowpaste/internal/settings"
+)
+
+// fakeWatcher 可编程监听器 fake：控制 Start 成败，记录 onChange 与 Stop。
+type fakeWatcher struct {
+	startErr error
+	mu       sync.Mutex
+	onChange func()
+	stopped  bool
+}
+
+func (f *fakeWatcher) Start(_ *core.Scope, onChange func()) error {
+	f.mu.Lock()
+	f.onChange = onChange
+	f.mu.Unlock()
+	return f.startErr
+}
+
+func (f *fakeWatcher) Stop() { f.mu.Lock(); f.stopped = true; f.mu.Unlock() }
+
+func (f *fakeWatcher) isStopped() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.stopped }
+
+func (f *fakeWatcher) fire() {
+	f.mu.Lock()
+	cb := f.onChange
+	f.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func withHook(t *testing.T, w clipboardWatcher) {
+	t.Helper()
+	watcherHook = func() clipboardWatcher { return w }
+	t.Cleanup(func() { watcherHook = nil })
+}
+
+// TestStartWatcherExclusiveStopsPolling 事件独占生效：轮询停止、事件回调挂接可用。
+func TestStartWatcherExclusiveStopsPolling(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	var fired int32
+	var pollActive bool
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		pollActive = startWatcher(cx, func() { atomic.AddInt32(&fired, 1) })
+		fw.fire()
+		return nil
+	})
+	if pollActive {
+		t.Error("事件独占生效后轮询应停止")
+	}
+	if atomic.LoadInt32(&fired) != 1 {
+		t.Error("事件触发应调用 onChange")
+	}
+}
+
+// TestStartWatcherCleanupStops 作用域销毁触发 Cleanup→Stop 链（spec：Stop 后无残留）。
+func TestStartWatcherCleanupStops(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	var cx *core.Scope
+	nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		startWatcher(cx, func() {})
+		return nil
+	})
+	cx.Dispose()
+	if !fw.isStopped() {
+		t.Error("作用域销毁应触发 watcher.Stop")
+	}
+}
+
+// TestStartWatcherErrorFallsBackPolling 初始化失败：回退轮询。
+func TestStartWatcherErrorFallsBackPolling(t *testing.T) {
+	withHook(t, &fakeWatcher{startErr: errors.New("no backend")})
+	var pollActive bool
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		pollActive = startWatcher(cx, func() {})
+		return nil
+	})
+	if !pollActive {
+		t.Error("初始化失败应回退轮询")
+	}
+}
+
+// TestStartWatcherNilFallsBackPolling 平台不支持（nil watcher）：回退轮询。
+func TestStartWatcherNilFallsBackPolling(t *testing.T) {
+	withHook(t, nil)
+	var pollActive bool
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		pollActive = startWatcher(cx, func() {})
+		return nil
+	})
+	if !pollActive {
+		t.Error("nil watcher 应回退轮询")
+	}
+}
+
+// TestStartPollerEventIngestDedup 事件路径入库与去重：fire 入库新内容，同内容重复复制被门控跳过。
+// nsgotest 的 SetClipboard（graph 命令）与 cx.Post（回调入队）都需 Settle 推进引擎才生效。
+func TestStartPollerEventIngestDedup(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil)
+		return nil
+	})
+
+	app.Post(func() { cx.SetClipboard("事件内容甲") })
+	app.Settle() // 剪贴板写入生效（ChangeCount=1）
+	fw.fire()    // 事件 → cx.Post(checkAndProcess) 入队
+	app.Settle() // drain：序列号门控 → 读取 → 入库 → onRecord
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("事件触发应入库一次，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 1 || items[0].Text != "事件内容甲" {
+		t.Fatalf("应入库 1 条文本，got %+v", items)
+	}
+
+	app.Post(func() { cx.SetClipboard("事件内容甲") }) // 同内容重复复制：计数变化但 hash 相同
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("同内容重复复制不应入库，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+}
+
+// TestStartPollerPausedSkips 暂停记录时事件不入库（§3 ignoreEvents）。
+func TestStartPollerPausedSkips(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil)
+		return nil
+	})
+
+	app.Post(func() { cx.SetClipboard("暂停内容") })
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 0 {
+		t.Fatalf("暂停记录时不应入库，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 0 {
+		t.Fatalf("暂停记录时 store 应为空，got %+v", items)
+	}
+}
