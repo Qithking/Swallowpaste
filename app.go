@@ -82,8 +82,9 @@ func main() {
 		// 预热应用图标扫描表：优先毫秒级读持久化 JSON，否则后台全盘扫描不阻塞主线程
 		appicon.Warmup()
 
-		// 启动剪贴板轮询器：有新条目入库后刷新面板列表
-		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource)
+		// 启动剪贴板轮询器：有新条目入库后刷新面板列表；忽略回调（来源应用/生成器类型/内容正则）读最新名单
+		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource,
+			panel.IgnoredTypes, panel.IgnoredContent)
 
 		// 按系统外观选择托盘图标
 		icon := trayIconLight

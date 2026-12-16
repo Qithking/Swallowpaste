@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -62,6 +63,80 @@ func bundleIDOf(appPath string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// localizedAppName 读取中文本地化 InfoPlist.strings 的显示名（zh-Hans/zh_CN/zh 目录依次尝试），如微信、计算器；无中文本地化返回 ""。
+func localizedAppName(appPath string) string {
+	res := filepath.Join(appPath, "Contents", "Resources")
+	for _, lproj := range []string{"zh-Hans.lproj", "zh_CN.lproj", "zh.lproj"} {
+		sf := filepath.Join(res, lproj, "InfoPlist.strings")
+		for _, key := range []string{"CFBundleDisplayName", "CFBundleName"} {
+			if out, err := exec.Command("plutil", "-extract", key, "raw", sf).Output(); err == nil {
+				if name := strings.TrimSpace(string(out)); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// appNameOf 读取 .app 的显示名：中文本地化名优先（用户诉求），回退 Info.plist 的 CFBundleDisplayName/CFBundleName，再回退 .app 文件名（去后缀）；全失败返回 ""。
+func appNameOf(appPath string) string {
+	if name := localizedAppName(appPath); name != "" {
+		return name
+	}
+	plist := filepath.Join(appPath, "Contents", "Info.plist")
+	for _, key := range []string{"CFBundleDisplayName", "CFBundleName"} {
+		if out, err := exec.Command("plutil", "-extract", key, "raw", plist).Output(); err == nil {
+			if name := strings.TrimSpace(string(out)); name != "" {
+				return name
+			}
+		}
+	}
+	base := filepath.Base(appPath)
+	return strings.TrimSuffix(base, ".app")
+}
+
+// appsFromDirs 扫描给定目录下的应用并并发提取 bundle id 与显示名（每应用一个 plutil 进程，按 CPU 数并发）；仅允许后台 goroutine 调用。
+func appsFromDirs(dirs []string) []AppEntry {
+	var apps []string
+	for _, dir := range dirs {
+		apps = append(apps, listApps(dir)...)
+	}
+	type result struct{ id, name string }
+	jobs := make(chan string)
+	results := make(chan result, len(apps))
+	var wg sync.WaitGroup
+	for i := 0; i < runtime.NumCPU(); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for p := range jobs {
+				if id := bundleIDOf(p); id != "" {
+					results <- result{id, appNameOf(p)}
+				}
+			}
+		}()
+	}
+	for _, p := range apps {
+		jobs <- p
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+
+	seen := make(map[string]struct{}, len(apps))
+	var out []AppEntry
+	for r := range results {
+		if _, dup := seen[r.id]; dup {
+			continue
+		}
+		seen[r.id] = struct{}{}
+		out = append(out, AppEntry{BundleID: r.id, Name: r.name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // buildScanTable 并发读取各 .app 的 bundle id 建立映射表（每应用一个 plutil 进程，按 CPU 数并发）；仅允许后台 goroutine 调用。

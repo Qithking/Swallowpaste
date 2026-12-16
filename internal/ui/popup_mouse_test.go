@@ -24,7 +24,7 @@ func TestPanelTintMoreTransparent(t *testing.T) {
 	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
 		t.Fatalf("亮色衬底透明度应约 0.92（默认），got %.3f", a)
 	}
-	st.dark = true
+	st.cx.SetAppearance(core.AppearanceDark)
 	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
 		t.Fatalf("暗色衬底透明度应约 0.92（默认），got %.3f", a)
 	}

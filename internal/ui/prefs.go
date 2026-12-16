@@ -4,14 +4,17 @@ package ui
 import (
 	"runtime"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 
+	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/paste"
 	"github.com/thking/swallowpaste/internal/settings"
 )
@@ -37,6 +40,19 @@ type prefsState struct {
 
 	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/about），重开窗口随新状态重置回通用
 	tab *core.Signal[string]
+
+	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
+	ignoreTab      *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
+	ignoreErr      *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
+	ignoreAddOpen  *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
+	ignoreAddDraft string               // 草稿行编辑缓冲（普通字段，OnChange 不触发重建避免焦点丢失）
+	ignoreDrafts   map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
+
+	// ─── 选择应用对话框（r139）───
+	appPickerOpen  *core.Signal[bool]               // 对话框开关
+	appPickerApps  *core.Signal[[]appicon.AppEntry] // 扫描结果（后台 goroutine 写入）
+	appPickerScan  *core.Signal[bool]               // 扫描进行中
+	appPickerQuery *core.Signal[string]             // 搜索词（列表 Dynamic 过滤，搜索框自身不重建保焦点）
 
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
@@ -101,6 +117,18 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		// 顶部 tab：默认通用
 		tab: str("general"),
 
+		// 忽略分类（r139）：子 tab 默认忽略应用
+		ignoreTab:     str("apps"),
+		ignoreErr:     str(""),
+		ignoreAddOpen: str(""),
+		ignoreDrafts:  map[string]string{},
+
+		// 选择应用对话框（r139）
+		appPickerOpen:  flag(false),
+		appPickerApps:  core.NewSignalFunc[[]appicon.AppEntry](cx, nil, nil),
+		appPickerScan:  flag(false),
+		appPickerQuery: str(""),
+
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
 		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
@@ -153,6 +181,8 @@ func (p *PopupState) openPreferences() {
 	if showFront(p.prefsWin) {
 		return
 	}
+	// 后台预热 bundle id → 应用显示名缓存（忽略应用列表行显示中文名用）
+	appicon.WarmNames()
 	prefs := newPrefsState(p.cx, settings.Load())
 	prefs.probePastePermission()
 	p.prefsWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
@@ -306,26 +336,422 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 	}
 }
 
-// ignoreSourceGroup 忽略来源应用名单分组（r132 ①）：每行展示来源 bundle id + 「移除」按钮，移除即保存；名单为空时整组隐藏。
-func (ps *prefsState) ignoreSourceGroup(p *PopupState) *ui.SettingsGroup {
-	if len(p.s.IgnoredSourceApps) == 0 {
-		return nil
-	}
-	items := make([]ui.SettingsItem, 0, len(p.s.IgnoredSourceApps))
-	for i, id := range p.s.IgnoredSourceApps {
-		items = append(items, ui.SettingsItem{
-			ID:          "ignore-app-" + strconv.Itoa(i),
-			Title:       id,
-			Description: "该来源应用的复制不再记入历史",
-			Control: ui.Button{
-				Text:    "移除",
-				Variant: ui.ButtonGhost,
-				TestID:  "prefs-ignore-remove-" + strconv.Itoa(i),
-				OnPress: func() { p.removeIgnoredSourceApp(id) },
+// ─── 忽略分类（r139）：子 tab + 统一列表 ───
+
+// ignoreOps 忽略清单统一编辑操作绑定：三小类共用列表行控件与底部按钮，仅数据源与回调不同。
+type ignoreOps struct {
+	title       string                  // 卡片内标题
+	desc        string                  // 卡片下方说明文字（Maccy 风格）
+	empty       string                  // 空清单引导文案
+	placeholder string                  // 草稿行占位提示
+	items       func() []string         // 当前清单（UI 线程读）
+	add         func(string) error      // 追加并保存
+	setAt       func(int, string) error // 行内编辑并保存（失败回退）
+	removeAt    func(int)               // 删除并保存
+	reset       func()                  // 恢复默认并保存
+	pickApps    bool                    // 是否显示「选择应用…」（仅忽略应用）
+}
+
+// opsForSub 绑定子 tab 对应清单的操作：apps=来源应用 / types=剪切板类型 / patterns=正则表达式。
+func (ps *prefsState) opsForSub(p *PopupState, sub string) ignoreOps {
+	switch sub {
+	case "types":
+		return ignoreOps{
+			title: "忽略剪切板类型", empty: "暂无忽略类型", placeholder: "如 com.agilebits.onepassword",
+			desc:  "忽略指定剪贴板类型的内容，内容不会进入历史记录。默认提供了一些常见应用的类型，可按需添加自定义类型。",
+			items: func() []string { return p.s.IgnoredPasteboardTypes },
+			add:   p.addIgnoredPasteboardType, setAt: p.setIgnoredPasteboardType,
+			removeAt: p.removeIgnoredPasteboardType, reset: p.resetIgnoredPasteboardTypes,
+		}
+	case "patterns":
+		return ignoreOps{
+			title: "忽略正则表达式", empty: "暂无忽略规则", placeholder: "如 ^\\d{6}$",
+			desc:  "忽略匹配正则表达式的文本或文件路径，内容不会进入历史记录。",
+			items: func() []string { return p.s.IgnoredPatterns },
+			add:   p.addIgnoredPattern, setAt: p.setIgnoredPattern,
+			removeAt: p.removeIgnoredPattern, reset: p.resetIgnoredPatterns,
+		}
+	default: // apps
+		return ignoreOps{
+			title: "忽略来源应用", empty: "暂无忽略应用", placeholder: "如 com.agilebits.onepassword",
+			desc:  "忽略来自这些应用的剪贴板内容，内容不会进入历史记录。",
+			items: func() []string { return p.s.IgnoredSourceApps },
+			add: func(v string) error {
+				return p.addToStringList(func() []string { return p.s.IgnoredSourceApps }, func(l []string) { p.s.IgnoredSourceApps = l }, v)
 			},
+			setAt: p.setIgnoredSourceAppAt, removeAt: func(i int) { p.removeIgnoredSourceApp(p.s.IgnoredSourceApps[i]) },
+			reset: p.resetIgnoredSourceApps, pickApps: true,
+		}
+	}
+}
+
+// ignorePane 忽略分类页：顶部小号下划线子 tab（与外层胶囊大 tab 层级区分）+ 唯一列表区域，切换子 tab 仅更换数据源。
+func (ps *prefsState) ignorePane(p *PopupState) core.Node {
+	return core.View{
+		StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: core.Points(16)} },
+		Children: []core.Node{
+			ui.Tabs[string]{
+				Variant: ui.TabsUnderline,
+				Size:    ui.SizeSmall,
+				Options: []ui.Option[string]{
+					{Value: "apps", Label: "忽略应用", TestID: "prefs-ignore-tab-apps"},
+					{Value: "types", Label: "剪切板类型", TestID: "prefs-ignore-tab-types"},
+					{Value: "patterns", Label: "正则表达式", TestID: "prefs-ignore-tab-patterns"},
+				},
+				Value:    ps.ignoreTab.Get,
+				OnChange: func(v string) { ps.ignoreTab.Set(v); ps.ignoreErr.Set(""); ps.ignoreAddOpen.Set("") },
+				Label:    "忽略规则小类",
+				TestID:   "prefs-ignore-tabs",
+			},
+			// 唯一列表区域：读 ignoreTab / settingsSig / ignoreErr / ignoreAddOpen，任一变化重建
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				return ps.ignoreListCard(p, ps.ignoreTab.Get())
+			}),
+		},
+	}
+}
+
+// ignoreListCard 忽略清单卡片：统一列表行（已有条目=无边框 Input 行内编辑 + 行尾移除按钮；草稿行=带边框 Input）+ 底部按钮行（+ 添加 / 选择应用…；右 重置）+ 错误提示行。
+func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
+	p.settingsSig.Get() // 清单保存后重建
+	subErr := ps.ignoreErr.Get()
+	addOpen := ps.ignoreAddOpen.Get() == sub
+	ops := ps.opsForSub(p, sub)
+
+	rows := make([]core.Node, 0, len(ops.items())+2)
+	// 标题在卡片内首行（对齐 Maccy 截图），FormSection 自动加分隔线
+	rows = append(rows, core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{Padding: core.Symmetric(8, 12)}
+		},
+		Children: []core.Node{core.Text{
+			ContentFunc: func() string { return ops.title },
+			Style:       core.Style{FontSize: 13},
+		}},
+	})
+	for i := range ops.items() {
+		rows = append(rows, ps.ignoreRow(p, ops, sub, i))
+	}
+	if addOpen {
+		rows = append(rows, ps.ignoreAddRow(ops, sub))
+	}
+	if len(rows) == 0 {
+		rows = append(rows, core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter, Padding: core.Symmetric(20, 12)}
+			},
+			Children: []core.Node{core.Text{
+				ContentFunc: func() string { return ops.empty },
+				Style:       core.Style{FontSize: 13, Color: p.textSecondary()},
+			}},
 		})
 	}
-	return &ui.SettingsGroup{Title: "忽略来源应用", Items: items}
+
+	var left core.Node
+	if ops.pickApps {
+		// 忽略应用仅支持从「选择应用」对话框添加，不提供手输入口
+		left = ps.ignoreAppPickerButton(p, sub)
+	} else {
+		left = core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(8)}
+			},
+			Children: []core.Node{
+				ui.Button{Icon: lucide.Plus, Variant: ui.ButtonGhost, Label: "添加",
+					TestID:  "prefs-ignore-add",
+					OnPress: func() { ps.ignoreErr.Set(""); ps.ignoreAddDraft = ""; ps.ignoreAddOpen.Set(sub) }},
+			},
+		}
+	}
+	footer := []core.Node{left}
+	footer = append(footer, ui.Button{Text: "重置", Variant: ui.ButtonOutline, TestID: "prefs-ignore-reset",
+		OnPress: func() { ops.reset(); ps.ignoreErr.Set(""); ps.ignoreAddOpen.Set("") }})
+
+	children := []core.Node{
+		ui.FormSection{Footer: ops.desc, Children: rows, CardStyleFunc: func() core.Style {
+			// 卡片撑满可用高度（对齐 Maccy 截图大卡片），空清单时不塌缩
+			base := core.Style{MinHeight: core.Pt(380)}
+			if ps.prefDark(p) {
+				return base
+			}
+			return base.Merge(core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()})
+		}},
+		core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter}
+			},
+			Children: footer,
+		},
+	}
+	if subErr != "" {
+		children = append(children, core.View{TestID: "prefs-ignore-error", Children: []core.Node{core.Text{
+			ContentFunc: func() string { return ps.ignoreErr.Get() },
+			Style:       core.Style{FontSize: 12, Color: core.RGBA(0xD9534F, 1)},
+		}}})
+	}
+	return core.View{StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: core.Points(12)} }, Children: children}
+}
+
+// ignoreRow 忽略清单行：apps=图标+显示名（不可编辑，− 在行尾）；types/patterns=无边框 Input 行内编辑（失焦/回车提交，失败提示并回退）。
+// 行间分隔线由 FormSection 的 divided 统一绘制，行自身不再画线避免双线。
+func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int) core.Node {
+	key := sub + ":" + strconv.Itoa(i)
+	removeBtn := ui.Button{Icon: lucide.Minus, Variant: ui.ButtonGhost, Label: "移除",
+		TestID: "prefs-ignore-remove-" + sub + "-" + strconv.Itoa(i),
+		OnPress: func() {
+			delete(ps.ignoreDrafts, key)
+			ops.removeAt(i)
+			ps.ignoreErr.Set("")
+		}}
+	if sub == "apps" {
+		// 来源应用行：图标 + 显示名（选中应用后仅展示不可改，删除名单走 − 按钮）
+		id := ops.items()[i]
+		name := appicon.Name(id)
+		if name == "" {
+			name = id
+		}
+		return core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(10), Padding: core.Symmetric(4, 12)}
+			},
+			Children: []core.Node{
+				ps.appPickerIcon(p, id),
+				core.Text{ContentFunc: func() string { return name },
+					MaxLines: 1,
+					Style:    core.Style{FontSize: 13, FlexGrow: 1}},
+				removeBtn,
+			},
+		}
+	}
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(8),
+				Padding: core.Symmetric(4, 12),
+			}
+		},
+		Children: []core.Node{
+			ui.Input{
+				Value: func() string {
+					if d, ok := ps.ignoreDrafts[key]; ok {
+						return d
+					}
+					return ops.items()[i]
+				},
+				OnChange:    func(v string) { ps.ignoreDrafts[key] = v },
+				OnSubmit:    func(string) { ps.ignoreCommit(ops, key, i) },
+				OnBlur:      func() { ps.ignoreCommit(ops, key, i) },
+				Placeholder: ops.placeholder,
+				StyleFunc: func() core.Style {
+					// FillRest 占满行宽把 − 推到行尾；core.Zero 显式清边框（零值在 Merge 中不覆盖），透明背景盖掉默认白底
+					return ui.FillRest.Merge(core.Style{BorderWidth: core.Zero, Background: core.RGBA(0xffffff, 0)})
+				},
+				TestID: "settings-ignore-" + sub + "-" + strconv.Itoa(i),
+			},
+			removeBtn,
+		},
+	}
+}
+
+// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭草稿行、成功清草稿并保持开启支持连续添加、失败保留并提示。
+func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
+	committed := false
+	commit := func() {
+		if committed {
+			return
+		}
+		committed = true
+		if strings.TrimSpace(ps.ignoreAddDraft) == "" {
+			ps.ignoreAddOpen.Set("") // 空草稿失焦：收起草稿行
+			return
+		}
+		if err := ops.add(ps.ignoreAddDraft); err != nil {
+			ps.ignoreErr.Set(err.Error()) // 保留草稿行供修正
+			committed = false
+			return
+		}
+		ps.ignoreAddDraft = ""
+		ps.ignoreErr.Set("")
+		// 保持草稿行开启，支持连续添加多条
+	}
+	return core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(4, 12)}
+		},
+		Children: []core.Node{
+			ui.Input{
+				Value:       func() string { return ps.ignoreAddDraft },
+				OnChange:    func(v string) { ps.ignoreAddDraft = v },
+				OnSubmit:    func(string) { commit() },
+				OnBlur:      func() { commit() },
+				Placeholder: ops.placeholder,
+				StyleFunc: func() core.Style {
+					return ui.FillRest.Merge(core.Style{BorderWidth: core.Zero, Background: core.RGBA(0xffffff, 0)})
+				},
+				TestID: "settings-ignore-" + sub + "-new",
+			},
+		},
+	}
+}
+
+// ignoreCommit 提交已有条目的行内编辑：草稿与原值相同则跳过；成功清草稿（保存内 bump 重建），失败提示且重建后回退显示原值。
+func (ps *prefsState) ignoreCommit(ops ignoreOps, key string, i int) {
+	v, ok := ps.ignoreDrafts[key]
+	if !ok {
+		return
+	}
+	if v == ops.items()[i] {
+		delete(ps.ignoreDrafts, key)
+		return
+	}
+	if err := ops.setAt(i, v); err != nil {
+		ps.ignoreErr.Set(err.Error())
+	}
+	delete(ps.ignoreDrafts, key)
+}
+
+// ignoreAppPickerButton 「选择应用…」入口（仅忽略应用子 tab）：与「+ 添加」并排。
+func (ps *prefsState) ignoreAppPickerButton(p *PopupState, sub string) core.Node {
+	return ui.Button{Text: "选择应用…", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick",
+		OnPress: func() { ps.openAppPicker() }}
+}
+
+// ─── 选择应用对话框（r139）───
+
+// openAppPicker 打开应用选择对话框并后台扫描已安装应用（全盘扫描秒级，仅后台 goroutine，不卡 UI）。
+func (ps *prefsState) openAppPicker() {
+	ps.appPickerQuery.Set("")
+	ps.appPickerScan.Set(true)
+	ps.appPickerOpen.Set(true)
+	go func() {
+		ps.appPickerApps.Set(appicon.ListInstalledApps())
+		ps.appPickerScan.Set(false)
+	}()
+}
+
+// appPickerDialog 应用选择对话框：搜索过滤 + 应用列表（图标/名称/bundle id），点击加入忽略名单并关闭；已加入行置灰不可点。
+func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
+	return base.Dialog{
+		Open: ps.appPickerOpen.Get,
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if !open {
+				ps.appPickerOpen.Set(false)
+			}
+		},
+		OnCancel: func() { ps.appPickerOpen.Set(false) },
+		Label:    "选择要忽略的应用",
+		PopupStyle: core.Style{
+			Width:        core.Pt(480),
+			MinHeight:    core.Pt(420),
+			Padding:      core.All(16),
+			Gap:          12,
+			Background:   p.panelTint(),
+			CornerRadius: core.Points(12),
+		},
+		Children: []core.Node{
+			// 搜索框在列表 Dynamic 外：编辑只更新信号刷新列表，自身不重建保焦点
+			ui.Input{
+				Value:       ps.appPickerQuery.Get,
+				OnChange:    ps.appPickerQuery.Set,
+				Placeholder: "搜索应用名称或 bundle id",
+				TestID:      "prefs-ignore-pick-search",
+			},
+			core.Scroll{
+				Style: ui.FillRest,
+				Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+					return ps.appPickerList(p)
+				})},
+			},
+			// 底部按钮行（base.Dialog 无 Footer 字段，按钮放 Children 尾部）
+			core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, FlexShrink: core.NoShrink}
+				},
+				Children: []core.Node{
+					ui.Button{Text: "关闭", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick-close",
+						OnPress: func() { ps.appPickerOpen.Set(false) }},
+				},
+			},
+		},
+	}
+}
+
+// appPickerList 应用选择列表：按搜索词过滤（名称/bundle id 不区分大小写），扫描中显示进度提示。
+func (ps *prefsState) appPickerList(p *PopupState) core.Node {
+	if ps.appPickerScan.Get() {
+		return core.Text{ContentFunc: func() string { return "正在扫描已安装应用…" },
+			Style: core.Style{FontSize: 13, Color: p.textSecondary(), Padding: core.All(12)}}
+	}
+	apps := ps.appPickerApps.Get()
+	q := strings.ToLower(ps.appPickerQuery.Get())
+	var rows []core.Node
+	for _, a := range apps {
+		if q != "" && !strings.Contains(strings.ToLower(a.Name), q) && !strings.Contains(strings.ToLower(a.BundleID), q) {
+			continue
+		}
+		rows = append(rows, ps.appPickerRow(p, a))
+	}
+	if len(rows) == 0 {
+		return core.Text{ContentFunc: func() string { return "无匹配应用" },
+			Style: core.Style{FontSize: 13, Color: p.textSecondary(), Padding: core.All(12)}}
+	}
+	return core.View{StyleFunc: func() core.Style { return core.Style{Direction: core.Column} }, Children: rows}
+}
+
+// appPickerRow 单个候选应用行（普通 View 行，非按钮：避免按钮默认边框/背景叠出表格框观感）：
+// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；已在忽略名单中的行置灰不可点。
+func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node {
+	p.settingsSig.Get() // 名单变化（加入后）重建刷新置灰态
+	added := p.IgnoredSource(a.BundleID)
+	return core.View{
+		TestID: "prefs-ignore-pick-app-" + a.BundleID,
+		OnPress: func(core.PressEvent) {
+			if added {
+				return
+			}
+			p.addIgnoredSourceApp(a.BundleID)
+			ps.appPickerOpen.Set(false)
+		},
+		StyleFunc: func() core.Style {
+			st := core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(10),
+				Padding: core.Symmetric(8, 12),
+				// 只画底部分隔线（Borders 限定边，否则四边画线呈表格框）
+				BorderWidth: 1, Borders: core.Edges{Bottom: 1}, BorderColor: p.borderColor(),
+				Cursor: core.CursorPointer,
+			}
+			if !added {
+				st.Hover = &core.Style{Background: core.RGBA(0x888888, 0.12)}
+			}
+			return st
+		},
+		Children: []core.Node{
+			ps.appPickerIcon(p, a.BundleID),
+			core.View{
+				StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: 2} },
+				Children: []core.Node{
+					core.Text{ContentFunc: func() string { return a.Name },
+						StyleFunc: func() core.Style {
+							s := core.Style{FontSize: 13}
+							if added {
+								s.Color = p.textSecondary()
+							}
+							return s
+						}},
+					core.Text{ContentFunc: func() string { return a.BundleID },
+						Style: core.Style{FontSize: 11, Color: p.textSecondary()}},
+				},
+			},
+		},
+	}
+}
+
+// appPickerIcon 候选应用图标（20pt）：复用来源图标缓存读取，找不到返回占位图标。
+func (ps *prefsState) appPickerIcon(p *PopupState, bundleID string) core.Node {
+	if data, err := appicon.PNG(bundleID); err == nil && len(data) > 0 {
+		return core.Image{Source: core.ImageSource{Data: data}, Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}}
+	}
+	return core.Icon{SVG: lucide.AppWindow(), Label: "应用", Style: core.Style{FontSize: 24, Color: p.textSecondary()}}
 }
 
 // content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 底部状态条）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
@@ -377,6 +803,8 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					}
 				},
 			},
+			// 选择应用对话框（r139 忽略应用）：模态 overlay 挂在设置窗口根
+			ps.appPickerDialog(p),
 		},
 	}
 }
@@ -415,9 +843,9 @@ func (ps *prefsState) tabOptions(p *PopupState) []ui.Option[string] {
 	return opts
 }
 
-// prefDark 偏好页暗色判定：应用主题叠加系统外观（cx.Dark 信号跟踪实时重建）。
+// prefDark 偏好页暗色判定：统一读 cx.Dark()（dark/light 经 SetAppearance 子树强制，system 跟随 Env.dark 信号实时重建）。
 func (ps *prefsState) prefDark(p *PopupState) bool {
-	return themeDark(p.s.Theme, ps.cx.Dark())
+	return ps.cx.Dark()
 }
 
 // pageNodes 单个分类（tabID 对应）的分组卡片节点；分类大标题移除（tab 即分区标题），分组小标题保留。
@@ -426,6 +854,11 @@ func (ps *prefsState) pageNodes(p *PopupState, tabID string) []core.Node {
 	var nodes []core.Node
 	for _, cat := range ps.categories(p) {
 		if cat.ID != tabID {
+			continue
+		}
+		if cat.ID == "ignore" {
+			// 忽略分类：子 tab + 统一列表特殊渲染（r139），无分组卡片
+			nodes = append(nodes, ps.ignorePane(p))
 			continue
 		}
 		for _, group := range cat.Groups {
@@ -508,15 +941,18 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 	}
-	if g := ps.ignoreSourceGroup(p); g != nil {
-		generalGroups = append(generalGroups, *g)
-	}
 	return []ui.SettingsCategory{
 		{
 			ID:     "general",
 			Title:  "通用",
 			Icon:   lucide.Settings,
 			Groups: generalGroups,
+		},
+		{
+			// 忽略分类（r139）：分组卡片由 pageNodes 特殊渲染（子 tab + 统一列表）
+			ID:    "ignore",
+			Title: "忽略",
+			Icon:  lucide.EyeOff,
 		},
 		{
 			ID:    "appearance",

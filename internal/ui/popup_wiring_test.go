@@ -78,25 +78,6 @@ func TestSortItemsForDisplay(t *testing.T) {
 	assertIDs(t, ids(src), []int64{1, 2, 3, 4, 5, 6})
 }
 
-// TestThemeDark 验证主题三分支：dark 显式暗色、light 显式亮色、system（及未知值）跟随系统外观。
-func TestThemeDark(t *testing.T) {
-	if !themeDark("dark", false) {
-		t.Error("theme=dark 应为暗色（不随系统）")
-	}
-	if themeDark("light", true) {
-		t.Error("theme=light 应为亮色（不随系统）")
-	}
-	if !themeDark("system", true) {
-		t.Error("theme=system + 系统暗色 应为暗色")
-	}
-	if themeDark("system", false) {
-		t.Error("theme=system + 系统亮色 应为亮色")
-	}
-	if !themeDark("unknown", true) {
-		t.Error("未知主题值应回退跟随系统")
-	}
-}
-
 // TestHotkeyOrDefault 验证快捷键值规整：去空白、转小写、空串回退。
 func TestHotkeyOrDefault(t *testing.T) {
 	if got := hotkeyOrDefault("  ALT+P ", "alt+p"); got != "alt+p" {

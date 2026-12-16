@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/settings"
 )
@@ -20,7 +21,6 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 		p = &PopupState{
 			cx:              cx,
 			s:               settings.Default(),
-			dark:            cx.Dark(),
 			settingsSig:     core.NewSignal(cx, 1),
 			search:          core.NewSignal(cx, ""),
 			hint:            core.NewSignal(cx, ""),
@@ -246,7 +246,7 @@ func TestPrefsPanelOpacityInput(t *testing.T) {
 	}
 }
 
-// TestPrefsIgnoreSourceList 验证：忽略来源应用名单在设置页分组展示，点「移除」从名单删除并立即保存（r132 ①）。
+// TestPrefsIgnoreSourceList 验证：忽略应用清单在子 tab 列表展示，点「移除」从名单删除并立即保存（r132 ① / r139 统一列表）。
 func TestPrefsIgnoreSourceList(t *testing.T) {
 	// 移除会真实走 settings.Save + Load，HOME 隔离防污染用户配置
 	t.Setenv("HOME", t.TempDir())
@@ -254,15 +254,230 @@ func TestPrefsIgnoreSourceList(t *testing.T) {
 		p.s.IgnoredSourceApps = []string{"com.example.editor"}
 	})
 
-	if !app.Exists("text:com.example.editor") {
-		t.Fatal("名单分组应展示来源应用")
+	// 进入忽略分类：默认子 tab 即忽略应用，预置应用行可见
+	app.Press("id:prefs-tab-ignore")
+	app.Settle()
+	if !app.Exists("id:prefs-ignore-remove-apps-0") {
+		t.Fatal("忽略应用清单应展示预置来源应用行")
 	}
-
-	app.Press("id:prefs-ignore-remove-0")
+	app.Press("id:prefs-ignore-remove-apps-0")
 	app.Settle()
 
-	if app.Exists("text:com.example.editor") {
-		t.Fatal("移除后名单不应再展示该应用（保存并重建生效）")
+	if app.Exists("id:prefs-ignore-remove-apps-0") {
+		t.Fatal("移除后清单不应再有该行（保存并重建生效）")
+	}
+}
+
+// TestPrefsIgnoreTabsSwitch 验证：忽略分类内三个子 tab 切换仅更换数据源，切换时清错误与草稿行。
+func TestPrefsIgnoreTabsSwitch(t *testing.T) {
+	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
+		p.s.IgnoredSourceApps = []string{"com.example.editor"}
+	})
+
+	// 进入忽略分类：默认子 tab 为忽略应用
+	app.Press("id:prefs-tab-ignore")
+	app.Settle()
+	if !app.Exists("id:prefs-ignore-remove-apps-0") {
+		t.Fatal("忽略分类默认应显示忽略应用清单")
+	}
+	if app.Exists("id:prefs-ignore-remove-types-0") {
+		t.Fatal("默认不应显示生成器类型行")
+	}
+
+	// 切生成器类型：默认含瞬态类型行，忽略应用行消失
+	app.Press("id:prefs-ignore-tab-types")
+	app.Settle()
+	if !app.Exists("id:prefs-ignore-remove-types-0") {
+		t.Fatal("类型子 tab 应显示默认瞬态类型清单")
+	}
+	if app.Exists("id:prefs-ignore-remove-apps-0") {
+		t.Fatal("切换子 tab 后忽略应用清单不应残留显示")
+	}
+
+	// 切正则表达式：空清单（无移除按钮）但添加入口可用
+	app.Press("id:prefs-ignore-tab-patterns")
+	app.Settle()
+	if app.Exists("id:prefs-ignore-remove-patterns-0") {
+		t.Fatal("正则子 tab 初始无清单不应有行")
+	}
+	if !app.Exists("id:prefs-ignore-add") {
+		t.Fatal("正则子 tab 应显示添加入口")
+	}
+}
+
+// TestPrefsIgnoreTypesAddRemove 验证：类型清单草稿行添加（成功关闭草稿行、重复拒绝提示、立即落盘）与行移除。
+func TestPrefsIgnoreTypesAddRemove(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, _, p := newPrefsTestApp(t)
+
+	app.Press("id:prefs-tab-ignore")
+	app.Settle()
+	app.Press("id:prefs-ignore-tab-types")
+	app.Settle()
+
+	// 打开草稿行并录入新类型，回车提交
+	app.Press("id:prefs-ignore-add")
+	app.Settle()
+	if !app.Exists("id:settings-ignore-types-new") {
+		t.Fatal("点「+ 添加」应出现草稿行")
+	}
+	app.Focus("id:settings-ignore-types-new")
+	app.Type("id:settings-ignore-types-new", "com.test.ignored")
+	app.Key("Enter")
+	app.Settle()
+
+	if len(p.s.IgnoredPasteboardTypes) != 3 {
+		t.Fatalf("提交后类型清单应为 3 条（2 默认 + 1 新增），实际 %v", p.s.IgnoredPasteboardTypes)
+	}
+	// 草稿行保持开启支持连续添加：紧接录入第二条
+	if !app.Exists("id:settings-ignore-types-new") {
+		t.Fatal("提交成功后草稿行应保持开启支持连续添加")
+	}
+	if !app.Exists("id:prefs-ignore-remove-types-2") {
+		t.Fatal("新增类型应出现在清单第 3 行")
+	}
+	app.Focus("id:settings-ignore-types-new")
+	app.Type("id:settings-ignore-types-new", "com.test.second")
+	app.Key("Enter")
+	app.Settle()
+	if len(p.s.IgnoredPasteboardTypes) != 4 {
+		t.Fatalf("连续添加第二条后类型清单应为 4 条，实际 %v", p.s.IgnoredPasteboardTypes)
+	}
+
+	// 重复提交同一类型：错误提示且不入库
+	app.Press("id:prefs-ignore-add")
+	app.Settle()
+	app.Focus("id:settings-ignore-types-new")
+	app.Type("id:settings-ignore-types-new", "com.test.ignored")
+	app.Key("Enter")
+	app.Settle()
+
+	if !app.Exists("id:prefs-ignore-error") {
+		t.Fatal("重复条目应显示错误提示")
+	}
+	if len(p.s.IgnoredPasteboardTypes) != 4 {
+		t.Fatalf("重复条目不应入库，实际 %v", p.s.IgnoredPasteboardTypes)
+	}
+	if !app.Exists("id:settings-ignore-types-new") {
+		t.Fatal("提交失败后草稿行应保留供修正")
+	}
+
+	// 移除第 1 条默认类型
+	app.Press("id:prefs-ignore-remove-types-0")
+	app.Settle()
+	if len(p.s.IgnoredPasteboardTypes) != 3 {
+		t.Fatalf("移除后清单应为 3 条，实际 %v", p.s.IgnoredPasteboardTypes)
+	}
+}
+
+// TestPrefsIgnorePatternsValidate 验证：非法正则提交显示错误且不入清单，合法正则正常入库。
+func TestPrefsIgnorePatternsValidate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, _, p := newPrefsTestApp(t)
+
+	app.Press("id:prefs-tab-ignore")
+	app.Settle()
+	app.Press("id:prefs-ignore-tab-patterns")
+	app.Settle()
+
+	app.Press("id:prefs-ignore-add")
+	app.Settle()
+	app.Focus("id:settings-ignore-patterns-new")
+	app.Type("id:settings-ignore-patterns-new", "(unclosed")
+	app.Key("Enter")
+	app.Settle()
+
+	if !app.Exists("id:prefs-ignore-error") {
+		t.Fatal("非法正则应显示错误提示")
+	}
+	if len(p.s.IgnoredPatterns) != 0 {
+		t.Fatalf("非法正则不应入库，实际 %v", p.s.IgnoredPatterns)
+	}
+
+	// 修正为合法正则再提交：追加 ")" 补全分组
+	app.Focus("id:settings-ignore-patterns-new")
+	app.Type("id:settings-ignore-patterns-new", ")")
+	app.Key("Enter")
+	app.Settle()
+
+	if len(p.s.IgnoredPatterns) != 1 || p.s.IgnoredPatterns[0] != "(unclosed)" {
+		t.Fatalf("补全分组后应为合法正则 (unclosed)，实际 %v", p.s.IgnoredPatterns)
+	}
+	if app.Exists("id:prefs-ignore-error") {
+		t.Fatal("提交成功后错误提示应消失")
+	}
+}
+
+// TestPrefsIgnoreTypesReset 验证：自定义清单点「重置」恢复默认瞬态类型（r138 三组都有重置）。
+func TestPrefsIgnoreTypesReset(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, _, p := newPrefsTestApp(t, func(p *PopupState) {
+		p.s.IgnoredPasteboardTypes = []string{"custom.type"}
+	})
+
+	app.Press("id:prefs-tab-ignore")
+	app.Settle()
+	app.Press("id:prefs-ignore-tab-types")
+	app.Settle()
+	if !app.Exists("id:prefs-ignore-remove-types-0") {
+		t.Fatal("预置自定义类型应显示")
+	}
+
+	app.Press("id:prefs-ignore-reset")
+	app.Settle()
+
+	def := settings.Default()
+	if len(p.s.IgnoredPasteboardTypes) != len(def.IgnoredPasteboardTypes) {
+		t.Fatalf("重置后应恢复默认清单 %v，实际 %v", def.IgnoredPasteboardTypes, p.s.IgnoredPasteboardTypes)
+	}
+}
+
+// TestPrefsIgnoreAppPicker 验证：选择应用对话框注入扫描结果后搜索过滤、点击候选行加入名单并关闭对话框。
+func TestPrefsIgnoreAppPicker(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, prefs, p := newPrefsTestApp(t)
+
+	// 不走 openAppPicker（避免真实全盘扫描）：直接注入打开态与扫描结果
+	app.Post(func() {
+		prefs.appPickerOpen.Set(true)
+		prefs.appPickerApps.Set([]appicon.AppEntry{
+			{BundleID: "com.example.one", Name: "OneApp"},
+			{BundleID: "com.example.edit", Name: "EditApp"},
+		})
+		prefs.appPickerScan.Set(false)
+	})
+	app.Settle()
+
+	if !app.Exists("id:prefs-ignore-pick-app-com.example.one") {
+		t.Fatal("对话框应列出候选应用")
+	}
+
+	// 搜索过滤：只保留名称匹配 "one" 的行
+	app.Focus("id:prefs-ignore-pick-search")
+	app.Type("id:prefs-ignore-pick-search", "one")
+	app.Settle()
+	if app.Exists("id:prefs-ignore-pick-app-com.example.edit") {
+		t.Fatal("搜索后不匹配的候选行应被过滤")
+	}
+	if !app.Exists("id:prefs-ignore-pick-app-com.example.one") {
+		t.Fatal("搜索后匹配的候选行应保留")
+	}
+
+	// 点击候选行：加入忽略名单并关闭对话框
+	app.Press("id:prefs-ignore-pick-app-com.example.one")
+	app.Settle()
+
+	found := false
+	for _, id := range p.s.IgnoredSourceApps {
+		if id == "com.example.one" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("点击候选行应加入忽略名单，实际 %v", p.s.IgnoredSourceApps)
+	}
+	if app.Exists("id:prefs-ignore-pick-app-com.example.one") {
+		t.Fatal("选择后对话框应关闭")
 	}
 }
 

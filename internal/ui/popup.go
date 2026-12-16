@@ -3,8 +3,11 @@ package ui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,11 +58,8 @@ type PopupState struct {
 	s        settings.Settings
 	panel    *core.Window
 	selector *base.Selection
-	dark     bool
-	// sysDark 系统外观是否为暗色（启动时快照）：Theme=system 时据此取色
-	sysDark bool
 
-	// trayAppIcon 应用图标 PNG 字节缓存：main 包的托盘图标变量 ui 不可导入，经 ApplyMenuIcon 传入，MenuIcon=app 时回填托盘图标
+	// trayAppIcon 应用图标 PNG 字节缓存：main 包的托盘变量 ui 不可导入，经 ApplyMenuIcon 传入，MenuIcon=app 时回填托盘图标
 	trayAppIcon []byte
 
 	// aboutIcon 应用主图标 PNG（app.go embed 注入）：关于窗口顶部展示
@@ -102,6 +102,9 @@ type PopupState struct {
 
 	// ignoreMu 保护 IgnoredSourceApps 跨 goroutine 读写：poller 后台 goroutine 经 IgnoredSource 读，UI 线程增删写
 	ignoreMu sync.Mutex
+	// 忽略内容正则的编译缓存（r139）：名单变化时脏检查重编译一次，轮询 tick 复用，避免每 tick 重编译
+	patternsCache    []*regexp.Regexp
+	patternsCacheSrc []string
 
 	// preloadStop 预载取消标记（r103 H1）：hide 时置位，后台预载 goroutine 每轮检查退出，防跨 Clear 重填缓存
 	preloadStop atomic.Bool
@@ -202,8 +205,6 @@ func (p *PopupState) reloadSettings() {
 	// 主题切换即时生效：cx.SetAppearance 设置应用级外观（影响原生控件：标题栏、滚动条、Switch/Select/Input 等），
 	// 须在 settingsSig.Set 触发 UI 重建之前调用，使重建后的原生控件以新外观渲染。
 	p.cx.SetAppearance(themeAppearance(p.s.Theme))
-	// p.dark 跟踪读 cx.Dark()：SetAppearance 后 cx.Dark() 返回新外观，p.dark 同步更新供配色方法使用。
-	p.dark = p.cx.Dark()
 	// 菜单栏图标切换即时生效
 	p.applyMenuIcon()
 	p.settingsSig.Set(p.settingsSig.Get() + 1)
@@ -243,9 +244,6 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		store:    store,
 		s:        s,
 		selector: base.NewSelection(cx, true), // 多选（r132 ③）：List 原生 ⌘ 点选 / ⇧ 连选依赖 Multiple
-		// 主题：dark/light 显式设置优先，system 跟随系统外观
-		sysDark: cx.Dark(),
-		dark:    themeDark(s.Theme, cx.Dark()),
 	}
 	// 列表只取元数据不含图片二进制：图片经 imageData 按需加载 + imgCache 缓存，避免大量图片常驻内存
 	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
@@ -305,37 +303,39 @@ func (p *PopupState) refresh() {
 }
 
 // ─── 颜色辅助方法 ───
+// 暗色判定统一读 cx.Dark()（信号）：dark/light 主题经 SetAppearance 子树强制返回稳定值；
+// system 主题落到 Env.dark 系统外观信号，Dynamic 跟踪下系统切换深浅色自动重渲染（修复「跟随系统」不切换）。
 
 func (p *PopupState) textPrimary() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return textPrimaryDark
 	}
 	return textPrimaryLight
 }
 
 func (p *PopupState) textSecondary() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return textSecondaryDark
 	}
 	return textSecondaryLight
 }
 
 func (p *PopupState) textBadge() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return textBadgeDark
 	}
 	return textBadgeLight
 }
 
 func (p *PopupState) borderColor() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return borderDark
 	}
 	return borderLight
 }
 
 func (p *PopupState) emptyTextColor() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return emptyTextDark
 	}
 	return emptyTextLight
@@ -352,7 +352,7 @@ func (p *PopupState) panelOpacity() float32 {
 
 // panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感；alpha 来自外观设置「主界面透明度」（r90，默认 0.92），保存后 reloadSettings 触发重建即时生效。
 func (p *PopupState) panelTint() core.Color {
-	if p.dark {
+	if p.cx.Dark() {
 		return core.RGBA(panelTintDarkHex, p.panelOpacity())
 	}
 	return core.RGBA(panelTintLightHex, p.panelOpacity())
@@ -1244,6 +1244,166 @@ func (p *PopupState) saveIgnoredSource() {
 	p.settingsSig.Set(p.settingsSig.Get() + 1)
 }
 
+// ─── 忽略生成器类型与内容正则（r139）───
+
+// 忽略清单编辑错误（r139）：UI 据此显示提示文案。
+var (
+	errIgnoreEmpty = errors.New("条目不能为空")
+	errIgnoreDup   = errors.New("条目已存在")
+)
+
+// IgnoredTypes 报告本次剪贴板原始类型名集合是否命中忽略清单：供轮询器在内容提取前短路（并发同 IgnoredSource 加锁）。
+func (p *PopupState) IgnoredTypes(types []string) bool {
+	p.ignoreMu.Lock()
+	defer p.ignoreMu.Unlock()
+	return clipboard.TypeIntersects(types, p.s.IgnoredPasteboardTypes)
+}
+
+// IgnoredContent 报告条目是否命中忽略正则：编译结果脏检查缓存，名单变化时重编译一次。
+func (p *PopupState) IgnoredContent(it history.Item) bool {
+	p.ignoreMu.Lock()
+	defer p.ignoreMu.Unlock()
+	if !slices.Equal(p.patternsCacheSrc, p.s.IgnoredPatterns) {
+		p.patternsCacheSrc = append([]string(nil), p.s.IgnoredPatterns...)
+		p.patternsCache = clipboard.CompilePatterns(p.patternsCacheSrc)
+	}
+	return clipboard.ContentMatches(it, p.patternsCache)
+}
+
+// 忽略清单通用编辑（r139）：三清单（来源应用/生成器类型/正则）共用就地改 + 落盘 + bump 模式；重复或非法条目拒绝并返回错误供 UI 提示。
+
+// addToStringList 追加新条目：空值与重复拒绝。
+func (p *PopupState) addToStringList(get func() []string, set func([]string), v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return errIgnoreEmpty
+	}
+	p.ignoreMu.Lock()
+	for _, e := range get() {
+		if e == v {
+			p.ignoreMu.Unlock()
+			return errIgnoreDup
+		}
+	}
+	set(append(get(), v))
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+	return nil
+}
+
+// setStringListAt 行内编辑第 i 条：空值回退原值（spec r138 编辑不生效语义），与其他条目重复拒绝；正则清单由调用方先做合法性校验。
+func (p *PopupState) setStringListAt(get func() []string, set func([]string), i int, v string) error {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return errIgnoreEmpty
+	}
+	p.ignoreMu.Lock()
+	list := get()
+	for j, e := range list {
+		if j != i && e == v {
+			p.ignoreMu.Unlock()
+			return errIgnoreDup
+		}
+	}
+	if i < 0 || i >= len(list) {
+		p.ignoreMu.Unlock()
+		return errIgnoreEmpty
+	}
+	cp := append([]string(nil), list...)
+	cp[i] = v
+	set(cp)
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+	return nil
+}
+
+// removeStringListAt 删除第 i 条。
+func (p *PopupState) removeStringListAt(get func() []string, set func([]string), i int) {
+	p.ignoreMu.Lock()
+	list := get()
+	if i < 0 || i >= len(list) {
+		p.ignoreMu.Unlock()
+		return
+	}
+	cp := append([]string(nil), list...)
+	set(append(cp[:i], cp[i+1:]...))
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
+// addIgnoredPasteboardType 追加生成器类型并保存（设置页忽略 tab 添加入口）。
+func (p *PopupState) addIgnoredPasteboardType(v string) error {
+	return p.addToStringList(func() []string { return p.s.IgnoredPasteboardTypes },
+		func(l []string) { p.s.IgnoredPasteboardTypes = l }, v)
+}
+
+// removeIgnoredPasteboardType 删除生成器类型清单第 i 条。
+func (p *PopupState) removeIgnoredPasteboardType(i int) {
+	p.removeStringListAt(func() []string { return p.s.IgnoredPasteboardTypes },
+		func(l []string) { p.s.IgnoredPasteboardTypes = l }, i)
+}
+
+// setIgnoredSourceAppAt 行内编辑忽略来源应用名单第 i 条（r139 统一行内编辑）。
+func (p *PopupState) setIgnoredSourceAppAt(i int, v string) error {
+	return p.setStringListAt(func() []string { return p.s.IgnoredSourceApps },
+		func(l []string) { p.s.IgnoredSourceApps = l }, i, v)
+}
+
+// resetIgnoredSourceApps 清空忽略来源应用名单（默认空，重置即清空）。
+func (p *PopupState) resetIgnoredSourceApps() {
+	p.ignoreMu.Lock()
+	p.s.IgnoredSourceApps = nil
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
+// setIgnoredPasteboardType 行内编辑生成器类型清单第 i 条。
+func (p *PopupState) setIgnoredPasteboardType(i int, v string) error {
+	return p.setStringListAt(func() []string { return p.s.IgnoredPasteboardTypes },
+		func(l []string) { p.s.IgnoredPasteboardTypes = l }, i, v)
+}
+
+// resetIgnoredPasteboardTypes 恢复生成器类型默认清单（两个瞬态类型）。
+func (p *PopupState) resetIgnoredPasteboardTypes() {
+	def := settings.Default()
+	p.ignoreMu.Lock()
+	p.s.IgnoredPasteboardTypes = def.IgnoredPasteboardTypes
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
+// addIgnoredPattern 追加正则并保存：先校验合法性。
+func (p *PopupState) addIgnoredPattern(v string) error {
+	if _, err := regexp.Compile(strings.TrimSpace(v)); err != nil {
+		return err
+	}
+	return p.addToStringList(func() []string { return p.s.IgnoredPatterns },
+		func(l []string) { p.s.IgnoredPatterns = l }, v)
+}
+
+// removeIgnoredPattern 删除正则清单第 i 条。
+func (p *PopupState) removeIgnoredPattern(i int) {
+	p.removeStringListAt(func() []string { return p.s.IgnoredPatterns },
+		func(l []string) { p.s.IgnoredPatterns = l }, i)
+}
+
+// setIgnoredPattern 行内编辑正则清单第 i 条：先校验合法性。
+func (p *PopupState) setIgnoredPattern(i int, v string) error {
+	if _, err := regexp.Compile(strings.TrimSpace(v)); err != nil {
+		return err
+	}
+	return p.setStringListAt(func() []string { return p.s.IgnoredPatterns },
+		func(l []string) { p.s.IgnoredPatterns = l }, i, v)
+}
+
+// resetIgnoredPatterns 清空正则清单（默认空，重置即清空）。
+func (p *PopupState) resetIgnoredPatterns() {
+	p.ignoreMu.Lock()
+	p.s.IgnoredPatterns = nil
+	p.ignoreMu.Unlock()
+	p.saveIgnoredSource()
+}
+
 // ─── 退出清理与排序/主题辅助 ───
 
 // quitCleanup 退出前清理钩子：按设置清除历史与系统剪贴板；在所有 desktop.RequestQuit 调用点（⌘Q / Footer「退出」/ 托盘菜单 Quit）之前调用。
@@ -1306,18 +1466,6 @@ func sortItemsForDisplay(items []history.Item, sortBy string) []history.Item {
 		return a.UpdatedAt > b.UpdatedAt
 	})
 	return out
-}
-
-// themeDark 按主题设置决定暗色渲染：dark→暗色、light→亮色、其他（含 system）→跟随系统外观。
-func themeDark(theme string, sysDark bool) bool {
-	switch theme {
-	case "dark":
-		return true
-	case "light":
-		return false
-	default:
-		return sysDark
-	}
 }
 
 // hotkeyOrDefault 快捷键设置值规整：去首尾空白并转小写，空串回退默认值。

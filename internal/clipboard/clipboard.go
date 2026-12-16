@@ -35,10 +35,11 @@ func (g *countGate) changed(count int64) bool {
 	return true
 }
 
-// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」与 r132 ①忽略来源应用，回调读最新名单避免快照过期）。
+// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource / ignoreTypes / ignoreContent 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」、r132 ①忽略来源应用与 r139 忽略生成器类型/内容正则，回调读最新名单避免快照过期）。
 // 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
-	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool) {
+	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
+	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool) {
 	var mu sync.Mutex
 	lastHash := ""
 	var gate countGate
@@ -61,10 +62,35 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 		if ignoreSource != nil && ignoreSource(src.ID) {
 			return
 		}
+		// 忽略剪贴板生成器类型（r139）：原始类型名集合命中忽略清单则整批不入库，在内容提取前短路，同样不动判重基线
+		if ignoreTypes != nil && len(items) > 0 {
+			ts := make([]string, 0, len(items)*2)
+			for i := range items {
+				for _, rep := range items[i].Representations {
+					ts = append(ts, rep.Type)
+				}
+			}
+			if ignoreTypes(ts) {
+				return
+			}
+		}
 		// 提取条目（可多条）：多文件复制时每个文件是一个 item
 		got := extractItems(items)
 		if len(got) == 0 {
 			return
+		}
+		// 忽略内容正则（r139）：命中条目（文本匹配文本、文件匹配路径）丢弃，剩余照常入库；命中同样不动判重基线
+		if ignoreContent != nil && len(got) > 0 {
+			kept := make([]history.Item, 0, len(got))
+			for i := range got {
+				if !ignoreContent(got[i]) {
+					kept = append(kept, got[i])
+				}
+			}
+			got = kept
+			if len(got) == 0 {
+				return
+			}
 		}
 		// 记录变化时刻的前台应用快照（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
 		hash := ""

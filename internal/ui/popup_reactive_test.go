@@ -36,7 +36,6 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
 		panelNowH:       core.NewSignal[float64](cx, 0),
-		dark:            cx.Dark(),
 		items:           core.NewSignalFunc(cx, items, nil),
 		search:          core.NewSignal(cx, ""),
 		hint:            core.NewSignal(cx, ""),
