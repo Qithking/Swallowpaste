@@ -846,7 +846,8 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					return core.View{
 						Children: ps.pageNodes(p, ps.tab.Get()),
 						StyleFunc: func() core.Style {
-							st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
+							// 顶部 10 为 tab 栏与首卡间距的一半（r155）：左右下保持 20
+							st := core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
 							if !ps.prefDark(p) {
 								// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
 								st.Background = core.RGBA(0xECECEC, 1)
