@@ -527,3 +527,43 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 		t.Fatal("设置变化后应显示标题（settingsSig 触发 buildContent 重建）")
 	}
 }
+
+// TestPrefsWindowSurvivesSettingsRebuild 回归（r147）：设置窗口 scope 必须挂应用根作用域。
+// 修复前 openPreferences 在事件上下文（OnPress 期间 rt.owner=按钮节点 scope）中调用时
+// p.cx.Child() 会把窗口 scope 挂到临时上下文，settingsSig 触发主面板重建时窗口被级联
+// 销毁（绕过 OnClosing）。测试在 Dynamic 构建上下文中等价模拟该非根执行场景。
+func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	opened := false
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		st.s.ShowFooter = false
+		return core.Dynamic(func(cx *core.Scope) core.Node {
+			// 订阅 settingsSig：变化即重建本层（销毁本层内容 scope 及其收养的窗口 scope）
+			st.settingsSig.Get()
+			// 首轮在 Dynamic 构建上下文（rt.owner=临时内容 scope，等价 OnPress）中打开设置窗口
+			if !opened {
+				opened = true
+				st.openPreferences()
+			}
+			return st.buildContent(cx)
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	if st.prefsWin == nil {
+		t.Fatal("前置：设置窗口应已打开")
+	}
+	if st.prefsWin.Closed() {
+		t.Fatal("前置：设置窗口打开后不应立即关闭")
+	}
+
+	// 模拟设置窗口内操作（选应用/删除忽略项）→ settingsSig 递增 → 主面板整树重建
+	app.Post(func() { st.settingsSig.Set(st.settingsSig.Get() + 1) })
+	app.Settle()
+
+	if st.prefsWin.Closed() {
+		t.Fatal("主面板重建后设置窗口必须存活（窗口 scope 应挂应用根而非事件上下文）")
+	}
+}

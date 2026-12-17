@@ -36,7 +36,8 @@ func (p *PopupState) openAbout() {
 	if p.aboutScope != nil {
 		p.aboutScope.Dispose()
 	}
-	scope := p.cx.Child()
+	var scope *core.Scope
+	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	p.aboutScope = scope
 	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
 	version := currentVersionLabel()
