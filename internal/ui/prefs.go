@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/appicon"
+	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/paste"
 	"github.com/thking/swallowpaste/internal/settings"
 )
@@ -34,11 +35,14 @@ var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 func pastePermDotSVG() *core.SVG { return pastePermDot }
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
+// debugPrefs 最近一次创建的偏好设置状态，供 openperf 取证钩子访问（生产无读方）
+var debugPrefs *prefsState
+
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
 
-	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/about），重开窗口随新状态重置回通用
+	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/advanced），重开窗口随新状态重置回通用
 	tab *core.Signal[string]
 
 	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
@@ -49,10 +53,12 @@ type prefsState struct {
 	ignoreDrafts   map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
 
 	// ─── 选择应用对话框（r139）───
-	appPickerOpen  *core.Signal[bool]               // 对话框开关
-	appPickerApps  *core.Signal[[]appicon.AppEntry] // 扫描结果（后台 goroutine 写入）
-	appPickerScan  *core.Signal[bool]               // 扫描进行中
-	appPickerQuery *core.Signal[string]             // 搜索词（列表 Dynamic 过滤，搜索框自身不重建保焦点）
+	appPickerOpen   *core.Signal[bool]               // 对话框开关
+	appPickerApps   *core.Signal[[]appicon.AppEntry] // 扫描结果（后台 goroutine 写入）
+	appPickerScan   *core.Signal[bool]               // 扫描进行中
+	appPickerQuery  *core.Signal[string]             // 搜索词（列表 Dynamic 过滤，搜索框自身不重建保焦点）
+	appPickerTarget *core.Signal[string]             // 目标名单（ignore=忽略来源 / sensitive=敏感来源）
+	appPickerPicked *core.Signal[[]string]           // 对话框多选勾选的 bundle id（r156）
 
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
@@ -62,13 +68,18 @@ type prefsState struct {
 	clearHistoryDays     *core.Signal[string]
 	clearSystemClipboard *core.Signal[bool]
 
+	// ─── 敏感数据防护（能力扩展 15）───
+	sensitiveEnabled    *core.Signal[bool]
+	sensitiveDrop       *core.Signal[bool]
+	sensitiveMask       *core.Signal[bool]
+	sensitiveMaskOnCopy *core.Signal[bool]
+
 	// ─── 外观 ───
 	theme                    *core.Signal[string]
 	menuIcon                 *core.Signal[string]
 	imageHeight              *core.Signal[string]
 	panelOpacity             *core.Signal[string]
 	openPreviewAutomatically *core.Signal[bool]
-	showSpecialSymbols       *core.Signal[bool]
 
 	// ─── 存储 ───
 	saveFiles  *core.Signal[bool]
@@ -127,10 +138,12 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		ignoreDrafts:  map[string]string{},
 
 		// 选择应用对话框（r139）
-		appPickerOpen:  flag(false),
-		appPickerApps:  core.NewSignalFunc[[]appicon.AppEntry](cx, nil, nil),
-		appPickerScan:  flag(false),
-		appPickerQuery: str(""),
+		appPickerOpen:   flag(false),
+		appPickerApps:   core.NewSignalFunc[[]appicon.AppEntry](cx, nil, nil),
+		appPickerScan:   flag(false),
+		appPickerQuery:  str(""),
+		appPickerTarget: str("ignore"),
+		appPickerPicked: core.NewSignalFunc[[]string](cx, nil, nil),
 
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
@@ -139,10 +152,17 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
 		clearHistoryDays:     str(strconv.Itoa(s.ClearHistoryDays)),
 		clearSystemClipboard: flag(s.ClearSystemClipboard),
-		pasteAuto:            flag(s.PasteAutomatically),
-		copyAsPlainText:      flag(s.CopyAsPlainText),
-		pasteQueue:           flag(s.PasteQueue),
-		pastePermitted:       core.NewSignal(cx, pastePermUnknown),
+
+		// 敏感数据防护（能力扩展 15）
+		sensitiveEnabled:    flag(s.SensitiveEnabled),
+		sensitiveDrop:       flag(s.SensitiveDrop),
+		sensitiveMask:       flag(s.SensitiveMask),
+		sensitiveMaskOnCopy: flag(s.SensitiveMaskOnCopy),
+
+		pasteAuto:       flag(s.PasteAutomatically),
+		copyAsPlainText: flag(s.CopyAsPlainText),
+		pasteQueue:      flag(s.PasteQueue),
+		pastePermitted:  core.NewSignal(cx, pastePermUnknown),
 
 		// 外观
 		theme:                    str(s.Theme),
@@ -150,7 +170,6 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
 		panelOpacity:             str(strconv.FormatFloat(s.PanelOpacity, 'f', -1, 64)),
 		openPreviewAutomatically: flag(s.OpenPreviewAutomatically),
-		showSpecialSymbols:       flag(s.ShowSpecialSymbols),
 
 		// 存储
 		saveFiles:  flag(s.SaveFiles),
@@ -187,11 +206,13 @@ func (p *PopupState) openPreferences() {
 	if p.prefsScope != nil {
 		p.prefsScope.Dispose()
 	}
-	scope := p.cx.Child()
+	var scope *core.Scope
+	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	p.prefsScope = scope
 	prefs := newPrefsState(scope, settings.Load())
-	// 后台预热 bundle id → 应用显示名缓存（忽略应用列表行显示中文名用）
-	appicon.WarmNames()
+	debugPrefs = prefs // 供 openperf 取证钩子访问（包级状态，避免侵入生产结构）
+	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
+	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
 	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
@@ -209,13 +230,12 @@ func (p *PopupState) openPreferences() {
 
 // ─── 样式化控件辅助（nsgo ui 包）───
 
-// switchControl macOS 原生样式开关（System 变体，无系统开关环境自动回退内置样式）；SizeSmall 行内更小巧。
+// switchControl macOS 原生样式开关（v0.6.0 起自动用系统开关，无则回退内置样式）；SizeSmall 行内更小巧。
 func (ps *prefsState) switchControl(sig *core.Signal[bool], testID, label string) ui.Switch {
 	return ui.Switch{
 		Checked:  sig.Get,
 		OnChange: func(v bool) { sig.Set(v); ps.onApply() },
 		Label:    label,
-		Variant:  ui.SwitchSystem,
 		Size:     ui.SizeSmall,
 		TestID:   testID,
 	}
@@ -285,15 +305,15 @@ func (ps *prefsState) probePastePermission() {
 	}()
 }
 
-// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点（10 轮 × 3 秒 + 每轮探测 ≤2 秒，上限约 50 秒防常驻）。
-// 窗口关闭时立即退出，避免后台轮询持有已关闭窗口的状态。
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出，不设固定轮数——
+// 系统设置里授权可能超过 50 秒，固定上限会漏掉晚完成授权的刷新（逻辑审查 2.9）。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer ps.pasteWatchRunning.Store(false)
-	for i := 0; i < 10; i++ {
+	for {
 		// 窗口已关闭：退出轮询
 		if ps.closed.Load() {
 			return
@@ -411,7 +431,8 @@ func (ps *prefsState) opsForSub(p *PopupState, sub string) ignoreOps {
 			add: func(v string) error {
 				return p.addToStringList(func() []string { return p.s.IgnoredSourceApps }, func(l []string) { p.s.IgnoredSourceApps = l }, v)
 			},
-			setAt: p.setIgnoredSourceAppAt, removeAt: func(i int) { p.removeIgnoredSourceApp(p.s.IgnoredSourceApps[i]) },
+			// 按索引删除（带边界保护）：双击/重复点击时 UI 尚未重建，直接索引旧列表会越界 panic 导致应用退出
+			setAt: p.setIgnoredSourceAppAt, removeAt: p.removeIgnoredSourceAppAt,
 			reset: p.resetIgnoredSourceApps, pickApps: true,
 		}
 	}
@@ -635,7 +656,13 @@ func (ps *prefsState) ignoreCommit(ops ignoreOps, key string, i int) {
 	if !ok {
 		return
 	}
-	if v == ops.items()[i] {
+	// 行已被删除后草稿仍残留时旧闭包可能触发：越界保护并清草稿
+	items := ops.items()
+	if i < 0 || i >= len(items) {
+		delete(ps.ignoreDrafts, key)
+		return
+	}
+	if v == items[i] {
 		delete(ps.ignoreDrafts, key)
 		return
 	}
@@ -648,18 +675,29 @@ func (ps *prefsState) ignoreCommit(ops ignoreOps, key string, i int) {
 // ignoreAppPickerButton 「选择应用…」入口（仅忽略应用子 tab）：与「+ 添加」并排。
 func (ps *prefsState) ignoreAppPickerButton(p *PopupState, sub string) core.Node {
 	return ui.Button{Text: "选择应用…", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick",
-		OnPress: func() { ps.openAppPicker() }}
+		OnPress: func() { ps.openAppPicker("ignore") }}
 }
 
 // ─── 选择应用对话框（r139）───
 
-// openAppPicker 打开应用选择对话框并后台扫描已安装应用（全盘扫描秒级，仅后台 goroutine，不卡 UI）。
-func (ps *prefsState) openAppPicker() {
+// openAppPicker 打开应用选择对话框：列表优先读启动预热的缓存秒开；未就绪时先让对话框完成首帧渲染，
+// 再后台全盘扫描并经 Prime 回填缓存（启动预热失败的兜底）。target 为目标名单："ignore"=忽略来源，"sensitive"=敏感来源（能力扩展 15）。
+func (ps *prefsState) openAppPicker(target string) {
+	ps.appPickerTarget.Set(target)
 	ps.appPickerQuery.Set("")
+	ps.appPickerPicked.Set(nil)
 	ps.appPickerScan.Set(true)
 	ps.appPickerOpen.Set(true)
 	go func() {
-		apps := appicon.ListInstalledApps()
+		apps := appicon.Apps()
+		if apps == nil {
+			// 启动预热未完成（启动后极早点击）：先让对话框完成首帧渲染再扫描，避免子进程风暴撞首帧
+			time.Sleep(400 * time.Millisecond)
+			if apps = appicon.Apps(); apps == nil { // 复查：睡眠期间预热可能已完成
+				apps = appicon.ListInstalledApps()
+				appicon.Prime(apps)
+			}
+		}
 		if ps.closed.Load() {
 			return
 		}
@@ -673,8 +711,12 @@ func (ps *prefsState) openAppPicker() {
 	}()
 }
 
-// appPickerDialog 应用选择对话框：搜索过滤 + 应用列表（图标/名称/bundle id），点击加入忽略名单并关闭；已加入行置灰不可点。
+// appPickerDialog 应用选择对话框：搜索过滤 + 应用列表多选勾选（r156），「添加」批量加入名单；已加入行置灰不可选。
 func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
+	label := "选择要加入忽略名单的应用"
+	if ps.appPickerTarget.Get() == "sensitive" {
+		label = "选择要加入敏感来源的应用"
+	}
 	return base.Dialog{
 		Open: ps.appPickerOpen.Get,
 		OnOpenChange: func(open bool, _ base.Reason) {
@@ -683,7 +725,11 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 			}
 		},
 		OnCancel: func() { ps.appPickerOpen.Set(false) },
-		Label:    "选择要忽略的应用",
+		Label:    label,
+		// 半透明遮罩压暗底层，与弹框拉开层次（r156）
+		BackdropStyleFunc: func() core.Style { return core.Style{Background: core.RGBA(0x000000, 0.35)} },
+		// 层内边距撑出弹框与设置窗口边缘的间距（r158）
+		LayerStyle: core.Style{Padding: core.All(24)},
 		PopupStyle: core.Style{
 			Width:        core.Pt(480),
 			MinHeight:    core.Pt(420),
@@ -691,6 +737,8 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 			Gap:          12,
 			Background:   p.panelTint(),
 			CornerRadius: core.Points(12),
+			// 描边区分弹框与背景页面
+			BorderWidth: 1, BorderColor: p.borderColor(),
 		},
 		Children: []core.Node{
 			// 搜索框在列表 Dynamic 外：编辑只更新信号刷新列表，自身不重建保焦点
@@ -706,14 +754,26 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 					return ps.appPickerList(p)
 				})},
 			},
-			// 底部按钮行（base.Dialog 无 Footer 字段，按钮放 Children 尾部）
+			// 底部按钮行（base.Dialog 无 Footer 字段）：取消关闭不加入，添加批量写入勾选
 			core.View{
 				StyleFunc: func() core.Style {
-					return core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, FlexShrink: core.NoShrink}
+					return core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: core.Points(10), FlexShrink: core.NoShrink}
 				},
 				Children: []core.Node{
-					ui.Button{Text: "关闭", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick-close",
+					ui.Button{Text: "取消", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick-cancel",
 						OnPress: func() { ps.appPickerOpen.Set(false) }},
+					ui.Button{Text: "添加", Variant: ui.ButtonPrimary, TestID: "prefs-ignore-pick-confirm",
+						OnPress: func() {
+							target := ps.appPickerTarget.Get()
+							for _, id := range ps.appPickerPicked.Get() {
+								if target == "sensitive" {
+									p.addSensitiveSourceApp(id)
+								} else {
+									p.addIgnoredSourceApp(id)
+								}
+							}
+							ps.appPickerOpen.Set(false)
+						}},
 				},
 			},
 		},
@@ -728,12 +788,13 @@ func (ps *prefsState) appPickerList(p *PopupState) core.Node {
 	}
 	apps := ps.appPickerApps.Get()
 	q := strings.ToLower(ps.appPickerQuery.Get())
+	picked := ps.appPickerPicked.Get() // 依赖：勾选变化重建列表
 	var rows []core.Node
 	for _, a := range apps {
 		if q != "" && !strings.Contains(strings.ToLower(a.Name), q) && !strings.Contains(strings.ToLower(a.BundleID), q) {
 			continue
 		}
-		rows = append(rows, ps.appPickerRow(p, a))
+		rows = append(rows, ps.appPickerRow(p, a, picked))
 	}
 	if len(rows) == 0 {
 		return core.Text{ContentFunc: func() string { return "无匹配应用" },
@@ -743,18 +804,42 @@ func (ps *prefsState) appPickerList(p *PopupState) core.Node {
 }
 
 // appPickerRow 单个候选应用行（普通 View 行，非按钮：避免按钮默认边框/背景叠出表格框观感）：
-// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；已在忽略名单中的行置灰不可点。
-func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node {
-	p.settingsSig.Get() // 名单变化（加入后）重建刷新置灰态
+// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；点击为多选勾选（r156），已加入名单行置灰不可选。
+// target 为 "ignore"=忽略来源 / "sensitive"=敏感来源（能力扩展 15），决定「添加」写入哪个名单。
+func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry, picked []string) core.Node {
+	p.settingsSig.Get() // 名单变化（添加后）重建刷新置灰态
+	target := ps.appPickerTarget.Get()
 	added := p.IgnoredSource(a.BundleID)
+	if target == "sensitive" {
+		added = p.sensitiveSourceAppExists(a.BundleID)
+	}
+	now := false
+	for _, id := range picked {
+		if id == a.BundleID {
+			now = true
+			break
+		}
+	}
 	return core.View{
 		TestID: "prefs-ignore-pick-app-" + a.BundleID,
 		OnPress: func(core.PressEvent) {
 			if added {
 				return
 			}
-			p.addIgnoredSourceApp(a.BundleID)
-			ps.appPickerOpen.Set(false)
+			// 勾选切换：已选移除、未选追加（多选 r156）
+			next := make([]string, 0, len(picked)+1)
+			has := false
+			for _, id := range picked {
+				if id == a.BundleID {
+					has = true
+					continue
+				}
+				next = append(next, id)
+			}
+			if !has {
+				next = append(next, a.BundleID)
+			}
+			ps.appPickerPicked.Set(next)
 		},
 		StyleFunc: func() core.Style {
 			st := core.Style{
@@ -764,7 +849,9 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 				BorderWidth: 1, Borders: core.Edges{Bottom: 1}, BorderColor: p.borderColor(),
 				Cursor: core.CursorPointer,
 			}
-			if !added {
+			if now {
+				st.Background = core.RGBA(0x0A84FF, 0.16) // 勾选中：淡系统蓝底
+			} else if !added {
 				st.Hover = &core.Style{Background: core.RGBA(0x888888, 0.12)}
 			}
 			return st
@@ -772,7 +859,7 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 		Children: []core.Node{
 			ps.appPickerIcon(p, a.BundleID),
 			core.View{
-				StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: 2} },
+				StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1} }, // FlexGrow 伸展把 ✓ 推至行尾
 				Children: []core.Node{
 					core.Text{ContentFunc: func() string { return a.Name },
 						StyleFunc: func() core.Style {
@@ -786,6 +873,12 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 						Style: core.Style{FontSize: 11, Color: p.textSecondary()}},
 				},
 			},
+			core.Text{ContentFunc: func() string {
+				if now {
+					return "✓"
+				}
+				return ""
+			}, Style: core.Style{FontSize: 14, Color: core.RGBA(0x0A84FF, 1)}},
 		},
 	}
 }
@@ -814,7 +907,8 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					return core.View{
 						Children: ps.pageNodes(p, ps.tab.Get()),
 						StyleFunc: func() core.Style {
-							st := core.Style{Direction: core.Column, Padding: core.All(20), Gap: core.Points(20)}
+							// 顶部 10 为 tab 栏与首卡间距的一半（r155）：左右下保持 20
+							st := core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
 							if !ps.prefDark(p) {
 								// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
 								st.Background = core.RGBA(0xECECEC, 1)
@@ -922,23 +1016,35 @@ func (ps *prefsState) pageNodes(p *PopupState, tabID string) []core.Node {
 					TestID:  testID,
 				})
 			}
+			// 敏感数据防护：开关、来源名单、内置规则各自独立成卡（能力扩展 15）
+			if group.Title == "敏感数据防护" {
+				nodes = append(nodes,
+					ui.FormSection{Title: group.Title, Children: rows, CardStyleFunc: ps.cardStyleFunc(p)},
+					ps.sensitiveSourceSection(p),
+					ps.sensitiveRulesSection(p))
+				continue
+			}
 			nodes = append(nodes, ui.FormSection{
-				Title:    group.Title,
-				Children: rows,
-				CardStyleFunc: func() core.Style {
-					if ps.prefDark(p) {
-						return core.Style{} // 暗色：沿用 FormSection 默认层级
-					}
-					// 亮色：白卡+淡描边
-					return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
-				},
+				Title:         group.Title,
+				Children:      rows,
+				CardStyleFunc: ps.cardStyleFunc(p),
 			})
 		}
 	}
 	return nodes
 }
 
-// categories 偏好设置分类（通用/外观/存储/快捷键设置/关于）。
+// cardStyleFunc 分组卡片样式：暗色沿用 FormSection 默认层级，亮色白卡+淡描边。
+func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
+	return func() core.Style {
+		if ps.prefDark(p) {
+			return core.Style{}
+		}
+		return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
+	}
+}
+
+// categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	generalGroups := []ui.SettingsGroup{
@@ -986,6 +1092,37 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 				},
 			},
 		},
+		{
+			Title: "关于",
+			// 原关于 tab 内容合并至通用（r151）：更新设置在前，版本信息在后（r154 调序）
+			Items: []ui.SettingsItem{
+				{
+					ID:      "check-for-updates",
+					Title:   "自动检查更新",
+					Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+				},
+				{
+					ID:    "update-channel",
+					Title: "更新通道",
+					Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
+						{Value: "github", Label: "GitHub 官网"},
+						{Value: "proxy", Label: "gh-proxy.com 代理"},
+					}, "更新通道"),
+				},
+				{
+					ID:          "version",
+					Title:       "Swallowpaste",
+					Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
+					Control:     verCtrl,
+				},
+				{
+					ID:          "check-update",
+					Title:       "检查更新",
+					Description: "以 GitHub 最新发布为版本基准",
+					Control:     updCtrl,
+				},
+			},
+		},
 	}
 	return []ui.SettingsCategory{
 		{
@@ -1025,11 +1162,6 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 								{Value: "clipboard", Label: "系统剪切板图标"},
 								{Value: "scissors", Label: "剪刀图标"},
 							}, "显示菜单图标"),
-						},
-						{
-							ID:      "show-special-symbols",
-							Title:   "显示特殊符号",
-							Control: ps.switchControl(ps.showSpecialSymbols, "prefs-show-special-symbols", "显示特殊符号"),
 						},
 						{
 							ID:          "image-height",
@@ -1134,42 +1266,168 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 		{
-			ID:    "about",
-			Title: "关于",
-			Icon:  lucide.Info,
+			ID:    "advanced",
+			Title: "高级",
+			Icon:  lucide.SlidersHorizontal,
 			Groups: []ui.SettingsGroup{
 				{
+					Title: "敏感数据防护",
+					// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
 					Items: []ui.SettingsItem{
 						{
-							ID:          "version",
-							Title:       "Swallowpaste",
-							Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
-							Control:     verCtrl,
+							ID:          "sensitive-enabled",
+							Title:       "敏感数据防护",
+							Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
+							Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
 						},
 						{
-							ID:          "check-update",
-							Title:       "检查更新",
-							Description: "以 GitHub 最新发布为版本基准",
-							Control:     updCtrl,
+							ID:          "sensitive-drop",
+							Title:       "不记录敏感内容",
+							Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
+							Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
 						},
 						{
-							ID:      "check-for-updates",
-							Title:   "自动检查更新",
-							Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+							ID:          "sensitive-mask",
+							Title:       "打码展示",
+							Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
+							Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
 						},
 						{
-							ID:    "update-channel",
-							Title: "更新通道",
-							Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
-								{Value: "github", Label: "GitHub 官网"},
-								{Value: "proxy", Label: "gh-proxy.com 代理"},
-							}, "更新通道"),
+							ID:          "sensitive-mask-on-copy",
+							Title:       "复制也打码",
+							Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
+							Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
 						},
 					},
 				},
 			},
 		},
 	}
+}
+
+// ─── 敏感数据防护 UI（能力扩展 15）───
+
+// sensitiveSourceSection 敏感来源应用名单：标题 + 只读行（图标+显示名+−）+ 底部「选择应用…/重置」。
+// 复用忽略名单的展示与操作模式，数据源独立（p.s.SensitiveSourceApps）。
+func (ps *prefsState) sensitiveSourceSection(p *PopupState) core.Node {
+	p.settingsSig.Get() // 名单变化后重建
+	apps := p.s.SensitiveSourceApps
+	rows := make([]core.Node, 0, len(apps)+1)
+	rows = append(rows, core.View{
+		StyleFunc: func() core.Style { return core.Style{Padding: core.Symmetric(8, 12)} },
+		Children: []core.Node{core.Text{
+			ContentFunc: func() string { return "敏感来源应用" },
+			Style:       core.Style{FontSize: 13},
+		}},
+	})
+	if len(apps) == 0 {
+		rows = append(rows, core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter, Padding: core.Symmetric(20, 12)}
+			},
+			Children: []core.Node{core.Text{
+				ContentFunc: func() string { return "暂无敏感来源应用" },
+				Style:       core.Style{FontSize: 13, Color: p.textSecondary()},
+			}},
+		})
+	}
+	for i := range apps {
+		id := apps[i]
+		name := appicon.Name(id)
+		if name == "" {
+			name = id
+		}
+		idx := i
+		removeBtn := ui.Button{Icon: lucide.Minus, Variant: ui.ButtonGhost, Label: "移除",
+			TestID:  "prefs-sensitive-remove-" + strconv.Itoa(idx),
+			OnPress: func() { p.removeSensitiveSourceAppAt(idx) }}
+		rows = append(rows, core.View{
+			StyleFunc: func() core.Style {
+				return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(10), Padding: core.Symmetric(4, 12)}
+			},
+			Children: []core.Node{
+				ps.appPickerIcon(p, id),
+				core.Text{ContentFunc: func() string { return name },
+					MaxLines: 1, Style: core.Style{FontSize: 13, FlexGrow: 1}},
+				removeBtn,
+			},
+		})
+	}
+	// 底部按钮行：选择应用…（左）+ 重置（右）
+	rows = append(rows, core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: core.Points(10), Padding: core.Symmetric(8, 12)}
+		},
+		Children: []core.Node{
+			ui.Button{Text: "选择应用…", Variant: ui.ButtonOutline, TestID: "prefs-sensitive-pick",
+				OnPress: func() { ps.openAppPicker("sensitive") }},
+			core.View{Style: core.Style{FlexGrow: 1}},
+			ui.Button{Text: "重置", Variant: ui.ButtonGhost, TestID: "prefs-sensitive-reset",
+				OnPress: func() { p.resetSensitiveSourceApps() }},
+		},
+	})
+	return ui.FormSection{
+		Title:    "敏感来源应用",
+		Footer:   "来自这些应用的剪贴板内容视为敏感，按上方动作处置（与忽略来源名单相互独立）。",
+		Children: rows,
+		CardStyleFunc: func() core.Style {
+			base := core.Style{MinHeight: core.Pt(120)}
+			if ps.prefDark(p) {
+				return base
+			}
+			return base.Merge(core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()})
+		},
+	}
+}
+
+// sensitiveRulesSection 内置敏感特征规则列表：只读描述 + 开关（可逐条启用/禁用）。
+func (ps *prefsState) sensitiveRulesSection(p *PopupState) core.Node {
+	p.settingsSig.Get()
+	ids := []string{
+		clipboard.SensitiveRuleDigits8,
+		clipboard.SensitiveRuleHex32,
+		clipboard.SensitiveRuleBase64_20,
+		clipboard.SensitiveRuleKeyword,
+		clipboard.SensitiveRuleOTP6,
+	}
+	rows := make([]core.Node, 0, len(ids))
+	for _, id := range ids {
+		rid := id
+		// 每条规则一个可写信号：初值取当前配置，OnChange 写回信号并持久化规则 map
+		sig := core.NewSignal(ps.cx, p.sensitiveRuleEnabled(rid))
+		sw := ui.Switch{
+			Checked: sig.Get,
+			OnChange: func(v bool) {
+				sig.Set(v)
+				p.setSensitiveRule(rid, v)
+			},
+			Label:  rid,
+			Size:   ui.SizeSmall,
+			TestID: "prefs-sensitive-rule-" + rid,
+		}
+		rows = append(rows, ui.FormRow{
+			Title:   rid,
+			Detail:  clipboard.SensitiveRuleDesc[rid],
+			Control: sw,
+			TestID:  "settings-advanced-sensitive-rule-" + rid,
+		})
+	}
+	return ui.FormSection{
+		Title:    "内置敏感特征规则",
+		Footer:   "命中任一启用规则即视为敏感；规则为内置不可增删，仅可开关。",
+		Children: rows,
+		CardStyleFunc: func() core.Style {
+			if ps.prefDark(p) {
+				return core.Style{}
+			}
+			return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
+		},
+	}
+}
+
+// sensitiveRuleEnabled 报告规则是否启用（未列出默认启用）：委托引擎单源判断。
+func (p *PopupState) sensitiveRuleEnabled(id string) bool {
+	return clipboard.RuleEnabled(p.s.SensitiveRules, id)
 }
 
 // save 解析表单并写回配置文件（数值解析失败时保留原值）；p 用于保存成功后触发弹窗侧 reloadSettings。
@@ -1199,7 +1457,6 @@ func (ps *prefsState) save(p *PopupState) {
 		s.PanelOpacity = v
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
-	s.ShowSpecialSymbols = ps.showSpecialSymbols.Get()
 
 	// 存储
 	s.SaveFiles = ps.saveFiles.Get()
@@ -1221,6 +1478,12 @@ func (ps *prefsState) save(p *PopupState) {
 	s.PasteAutomatically = ps.pasteAuto.Get()
 	s.CopyAsPlainText = ps.copyAsPlainText.Get()
 	s.PasteQueue = ps.pasteQueue.Get()
+
+	// 敏感数据防护（能力扩展 15）
+	s.SensitiveEnabled = ps.sensitiveEnabled.Get()
+	s.SensitiveDrop = ps.sensitiveDrop.Get()
+	s.SensitiveMask = ps.sensitiveMask.Get()
+	s.SensitiveMaskOnCopy = ps.sensitiveMaskOnCopy.Get()
 
 	if err := settings.Save(s); err != nil {
 		ps.status.Set("保存失败：" + err.Error())

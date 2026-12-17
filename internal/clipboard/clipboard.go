@@ -5,11 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -40,6 +38,7 @@ func (g *countGate) changed(count int64) bool {
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
 	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
+	sensitive func(it history.Item) (hit bool, drop bool),
 	intervalMS func() int) {
 	var mu sync.Mutex
 	lastHash := ""
@@ -100,13 +99,35 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 				return
 			}
 		}
-		// 记录变化时刻的前台应用快照（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
-		hash := ""
-		for i := range got {
-			if src.ID != "" {
+		// 前台应用快照（bundle id + 名称）须先于敏感判定写入：来源命中依赖 SourceApp
+		if src.ID != "" {
+			for i := range got {
 				got[i].SourceApp = src.ID
 				got[i].SourceName = src.Name
 			}
+		}
+		// 敏感数据防护（能力扩展 15）：在忽略链之后、入库之前。命中后按动作处置：
+		// drop=true 丢弃该条目（不入库、不更新判重基线）；否则标记 Sensitive 入库（展示层打码）。
+		if sensitive != nil && len(got) > 0 {
+			kept := make([]history.Item, 0, len(got))
+			for i := range got {
+				hit, drop := sensitive(got[i])
+				if hit {
+					if drop {
+						continue
+					}
+					got[i].Sensitive = true
+				}
+				kept = append(kept, got[i])
+			}
+			got = kept
+			if len(got) == 0 {
+				return
+			}
+		}
+		// 多条目哈希串用于整体判重
+		hash := ""
+		for i := range got {
 			hash += got[i].Hash
 		}
 		mu.Lock()
@@ -313,18 +334,29 @@ func foldEqualRune(a, b rune) bool {
 	return false
 }
 
-// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感，免分配，r100 L3）。
-// i 按 rune 边界推进；窗口切片切断多字节字符时 EqualFold 必然不等（无假阳性），正确匹配位置从 rune 边界可达。
+// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感），滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）。
+// 按 rune 而非字节窗口切片：EqualFold 两侧 UTF-8 字节长度可能不同（如 KELVIN SIGN 与 'k' 折叠相等），截断窗口会漏匹配。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
 	}
-	for i := 0; i+len(sub) <= len(s); {
-		if strings.EqualFold(s[i:i+len(sub)], sub) {
+	subRunes := []rune(sub)
+	nr := len(subRunes)
+	sRunes := []rune(s)
+	if nr > len(sRunes) {
+		return false
+	}
+	for i := 0; i+nr <= len(sRunes); i++ {
+		ok := true
+		for j := 0; j < nr; j++ {
+			if !foldEqualRune(sRunes[i+j], subRunes[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			return true
 		}
-		_, size := utf8.DecodeRuneInString(s[i:])
-		i += size
 	}
 	return false
 }

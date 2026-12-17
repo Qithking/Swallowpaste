@@ -4,6 +4,7 @@ package ui
 import (
 	"log"
 	"os/exec"
+	"runtime"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -35,7 +36,8 @@ func (p *PopupState) openAbout() {
 	if p.aboutScope != nil {
 		p.aboutScope.Dispose()
 	}
-	scope := p.cx.Child()
+	var scope *core.Scope
+	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	p.aboutScope = scope
 	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
 	version := currentVersionLabel()
@@ -87,7 +89,7 @@ func (p *PopupState) openAbout() {
 				// GitHub 仓库链接
 				base.Button{
 					OnPress: func(core.PressEvent) {
-						_ = exec.Command("open", "https://github.com/Qithking/Swallowpaste").Start()
+						openURL("https://github.com/Qithking/Swallowpaste")
 					},
 					Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
 					Children: []core.Node{
@@ -129,6 +131,20 @@ func (p *PopupState) aboutWarningRow() core.Node {
 		Content: warn,
 		Style:   core.Style{FontSize: 10, Color: core.RGBA(0xD9534F, 1), TextAlign: core.TextAlignCenter},
 	}
+}
+
+// openURL 跨平台打开外部链接（逻辑审查 2.10）：hardcode "open" 只在 macOS 可用，Windows/Linux 静默失败。
+func openURL(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		cmd = exec.Command("open", url)
+	}
+	_ = cmd.Start()
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。

@@ -3,6 +3,7 @@ package ui
 // 偏好设置面板回归测试（nsgo ui.Settings 单页分组卡片布局 + 带样式的 Switch/Select/Input），测试用 TestID 选择器断言交互。
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -47,7 +48,7 @@ func TestPrefsDefaultTabShowsGeneral(t *testing.T) {
 		"id:settings-appearance-theme",
 		"id:settings-storage-save-files",
 		"id:settings-shortcuts-hotkey",
-		"id:settings-about-check-update",
+		"id:settings-advanced-sensitive-enabled",
 	} {
 		if app.Exists(row) {
 			t.Fatalf("未选中的分类行不应显示：%s", row)
@@ -65,11 +66,13 @@ func TestPrefsTabSwitching(t *testing.T) {
 			"settings-general-launch-at-login", "settings-general-clear-history-on-quit",
 			"settings-general-clear-history-days", "settings-general-clear-system-clipboard",
 			"settings-general-paste-automatically", "settings-general-copy-as-plain-text",
-			"settings-general-paste-queue",
+			"settings-general-paste-queue", "settings-general-version",
+			"settings-general-check-update", "settings-general-check-for-updates",
+			"settings-general-update-channel",
 		},
 		"appearance": {
 			"settings-appearance-theme", "settings-appearance-menu-icon",
-			"settings-appearance-show-special-symbols", "settings-appearance-image-height",
+			"settings-appearance-image-height",
 			"settings-appearance-panel-opacity", "settings-appearance-auto-preview",
 		},
 		"storage": {
@@ -81,9 +84,9 @@ func TestPrefsTabSwitching(t *testing.T) {
 			"settings-shortcuts-delete-hotkey", "settings-shortcuts-preview-hotkey",
 			"settings-shortcuts-queue-hotkey",
 		},
-		"about": {
-			"settings-about-version", "settings-about-check-update",
-			"settings-about-check-for-updates", "settings-about-update-channel",
+		"advanced": {
+			"settings-advanced-sensitive-enabled", "settings-advanced-sensitive-drop",
+			"settings-advanced-sensitive-mask", "settings-advanced-sensitive-mask-on-copy",
 		},
 	}
 	for tab, rows := range tabRows {
@@ -463,21 +466,35 @@ func TestPrefsIgnoreAppPicker(t *testing.T) {
 		t.Fatal("搜索后匹配的候选行应保留")
 	}
 
-	// 点击候选行：加入忽略名单并关闭对话框
+	// 点击候选行：多选勾选（r156），勾选阶段不写入名单也不关闭
 	app.Press("id:prefs-ignore-pick-app-com.example.one")
 	app.Settle()
-
-	found := false
-	for _, id := range p.s.IgnoredSourceApps {
-		if id == "com.example.one" {
-			found = true
-		}
+	if len(p.s.IgnoredSourceApps) != 0 {
+		t.Fatalf("勾选阶段不应写入名单，实际 %v", p.s.IgnoredSourceApps)
 	}
-	if !found {
-		t.Fatalf("点击候选行应加入忽略名单，实际 %v", p.s.IgnoredSourceApps)
+	if !app.Exists("id:prefs-ignore-pick-app-com.example.one") {
+		t.Fatal("勾选后对话框应保持打开")
+	}
+
+	// 清空搜索恢复全部候选，勾选第二个应用（多选）
+	app.Post(func() { prefs.appPickerQuery.Set("") })
+	app.Settle()
+	app.Press("id:prefs-ignore-pick-app-com.example.edit")
+	app.Settle()
+
+	// 点「添加」：批量写入勾选并关闭对话框
+	app.Press("id:prefs-ignore-pick-confirm")
+	app.Settle()
+
+	got := map[string]bool{}
+	for _, id := range p.s.IgnoredSourceApps {
+		got[id] = true
+	}
+	if !got["com.example.one"] || !got["com.example.edit"] {
+		t.Fatalf("添加后两个勾选应用都应写入忽略名单，实际 %v", p.s.IgnoredSourceApps)
 	}
 	if app.Exists("id:prefs-ignore-pick-app-com.example.one") {
-		t.Fatal("选择后对话框应关闭")
+		t.Fatal("添加后对话框应关闭")
 	}
 }
 
@@ -525,5 +542,159 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 
 	if !app.Exists("text:Swallowpaste") {
 		t.Fatal("设置变化后应显示标题（settingsSig 触发 buildContent 重建）")
+	}
+}
+
+// TestPrefsWindowSurvivesSettingsRebuild 回归（r147）：设置窗口 scope 必须挂应用根作用域。
+// 修复前 openPreferences 在事件上下文（OnPress 期间 rt.owner=按钮节点 scope）中调用时
+// p.cx.Child() 会把窗口 scope 挂到临时上下文，settingsSig 触发主面板重建时窗口被级联
+// 销毁（绕过 OnClosing）。测试在 Dynamic 构建上下文中等价模拟该非根执行场景。
+func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var st *PopupState
+	opened := false
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		st.s.ShowFooter = false
+		return core.Dynamic(func(cx *core.Scope) core.Node {
+			// 订阅 settingsSig：变化即重建本层（销毁本层内容 scope 及其收养的窗口 scope）
+			st.settingsSig.Get()
+			// 首轮在 Dynamic 构建上下文（rt.owner=临时内容 scope，等价 OnPress）中打开设置窗口
+			if !opened {
+				opened = true
+				st.openPreferences()
+			}
+			return st.buildContent(cx)
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	if st.prefsWin == nil {
+		t.Fatal("前置：设置窗口应已打开")
+	}
+	if st.prefsWin.Closed() {
+		t.Fatal("前置：设置窗口打开后不应立即关闭")
+	}
+
+	// 模拟设置窗口内操作（选应用/删除忽略项）→ settingsSig 递增 → 主面板整树重建
+	app.Post(func() { st.settingsSig.Set(st.settingsSig.Get() + 1) })
+	app.Settle()
+
+	if st.prefsWin.Closed() {
+		t.Fatal("主面板重建后设置窗口必须存活（窗口 scope 应挂应用根而非事件上下文）")
+	}
+}
+
+// ─── 敏感数据防护（能力扩展 15）───
+
+// newSensitiveTestState 构造带敏感配置的 PopupState（不启动 UI），供 Sensitive 回调单测。
+func newSensitiveTestState(s settings.Settings) *PopupState {
+	return &PopupState{s: s}
+}
+
+// TestPopupStateSensitiveDrop 命中敏感且 SensitiveDrop 开启时返回丢弃。
+func TestPopupStateSensitiveDrop(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    true,
+		SensitiveMask:    false,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("期望 hit=true drop=true，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveMask 命中敏感且仅 SensitiveMask 开启时返回打码入库。
+func TestPopupStateSensitiveMask(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    false,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || drop {
+		t.Fatalf("期望 hit=true drop=false，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveNoAction 两个动作开关都关闭时即使命中也不处置。
+func TestPopupStateSensitiveNoAction(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    false,
+		SensitiveMask:    false,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if hit || drop {
+		t.Fatalf("两个动作开关都关闭时应不处置（hit=false drop=false），得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveDisabled 总开关关闭时恒不处置。
+func TestPopupStateSensitiveDisabled(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: false,
+		SensitiveDrop:    true,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	if hit, _ := p.Sensitive(it); hit {
+		t.Fatal("总开关关闭时不应处置")
+	}
+}
+
+// TestPopupStateSensitiveSourceHit 来源应用命中敏感名单即处置。
+func TestPopupStateSensitiveSourceHit(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled:    true,
+		SensitiveDrop:       true,
+		SensitiveSourceApps: []string{"com.agilebits.onepassword"},
+	})
+	it := history.Item{Kind: history.KindText, Text: "hello", SourceApp: "com.agilebits.onepassword"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("来源命中应丢弃，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveDropPriority Drop 与 Mask 同时开启时丢弃优先（方案 L51）。
+func TestPopupStateSensitiveDropPriority(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    true,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("两动作同开时应丢弃优先，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPrefsSensitiveSwitchesPersist 高级 tab 敏感开关点击后立即落盘（方案 L100）。
+func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
+		// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
+		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
+	})
+	app.Press("id:prefs-tab-advanced")
+	app.Settle()
+	before := settings.Load()
+	for _, id := range []string{"prefs-sensitive-enabled", "prefs-sensitive-drop", "prefs-sensitive-mask", "prefs-sensitive-mask-on-copy"} {
+		app.Press("id:" + id)
+	}
+	app.Settle()
+	got := settings.Load()
+	if got.SensitiveEnabled == before.SensitiveEnabled || got.SensitiveDrop == before.SensitiveDrop ||
+		got.SensitiveMask == before.SensitiveMask || got.SensitiveMaskOnCopy == before.SensitiveMaskOnCopy {
+		t.Fatalf("敏感开关点击后应逐项翻转落盘：before(enabled=%v drop=%v mask=%v maskOnCopy=%v) after(%v %v %v %v)",
+			before.SensitiveEnabled, before.SensitiveDrop, before.SensitiveMask, before.SensitiveMaskOnCopy,
+			got.SensitiveEnabled, got.SensitiveDrop, got.SensitiveMask, got.SensitiveMaskOnCopy)
 	}
 }

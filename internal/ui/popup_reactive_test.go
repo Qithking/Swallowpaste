@@ -40,6 +40,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		search:          core.NewSignal(cx, ""),
 		hint:            core.NewSignal(cx, ""),
 		preview:         core.NewSignal(cx, false),
+		previewReveal:   core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
 		alignRight:      core.NewSignal(cx, false),
 		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
 		iconBump:        core.NewSignal(cx, 0),     // sourceIcon 跟踪读取（单应用图标异步加载）

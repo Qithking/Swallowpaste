@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 
+	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
 )
 
@@ -124,6 +125,11 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 	if it == nil {
 		return core.View{Style: core.Style{Width: core.Pt(previewWidthPt)}}
 	}
+	// 切条目时重置「显示原文」临时切换（能力扩展 15）：仅当前预览会话有效
+	if p.revealItemID != it.ID {
+		p.revealItemID = it.ID
+		p.previewReveal.Set(false)
+	}
 
 	// 预览面板结构：不显示标题内容直接显示，顶部为复制+删除操作工具栏
 	return core.View{
@@ -147,6 +153,24 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 				},
 				Children: []core.Node{
 					core.View{Style: core.Style{FlexGrow: 1}}, // 左撑开：按钮靠右
+					// 敏感条目「显示原文」临时切换（能力扩展 15）：仅敏感时显示，切条目重置
+					core.Show{
+						When: func() bool { return it.Sensitive },
+						Then: func(cx *core.Scope) core.Node {
+							return base.Button{
+								TestID: "previewReveal",
+								OnPress: func(core.PressEvent) {
+									p.previewReveal.Set(!p.previewReveal.Get())
+								},
+								Style: core.Style{FontSize: 12, Color: p.textSecondary(), Cursor: core.CursorPointer},
+								Children: []core.Node{core.Icon{
+									SVG:   lucide.Eye(),
+									Label: "显示原文",
+									Style: core.Style{FontSize: 14, Color: p.textSecondary()},
+								}},
+							}
+						},
+					},
 					// 复制按钮：复制条目全文并关闭面板（与选中确认动作一致）
 					base.Button{
 						TestID: "previewCopy",
@@ -177,8 +201,6 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 			p.previewBody(it),
 			// 下：元数据（固定）
 			p.previewMeta(it),
-			// 条目编辑器 Dialog（规范 §8）：editor 非 nil 时渲染
-			p.buildEditorDialog(),
 		},
 	}
 }
@@ -237,8 +259,13 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 			Style:   core.Style{FontSize: 12, Color: p.textPrimary()},
 		}
 	default:
+		text := it.Text
+		// 敏感数据防护（能力扩展 15）：默认打码，用户点「显示原文」临时查看
+		if it.Sensitive && !p.previewReveal.Get() {
+			text = clipboard.MaskText(text)
+		}
 		content = core.Text{
-			Content: it.Text,
+			Content: text,
 			Style:   core.Style{FontSize: 13, Color: p.textPrimary()},
 			// 用户可鼠标选择文本并 ⌘C 复制
 			Selectable: core.SelectableOn,

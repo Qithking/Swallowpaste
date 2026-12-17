@@ -374,9 +374,14 @@ func TestInstallAndRestart(t *testing.T) {
 		t.Fatal("下载完成后应记录临时文件路径")
 	}
 
-	// phaseReady：点击「安装并重启」执行安装重启
+	// phaseReady：点击「安装并重启」执行安装重启；Install 在 goroutine、回调经 Post 回引擎线程，
+	// 单次 Settle 可能早于 goroutine 入队（同 v0.1.3 CI 调度竞争），settleFor 轮询等待
 	app.Press("id:installAndRestart")
-	app.Settle()
+	settleFor(app, func() bool {
+		rs.mu.Lock()
+		defer rs.mu.Unlock()
+		return rs.called
+	})
 
 	inst.mu.Lock()
 	called := inst.called

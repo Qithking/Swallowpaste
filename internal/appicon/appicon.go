@@ -85,18 +85,27 @@ func ensureTable() map[string]string {
 	}
 	// 无持久化表：后台全盘扫描（秒级），完成后持久化并通知
 	go func() {
-		built := buildScanTable()
-		_ = saveScanTableTo(tableCachePath(), built)
-		table.mu.Lock()
-		table.m = built
-		table.loading = false
-		cb := table.onReady
-		table.mu.Unlock()
-		if cb != nil {
-			cb()
-		}
+		fillTable(buildScanTable())
 	}()
 	return nil
+}
+
+// fillTable 图标表后台完成路径：置表、清构建标志并触发就绪回调，同时持久化；返回是否执行了回填（false=表已就绪或仍在构建）。
+func fillTable(m map[string]string) bool {
+	table.mu.Lock()
+	if table.m != nil || table.loading {
+		table.mu.Unlock()
+		return false
+	}
+	_ = saveScanTableTo(tableCachePath(), m)
+	table.m = m
+	table.loading = false
+	cb := table.onReady
+	table.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return true
 }
 
 // SetReadyCallback 注册表就绪回调（UI 补画图标用）；表已就绪时立即同步调用 fn。
@@ -110,15 +119,6 @@ func SetReadyCallback(fn func()) {
 		return
 	}
 	table.onReady = fn
-}
-
-// Warmup 启动预热：尽早加载/构建扫描表（应用启动时调用，不阻塞主线程）。
-// Windows 图标走 exe 资源提取，无需扫描表，直接跳过。
-func Warmup() {
-	if runtime.GOOS == "windows" {
-		return
-	}
-	ensureTable()
 }
 
 // iconCacheKey 图标缓存键：src 的 SHA-256 前 16 hex。Windows 的 exe 路径含 : \ 等字符不能直接作缓存文件名，统一哈希。

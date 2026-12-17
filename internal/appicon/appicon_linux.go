@@ -10,6 +10,9 @@ func buildScanTable() map[string]string {
 	return buildScanTableFrom(desktopDirs())
 }
 
+// warmScan Linux 无应用列表扫描（apps 域为空），图标表由 warmAll 的 ensureTable 路径预热（持久化命中零扫描）。
+func warmScan() ([]AppEntry, map[string]string) { return nil, nil }
+
 // pngFromDesktop 查扫描表读取应用图标 PNG；未命中/表未就绪/读取失败返回 nil。入参仅作表键查找不做 bundleIDPattern 校验（WM_CLASS 可含下划线等 cachePath 文件名规则之外的字符）。
 func pngFromDesktop(id string) []byte {
 	p := ensureTable()[id]

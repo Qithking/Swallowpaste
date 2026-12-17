@@ -66,24 +66,6 @@ type Settings struct {
 	Theme string `yaml:"theme"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
-	// PopupPosition 弹出位置：cursor / menu / window / screen / last（默认 cursor）。
-	PopupPosition string `yaml:"popup_position"`
-	// PinPosition 置顶区位置：top / bottom（默认 top）。
-	PinPosition string `yaml:"pin_position"`
-	// HighlightMatches 高亮样式：bold / color / italic / underline（默认 bold）。
-	HighlightMatches string `yaml:"highlight_matches"`
-	// ShowSpecialSymbols 显示不可见字符（默认开）。
-	ShowSpecialSymbols bool `yaml:"show_special_symbols"`
-	// ShowMenuIcon 显示菜单栏图标（默认开）。
-	ShowMenuIcon bool `yaml:"show_menu_icon"`
-	// ShowRecentCopy 图标旁显示最近复制（默认关）。
-	ShowRecentCopy bool `yaml:"show_recent_copy"`
-	// ShowSearchField 显示搜索框（默认开）。
-	ShowSearchField bool `yaml:"show_search_field"`
-	// SearchFieldMode 搜索框显示模式：always / during_search（默认 always）。
-	SearchFieldMode string `yaml:"search_field_mode"`
-	// ShowHexColorSwatch 显示 hex 颜色色块（默认开）。
-	ShowHexColorSwatch bool `yaml:"show_hex_color_swatch"`
 	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.92）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
@@ -108,6 +90,20 @@ type Settings struct {
 	IgnoredPasteboardTypes []string `yaml:"ignored_pasteboard_types"`
 	// IgnoredPatterns 忽略内容正则清单（r139）：文本条目匹配文本、文件条目匹配全部路径，命中不入库。
 	IgnoredPatterns []string `yaml:"ignored_patterns"`
+
+	// ─── 敏感数据防护（能力扩展 15）───
+	// SensitiveEnabled 敏感数据防护总开关（默认关，用户主动启用）。
+	SensitiveEnabled bool `yaml:"sensitive_enabled"`
+	// SensitiveDrop 命中敏感规则时不记录（默认开，与 SensitiveMask 同时开启时丢弃优先）。
+	SensitiveDrop bool `yaml:"sensitive_drop"`
+	// SensitiveMask 命中敏感规则时打码展示（默认关）：入库但列表/预览以掩码渲染，复制默认仍写原文。
+	SensitiveMask bool `yaml:"sensitive_mask"`
+	// SensitiveMaskOnCopy 打码模式下复制也写掩码（默认关，仅 SensitiveMask 开启时生效）。
+	SensitiveMaskOnCopy bool `yaml:"sensitive_mask_on_copy"`
+	// SensitiveSourceApps 敏感来源应用名单：命中即视为敏感，独立于忽略来源名单。
+	SensitiveSourceApps []string `yaml:"sensitive_source_apps"`
+	// SensitiveRules 内置敏感特征规则启用集合（规则 id → 启用，默认全部启用）。
+	SensitiveRules map[string]bool `yaml:"sensitive_rules"`
 	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
 	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
 	// ClearHistoryDays 退出清除历史的天数阈值：清除超过 N 天的未置顶条目；0=全部清除（默认 1）。
@@ -141,17 +137,9 @@ func Default() Settings {
 		PasteQueueHotkey:    "shift+cmd+v",
 
 		// §13.2 Appearance 默认值
-		Theme:              "system",
-		MenuIcon:           "app",
-		PopupPosition:      "cursor",
-		PinPosition:        "top",
-		HighlightMatches:   "bold",
-		ShowSpecialSymbols: true,
-		ShowMenuIcon:       true,
-		ShowSearchField:    true,
-		SearchFieldMode:    "always",
-		ShowHexColorSwatch: true,
-		PanelOpacity:       0.92,
+		Theme:        "system",
+		MenuIcon:     "app",
+		PanelOpacity: 0.92,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,
@@ -163,6 +151,29 @@ func Default() Settings {
 		ClearHistoryDays: 1,
 		// 忽略剪贴板生成器类型默认清单（r139，对齐 Maccy）：瞬态类型不入库
 		IgnoredPasteboardTypes: []string{"de.petermaurer.TransientPasteboardType", "com.typeit4me.clipping"},
+
+		// 敏感数据防护默认值（能力扩展 15）：总开关默认关，启用后丢弃优先
+		SensitiveEnabled:    false,
+		SensitiveDrop:       true,
+		SensitiveMask:       false,
+		SensitiveMaskOnCopy: false,
+		// 预置常见密码管理器 bundle id 作为敏感来源默认名单
+		SensitiveSourceApps: []string{
+			"com.agilebits.onepassword",  // 1Password
+			"com.agilebits.onepassword7", // 1Password 7
+			"com.bitwarden.desktop",      // Bitwarden
+			"com.apple.keychain",         // 钥匙串（占位，按需维护）
+			"org.keepassxc.keepassxc",    // KeePassXC
+			"com.lastpass.LastPass",      // LastPass
+		},
+		// 内置特征规则默认全部启用（规则 id 与 clipboard.SensitiveRuleID* 常量一致）
+		SensitiveRules: map[string]bool{
+			"digits8":   true,
+			"hex32":     true,
+			"base64_20": true,
+			"keyword":   true,
+			"otp6":      true,
+		},
 	}
 }
 
