@@ -1032,20 +1032,8 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 		},
 		{
 			Title: "关于",
-			// 原关于 tab 内容合并至通用（r151）：版本信息与更新控制
+			// 原关于 tab 内容合并至通用（r151）：更新设置在前，版本信息在后（r154 调序）
 			Items: []ui.SettingsItem{
-				{
-					ID:          "version",
-					Title:       "Swallowpaste",
-					Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
-					Control:     verCtrl,
-				},
-				{
-					ID:          "check-update",
-					Title:       "检查更新",
-					Description: "以 GitHub 最新发布为版本基准",
-					Control:     updCtrl,
-				},
 				{
 					ID:      "check-for-updates",
 					Title:   "自动检查更新",
@@ -1058,6 +1046,18 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 						{Value: "github", Label: "GitHub 官网"},
 						{Value: "proxy", Label: "gh-proxy.com 代理"},
 					}, "更新通道"),
+				},
+				{
+					ID:          "version",
+					Title:       "Swallowpaste",
+					Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
+					Control:     verCtrl,
+				},
+				{
+					ID:          "check-update",
+					Title:       "检查更新",
+					Description: "以 GitHub 最新发布为版本基准",
+					Control:     updCtrl,
 				},
 			},
 		},
