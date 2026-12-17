@@ -66,24 +66,6 @@ type Settings struct {
 	Theme string `yaml:"theme"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
-	// PopupPosition 弹出位置：cursor / menu / window / screen / last（默认 cursor）。
-	PopupPosition string `yaml:"popup_position"`
-	// PinPosition 置顶区位置：top / bottom（默认 top）。
-	PinPosition string `yaml:"pin_position"`
-	// HighlightMatches 高亮样式：bold / color / italic / underline（默认 bold）。
-	HighlightMatches string `yaml:"highlight_matches"`
-	// ShowSpecialSymbols 显示不可见字符（默认开）。
-	ShowSpecialSymbols bool `yaml:"show_special_symbols"`
-	// ShowMenuIcon 显示菜单栏图标（默认开）。
-	ShowMenuIcon bool `yaml:"show_menu_icon"`
-	// ShowRecentCopy 图标旁显示最近复制（默认关）。
-	ShowRecentCopy bool `yaml:"show_recent_copy"`
-	// ShowSearchField 显示搜索框（默认开）。
-	ShowSearchField bool `yaml:"show_search_field"`
-	// SearchFieldMode 搜索框显示模式：always / during_search（默认 always）。
-	SearchFieldMode string `yaml:"search_field_mode"`
-	// ShowHexColorSwatch 显示 hex 颜色色块（默认开）。
-	ShowHexColorSwatch bool `yaml:"show_hex_color_swatch"`
 	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.92）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
@@ -141,17 +123,9 @@ func Default() Settings {
 		PasteQueueHotkey:    "shift+cmd+v",
 
 		// §13.2 Appearance 默认值
-		Theme:              "system",
-		MenuIcon:           "app",
-		PopupPosition:      "cursor",
-		PinPosition:        "top",
-		HighlightMatches:   "bold",
-		ShowSpecialSymbols: true,
-		ShowMenuIcon:       true,
-		ShowSearchField:    true,
-		SearchFieldMode:    "always",
-		ShowHexColorSwatch: true,
-		PanelOpacity:       0.92,
+		Theme:        "system",
+		MenuIcon:     "app",
+		PanelOpacity: 0.92,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,

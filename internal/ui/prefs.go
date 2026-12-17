@@ -68,7 +68,6 @@ type prefsState struct {
 	imageHeight              *core.Signal[string]
 	panelOpacity             *core.Signal[string]
 	openPreviewAutomatically *core.Signal[bool]
-	showSpecialSymbols       *core.Signal[bool]
 
 	// ─── 存储 ───
 	saveFiles  *core.Signal[bool]
@@ -150,7 +149,6 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
 		panelOpacity:             str(strconv.FormatFloat(s.PanelOpacity, 'f', -1, 64)),
 		openPreviewAutomatically: flag(s.OpenPreviewAutomatically),
-		showSpecialSymbols:       flag(s.ShowSpecialSymbols),
 
 		// 存储
 		saveFiles:  flag(s.SaveFiles),
@@ -1034,11 +1032,6 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 							}, "显示菜单图标"),
 						},
 						{
-							ID:      "show-special-symbols",
-							Title:   "显示特殊符号",
-							Control: ps.switchControl(ps.showSpecialSymbols, "prefs-show-special-symbols", "显示特殊符号"),
-						},
-						{
 							ID:          "image-height",
 							Title:       "图片行高",
 							Description: "默认50",
@@ -1206,7 +1199,6 @@ func (ps *prefsState) save(p *PopupState) {
 		s.PanelOpacity = v
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
-	s.ShowSpecialSymbols = ps.showSpecialSymbols.Get()
 
 	// 存储
 	s.SaveFiles = ps.saveFiles.Get()

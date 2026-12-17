@@ -144,28 +144,6 @@ func TestDefaultAdvanced(t *testing.T) {
 	if s.MenuIcon != "app" {
 		t.Errorf("expected MenuIcon=app, got %q", s.MenuIcon)
 	}
-	if s.PopupPosition != "cursor" {
-		t.Errorf("expected PopupPosition=cursor, got %q", s.PopupPosition)
-	}
-	if s.PinPosition != "top" {
-		t.Errorf("expected PinPosition=top, got %q", s.PinPosition)
-	}
-	if s.HighlightMatches != "bold" {
-		t.Errorf("expected HighlightMatches=bold, got %q", s.HighlightMatches)
-	}
-	if !s.ShowSpecialSymbols {
-		t.Error("expected ShowSpecialSymbols=true")
-	}
-	if !s.ShowMenuIcon {
-		t.Error("expected ShowMenuIcon=true")
-	}
-	if !s.ShowSearchField {
-		t.Error("expected ShowSearchField=true")
-	}
-	if !s.ShowHexColorSwatch {
-		t.Error("expected ShowHexColorSwatch=true")
-	}
-
 	// §13.3 Storage
 	if !s.SaveFiles {
 		t.Error("expected SaveFiles=true")
@@ -202,7 +180,6 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	original := Default()
 	original.IgnoreEvents = true
 	original.SortBy = "copy_count"
-	original.PopupPosition = "screen"
 	original.PinHotkey = "alt+x"
 	original.UpdateChannel = "proxy"
 	original.Theme = "dark"
@@ -224,9 +201,6 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 	if loaded.SortBy != "copy_count" {
 		t.Errorf("expected SortBy=copy_count, got %q", loaded.SortBy)
-	}
-	if loaded.PopupPosition != "screen" {
-		t.Errorf("expected PopupPosition=screen, got %q", loaded.PopupPosition)
 	}
 	if loaded.PinHotkey != "alt+x" {
 		t.Errorf("expected PinHotkey=alt+x, got %q", loaded.PinHotkey)

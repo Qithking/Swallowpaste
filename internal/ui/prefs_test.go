@@ -69,7 +69,7 @@ func TestPrefsTabSwitching(t *testing.T) {
 		},
 		"appearance": {
 			"settings-appearance-theme", "settings-appearance-menu-icon",
-			"settings-appearance-show-special-symbols", "settings-appearance-image-height",
+			"settings-appearance-image-height",
 			"settings-appearance-panel-opacity", "settings-appearance-auto-preview",
 		},
 		"storage": {
