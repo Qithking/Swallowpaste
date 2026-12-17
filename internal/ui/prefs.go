@@ -55,6 +55,7 @@ type prefsState struct {
 	appPickerScan   *core.Signal[bool]               // 扫描进行中
 	appPickerQuery  *core.Signal[string]             // 搜索词（列表 Dynamic 过滤，搜索框自身不重建保焦点）
 	appPickerTarget *core.Signal[string]             // 目标名单（ignore=忽略来源 / sensitive=敏感来源）
+	appPickerPicked *core.Signal[[]string]           // 对话框多选勾选的 bundle id（r156）
 
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
@@ -139,6 +140,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		appPickerScan:   flag(false),
 		appPickerQuery:  str(""),
 		appPickerTarget: str("ignore"),
+		appPickerPicked: core.NewSignalFunc[[]string](cx, nil, nil),
 
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
@@ -679,6 +681,7 @@ func (ps *prefsState) ignoreAppPickerButton(p *PopupState, sub string) core.Node
 func (ps *prefsState) openAppPicker(target string) {
 	ps.appPickerTarget.Set(target)
 	ps.appPickerQuery.Set("")
+	ps.appPickerPicked.Set(nil)
 	ps.appPickerScan.Set(true)
 	ps.appPickerOpen.Set(true)
 	go func() {
@@ -696,8 +699,12 @@ func (ps *prefsState) openAppPicker(target string) {
 	}()
 }
 
-// appPickerDialog 应用选择对话框：搜索过滤 + 应用列表（图标/名称/bundle id），点击加入忽略名单并关闭；已加入行置灰不可点。
+// appPickerDialog 应用选择对话框：搜索过滤 + 应用列表多选勾选（r156），「添加」批量加入名单；已加入行置灰不可选。
 func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
+	label := "选择要加入忽略名单的应用"
+	if ps.appPickerTarget.Get() == "sensitive" {
+		label = "选择要加入敏感来源的应用"
+	}
 	return base.Dialog{
 		Open: ps.appPickerOpen.Get,
 		OnOpenChange: func(open bool, _ base.Reason) {
@@ -706,7 +713,11 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 			}
 		},
 		OnCancel: func() { ps.appPickerOpen.Set(false) },
-		Label:    "选择要忽略的应用",
+		Label:    label,
+		// 半透明遮罩压暗底层，与弹框拉开层次（r156）
+		BackdropStyleFunc: func() core.Style { return core.Style{Background: core.RGBA(0x000000, 0.35)} },
+		// 层内边距撑出弹框与设置窗口边缘的间距（r158）
+		LayerStyle: core.Style{Padding: core.All(24)},
 		PopupStyle: core.Style{
 			Width:        core.Pt(480),
 			MinHeight:    core.Pt(420),
@@ -714,6 +725,8 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 			Gap:          12,
 			Background:   p.panelTint(),
 			CornerRadius: core.Points(12),
+			// 描边区分弹框与背景页面
+			BorderWidth: 1, BorderColor: p.borderColor(),
 		},
 		Children: []core.Node{
 			// 搜索框在列表 Dynamic 外：编辑只更新信号刷新列表，自身不重建保焦点
@@ -729,14 +742,26 @@ func (ps *prefsState) appPickerDialog(p *PopupState) core.Node {
 					return ps.appPickerList(p)
 				})},
 			},
-			// 底部按钮行（base.Dialog 无 Footer 字段，按钮放 Children 尾部）
+			// 底部按钮行（base.Dialog 无 Footer 字段）：取消关闭不加入，添加批量写入勾选
 			core.View{
 				StyleFunc: func() core.Style {
-					return core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, FlexShrink: core.NoShrink}
+					return core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: core.Points(10), FlexShrink: core.NoShrink}
 				},
 				Children: []core.Node{
-					ui.Button{Text: "关闭", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick-close",
+					ui.Button{Text: "取消", Variant: ui.ButtonOutline, TestID: "prefs-ignore-pick-cancel",
 						OnPress: func() { ps.appPickerOpen.Set(false) }},
+					ui.Button{Text: "添加", Variant: ui.ButtonPrimary, TestID: "prefs-ignore-pick-confirm",
+						OnPress: func() {
+							target := ps.appPickerTarget.Get()
+							for _, id := range ps.appPickerPicked.Get() {
+								if target == "sensitive" {
+									p.addSensitiveSourceApp(id)
+								} else {
+									p.addIgnoredSourceApp(id)
+								}
+							}
+							ps.appPickerOpen.Set(false)
+						}},
 				},
 			},
 		},
@@ -751,12 +776,13 @@ func (ps *prefsState) appPickerList(p *PopupState) core.Node {
 	}
 	apps := ps.appPickerApps.Get()
 	q := strings.ToLower(ps.appPickerQuery.Get())
+	picked := ps.appPickerPicked.Get() // 依赖：勾选变化重建列表
 	var rows []core.Node
 	for _, a := range apps {
 		if q != "" && !strings.Contains(strings.ToLower(a.Name), q) && !strings.Contains(strings.ToLower(a.BundleID), q) {
 			continue
 		}
-		rows = append(rows, ps.appPickerRow(p, a))
+		rows = append(rows, ps.appPickerRow(p, a, picked))
 	}
 	if len(rows) == 0 {
 		return core.Text{ContentFunc: func() string { return "无匹配应用" },
@@ -766,14 +792,21 @@ func (ps *prefsState) appPickerList(p *PopupState) core.Node {
 }
 
 // appPickerRow 单个候选应用行（普通 View 行，非按钮：避免按钮默认边框/背景叠出表格框观感）：
-// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；已在目标名单中的行置灰不可点。
-// target 为 "ignore"=忽略来源 / "sensitive"=敏感来源（能力扩展 15），决定加入哪个名单。
-func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node {
-	p.settingsSig.Get() // 名单变化（加入后）重建刷新置灰态
+// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；点击为多选勾选（r156），已加入名单行置灰不可选。
+// target 为 "ignore"=忽略来源 / "sensitive"=敏感来源（能力扩展 15），决定「添加」写入哪个名单。
+func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry, picked []string) core.Node {
+	p.settingsSig.Get() // 名单变化（添加后）重建刷新置灰态
 	target := ps.appPickerTarget.Get()
 	added := p.IgnoredSource(a.BundleID)
 	if target == "sensitive" {
 		added = p.sensitiveSourceAppExists(a.BundleID)
+	}
+	now := false
+	for _, id := range picked {
+		if id == a.BundleID {
+			now = true
+			break
+		}
 	}
 	return core.View{
 		TestID: "prefs-ignore-pick-app-" + a.BundleID,
@@ -781,12 +814,20 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 			if added {
 				return
 			}
-			if target == "sensitive" {
-				p.addSensitiveSourceApp(a.BundleID)
-			} else {
-				p.addIgnoredSourceApp(a.BundleID)
+			// 勾选切换：已选移除、未选追加（多选 r156）
+			next := make([]string, 0, len(picked)+1)
+			has := false
+			for _, id := range picked {
+				if id == a.BundleID {
+					has = true
+					continue
+				}
+				next = append(next, id)
 			}
-			ps.appPickerOpen.Set(false)
+			if !has {
+				next = append(next, a.BundleID)
+			}
+			ps.appPickerPicked.Set(next)
 		},
 		StyleFunc: func() core.Style {
 			st := core.Style{
@@ -796,7 +837,9 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 				BorderWidth: 1, Borders: core.Edges{Bottom: 1}, BorderColor: p.borderColor(),
 				Cursor: core.CursorPointer,
 			}
-			if !added {
+			if now {
+				st.Background = core.RGBA(0x0A84FF, 0.16) // 勾选中：淡系统蓝底
+			} else if !added {
 				st.Hover = &core.Style{Background: core.RGBA(0x888888, 0.12)}
 			}
 			return st
@@ -804,7 +847,7 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 		Children: []core.Node{
 			ps.appPickerIcon(p, a.BundleID),
 			core.View{
-				StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: 2} },
+				StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1} }, // FlexGrow 伸展把 ✓ 推至行尾
 				Children: []core.Node{
 					core.Text{ContentFunc: func() string { return a.Name },
 						StyleFunc: func() core.Style {
@@ -818,6 +861,12 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry) core.Node 
 						Style: core.Style{FontSize: 11, Color: p.textSecondary()}},
 				},
 			},
+			core.Text{ContentFunc: func() string {
+				if now {
+					return "✓"
+				}
+				return ""
+			}, Style: core.Style{FontSize: 14, Color: core.RGBA(0x0A84FF, 1)}},
 		},
 	}
 }

@@ -466,21 +466,35 @@ func TestPrefsIgnoreAppPicker(t *testing.T) {
 		t.Fatal("搜索后匹配的候选行应保留")
 	}
 
-	// 点击候选行：加入忽略名单并关闭对话框
+	// 点击候选行：多选勾选（r156），勾选阶段不写入名单也不关闭
 	app.Press("id:prefs-ignore-pick-app-com.example.one")
 	app.Settle()
-
-	found := false
-	for _, id := range p.s.IgnoredSourceApps {
-		if id == "com.example.one" {
-			found = true
-		}
+	if len(p.s.IgnoredSourceApps) != 0 {
+		t.Fatalf("勾选阶段不应写入名单，实际 %v", p.s.IgnoredSourceApps)
 	}
-	if !found {
-		t.Fatalf("点击候选行应加入忽略名单，实际 %v", p.s.IgnoredSourceApps)
+	if !app.Exists("id:prefs-ignore-pick-app-com.example.one") {
+		t.Fatal("勾选后对话框应保持打开")
+	}
+
+	// 清空搜索恢复全部候选，勾选第二个应用（多选）
+	app.Post(func() { prefs.appPickerQuery.Set("") })
+	app.Settle()
+	app.Press("id:prefs-ignore-pick-app-com.example.edit")
+	app.Settle()
+
+	// 点「添加」：批量写入勾选并关闭对话框
+	app.Press("id:prefs-ignore-pick-confirm")
+	app.Settle()
+
+	got := map[string]bool{}
+	for _, id := range p.s.IgnoredSourceApps {
+		got[id] = true
+	}
+	if !got["com.example.one"] || !got["com.example.edit"] {
+		t.Fatalf("添加后两个勾选应用都应写入忽略名单，实际 %v", p.s.IgnoredSourceApps)
 	}
 	if app.Exists("id:prefs-ignore-pick-app-com.example.one") {
-		t.Fatal("选择后对话框应关闭")
+		t.Fatal("添加后对话框应关闭")
 	}
 }
 
