@@ -954,25 +954,32 @@ func (ps *prefsState) pageNodes(p *PopupState, tabID string) []core.Node {
 					TestID:  testID,
 				})
 			}
-			// 敏感数据防护分组：开关行后追加来源名单与内置规则列表（能力扩展 15）
+			// 敏感数据防护：开关、来源名单、内置规则各自独立成卡（能力扩展 15）
 			if group.Title == "敏感数据防护" {
-				rows = append(rows, ps.sensitiveSourceSection(p))
-				rows = append(rows, ps.sensitiveRulesSection(p))
+				nodes = append(nodes,
+					ui.FormSection{Title: group.Title, Children: rows, CardStyleFunc: ps.cardStyleFunc(p)},
+					ps.sensitiveSourceSection(p),
+					ps.sensitiveRulesSection(p))
+				continue
 			}
 			nodes = append(nodes, ui.FormSection{
-				Title:    group.Title,
-				Children: rows,
-				CardStyleFunc: func() core.Style {
-					if ps.prefDark(p) {
-						return core.Style{} // 暗色：沿用 FormSection 默认层级
-					}
-					// 亮色：白卡+淡描边
-					return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
-				},
+				Title:         group.Title,
+				Children:      rows,
+				CardStyleFunc: ps.cardStyleFunc(p),
 			})
 		}
 	}
 	return nodes
+}
+
+// cardStyleFunc 分组卡片样式：暗色沿用 FormSection 默认层级，亮色白卡+淡描边。
+func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
+	return func() core.Style {
+		if ps.prefDark(p) {
+			return core.Style{}
+		}
+		return core.Style{Background: core.RGBA(0xFFFFFF, 1), BorderWidth: 1, BorderColor: p.borderColor()}
+	}
 }
 
 // categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
@@ -1340,7 +1347,7 @@ func (ps *prefsState) sensitiveRulesSection(p *PopupState) core.Node {
 			Title:   rid,
 			Detail:  clipboard.SensitiveRuleDesc[rid],
 			Control: sw,
-			TestID:  "settings-general-sensitive-rule-" + rid,
+			TestID:  "settings-advanced-sensitive-rule-" + rid,
 		})
 	}
 	return ui.FormSection{
