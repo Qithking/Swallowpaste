@@ -35,6 +35,9 @@ var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 func pastePermDotSVG() *core.SVG { return pastePermDot }
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
+// debugPrefs 最近一次创建的偏好设置状态，供 openperf 取证钩子访问（生产无读方）
+var debugPrefs *prefsState
+
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
@@ -207,8 +210,9 @@ func (p *PopupState) openPreferences() {
 	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	p.prefsScope = scope
 	prefs := newPrefsState(scope, settings.Load())
-	// 后台预热 bundle id → 应用显示名缓存（忽略应用列表行显示中文名用）
-	appicon.WarmNames()
+	debugPrefs = prefs // 供 openperf 取证钩子访问（包级状态，避免侵入生产结构）
+	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
+	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
 	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
@@ -676,8 +680,8 @@ func (ps *prefsState) ignoreAppPickerButton(p *PopupState, sub string) core.Node
 
 // ─── 选择应用对话框（r139）───
 
-// openAppPicker 打开应用选择对话框并后台扫描已安装应用（全盘扫描秒级，仅后台 goroutine，不卡 UI）。
-// target 为目标名单："ignore"=忽略来源，"sensitive"=敏感来源（能力扩展 15）。
+// openAppPicker 打开应用选择对话框：列表优先读启动预热的缓存秒开；未就绪时先让对话框完成首帧渲染，
+// 再后台全盘扫描并经 Prime 回填缓存（启动预热失败的兜底）。target 为目标名单："ignore"=忽略来源，"sensitive"=敏感来源（能力扩展 15）。
 func (ps *prefsState) openAppPicker(target string) {
 	ps.appPickerTarget.Set(target)
 	ps.appPickerQuery.Set("")
@@ -685,7 +689,15 @@ func (ps *prefsState) openAppPicker(target string) {
 	ps.appPickerScan.Set(true)
 	ps.appPickerOpen.Set(true)
 	go func() {
-		apps := appicon.ListInstalledApps()
+		apps := appicon.Apps()
+		if apps == nil {
+			// 启动预热未完成（启动后极早点击）：先让对话框完成首帧渲染再扫描，避免子进程风暴撞首帧
+			time.Sleep(400 * time.Millisecond)
+			if apps = appicon.Apps(); apps == nil { // 复查：睡眠期间预热可能已完成
+				apps = appicon.ListInstalledApps()
+				appicon.Prime(apps)
+			}
+		}
 		if ps.closed.Load() {
 			return
 		}

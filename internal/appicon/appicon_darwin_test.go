@@ -10,13 +10,30 @@ import (
 	"time"
 )
 
+// TestScanProjections 验证扫描结果双投影语义（r160 立项）：表同 id 保首见路径、列表按显示名排序。
+func TestScanProjections(t *testing.T) {
+	ents := []scanEntry{
+		{"/A1", "com.a", "Alpha"},
+		{"/A2", "com.a", "Alpha2"},
+		{"/B", "com.b", "Beta"},
+	}
+	tbl := projectTable(ents)
+	if tbl["com.a"] != "/A1" || tbl["com.b"] != "/B" || len(tbl) != 2 {
+		t.Fatalf("projectTable 同 id 应保首个路径：%v", tbl)
+	}
+	apps := projectApps(ents)
+	if len(apps) != 3 || apps[0].Name != "Alpha" || apps[2].Name != "Beta" {
+		t.Fatalf("projectApps 应按显示名排序：%v", apps)
+	}
+}
+
 // TestScanLocateApp 验证本地应用目录扫描可定位 bundle id；osascript 需向目标应用发 Apple 事件且未授权返回 -1743，故优先本地扫描。
 func TestScanLocateApp(t *testing.T) {
 	if _, err := os.Stat("/Applications/Microsoft Edge.app"); err != nil {
 		t.Skip("本机未安装 Microsoft Edge.app，跳过")
 	}
 	// 表异步构建（秒级）：条件等待表就绪，绝不固定 sleep
-	Warmup()
+	WarmupAll()
 	var got string
 	deadline := time.After(60 * time.Second)
 waiting:
@@ -37,7 +54,7 @@ waiting:
 
 // TestPNGIntegration 本机集成测试（osascript/sips）：Finder 图标可取到合法 PNG 并落缓存；扫描表异步构建，用就绪回调条件等待，首轮 PNG 允许 nil。
 func TestPNGIntegration(t *testing.T) {
-	Warmup()
+	WarmupAll()
 
 	var data []byte
 	deadline := time.After(60 * time.Second)

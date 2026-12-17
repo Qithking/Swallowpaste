@@ -4,6 +4,7 @@
 package appicon
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,66 +56,77 @@ func listApps(dir string) []string {
 	return apps
 }
 
-// bundleIDOf 读取 .app 的 Info.plist 提取 CFBundleIdentifier（plutil 解析，兼容 XML/二进制）；失败返回 ""。
-func bundleIDOf(appPath string) string {
-	out, err := exec.Command("plutil", "-extract", "CFBundleIdentifier", "raw",
-		filepath.Join(appPath, "Contents", "Info.plist")).Output()
+// plistInfo 单次 plutil 将（二进制/XML/strings 旧式）plist 转 JSON，一次解析出 bundle id 与显示名键；失败/键缺省返回空串（阶段 2）。
+func plistInfo(plist string) (id, displayName, bundleName string) {
+	out, err := exec.Command("plutil", "-convert", "json", "-o", "-", plist).Output()
 	if err != nil {
-		return ""
+		return "", "", ""
 	}
-	return strings.TrimSpace(string(out))
+	var raw struct {
+		BundleIdentifier  string `json:"CFBundleIdentifier"`
+		BundleDisplayName string `json:"CFBundleDisplayName"`
+		BundleName        string `json:"CFBundleName"`
+	}
+	if json.Unmarshal(out, &raw) != nil {
+		return "", "", ""
+	}
+	return raw.BundleIdentifier, raw.BundleDisplayName, raw.BundleName
 }
 
-// localizedAppName 读取中文本地化 InfoPlist.strings 的显示名（zh-Hans/zh_CN/zh 目录依次尝试），如微信、计算器；无中文本地化返回 ""。
+// localizedAppName 读取中文本地化 InfoPlist.strings 的显示名（zh-Hans/zh_CN/zh 目录依次尝试，单文件单进程）；如微信、计算器；无中文本地化返回 ""。
 func localizedAppName(appPath string) string {
 	res := filepath.Join(appPath, "Contents", "Resources")
 	for _, lproj := range []string{"zh-Hans.lproj", "zh_CN.lproj", "zh.lproj"} {
-		sf := filepath.Join(res, lproj, "InfoPlist.strings")
-		for _, key := range []string{"CFBundleDisplayName", "CFBundleName"} {
-			if out, err := exec.Command("plutil", "-extract", key, "raw", sf).Output(); err == nil {
-				if name := strings.TrimSpace(string(out)); name != "" {
-					return name
-				}
-			}
+		_, displayName, bundleName := plistInfo(filepath.Join(res, lproj, "InfoPlist.strings"))
+		if displayName != "" {
+			return displayName
+		}
+		if bundleName != "" {
+			return bundleName
 		}
 	}
 	return ""
 }
 
-// appNameOf 读取 .app 的显示名：中文本地化名优先（用户诉求），回退 Info.plist 的 CFBundleDisplayName/CFBundleName，再回退 .app 文件名（去后缀）；全失败返回 ""。
-func appNameOf(appPath string) string {
-	if name := localizedAppName(appPath); name != "" {
-		return name
+// scanOne 单应用扫描：主 Info.plist 一次 plutil 拿 id 与显示名键，中文本地化补名（用户诉求），最终回退文件名去后缀；id 为空忽略。
+func scanOne(appPath string) (scanEntry, bool) {
+	id, displayName, bundleName := plistInfo(filepath.Join(appPath, "Contents", "Info.plist"))
+	if id == "" {
+		return scanEntry{}, false
 	}
-	plist := filepath.Join(appPath, "Contents", "Info.plist")
-	for _, key := range []string{"CFBundleDisplayName", "CFBundleName"} {
-		if out, err := exec.Command("plutil", "-extract", key, "raw", plist).Output(); err == nil {
-			if name := strings.TrimSpace(string(out)); name != "" {
-				return name
-			}
-		}
+	if n := localizedAppName(appPath); n != "" {
+		displayName = n // 中文本地化名最优先
+	} else if displayName == "" {
+		displayName = bundleName
 	}
-	base := filepath.Base(appPath)
-	return strings.TrimSuffix(base, ".app")
+	if displayName == "" {
+		displayName = strings.TrimSuffix(filepath.Base(appPath), ".app")
+	}
+	return scanEntry{appPath, id, displayName}, true
 }
 
-// appsFromDirs 扫描给定目录下的应用并并发提取 bundle id 与显示名（每应用一个 plutil 进程，按 CPU 数并发）；仅允许后台 goroutine 调用。
-func appsFromDirs(dirs []string) []AppEntry {
+// scanEntry 单次扫描条目：应用路径、bundle id、显示名，供图标表与应用列表双侧投影。
+type scanEntry struct {
+	path, id, name string
+}
+
+// scanApps 一次目录遍历 + 单并发框架：每应用 1~4 个 plutil（主 plist 单进程 JSON 化 + 中文本地化补名），
+// 同批结果供 buildScanTable 与 appsFromDirs 投影（r160 立项阶段 1/2 合并双链）。
+func scanApps(dirs []string) []scanEntry {
 	var apps []string
 	for _, dir := range dirs {
 		apps = append(apps, listApps(dir)...)
 	}
-	type result struct{ id, name string }
 	jobs := make(chan string)
-	results := make(chan result, len(apps))
+	results := make(chan scanEntry, len(apps))
 	var wg sync.WaitGroup
 	for i := 0; i < runtime.NumCPU(); i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for p := range jobs {
-				if id := bundleIDOf(p); id != "" {
-					results <- result{id, appNameOf(p)}
+				if e, ok := scanOne(p); ok {
+					results <- e
 				}
 			}
 		}()
@@ -127,52 +139,50 @@ func appsFromDirs(dirs []string) []AppEntry {
 	close(results)
 
 	seen := make(map[string]struct{}, len(apps))
-	var out []AppEntry
-	for r := range results {
-		if _, dup := seen[r.id]; dup {
+	var out []scanEntry
+	for e := range results {
+		if _, dup := seen[e.id]; dup {
 			continue
 		}
-		seen[r.id] = struct{}{}
-		out = append(out, AppEntry{BundleID: r.id, Name: r.name})
+		seen[e.id] = struct{}{}
+		out = append(out, e)
+	}
+	return out
+}
+
+// projectTable 投影 bundle id→路径表（同 id 保首个路径，与原 buildScanTable 语义一致）。
+func projectTable(ents []scanEntry) map[string]string {
+	m := make(map[string]string, len(ents))
+	for _, e := range ents {
+		if _, exists := m[e.id]; !exists {
+			m[e.id] = e.path
+		}
+	}
+	return m
+}
+
+// projectApps 投影应用列表（按显示名排序，与原 appsFromDirs 语义一致）。
+func projectApps(ents []scanEntry) []AppEntry {
+	out := make([]AppEntry, 0, len(ents))
+	for _, e := range ents {
+		out = append(out, AppEntry{BundleID: e.id, Name: e.name})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
-// buildScanTable 并发读取各 .app 的 bundle id 建立映射表（每应用一个 plutil 进程，按 CPU 数并发）；仅允许后台 goroutine 调用。
+// warmScan 一次全盘扫描同时产出应用列表与 bundle id→路径表（r160 立项：合并双链，仅 darwin 生效）。
+func warmScan() ([]AppEntry, map[string]string) {
+	ents := scanApps(appDirs())
+	return projectApps(ents), projectTable(ents)
+}
+
+// appsFromDirs 扫描给定目录下的应用并提取 bundle id 与显示名（每应用 1~4 个 plutil，按 CPU 数并发）；仅允许后台 goroutine 调用。
+func appsFromDirs(dirs []string) []AppEntry {
+	return projectApps(scanApps(dirs))
+}
+
+// buildScanTable 扫描映射表：基于 scanApps 单次扫描投影（每应用 1~4 个 plutil）；仅允许后台 goroutine 调用。
 func buildScanTable() map[string]string {
-	var apps []string
-	for _, dir := range appDirs() {
-		apps = append(apps, listApps(dir)...)
-	}
-
-	type result struct{ id, path string }
-	jobs := make(chan string)
-	results := make(chan result, len(apps))
-	var wg sync.WaitGroup
-	for i := 0; i < runtime.NumCPU(); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for p := range jobs {
-				if id := bundleIDOf(p); id != "" {
-					results <- result{id, p}
-				}
-			}
-		}()
-	}
-	for _, p := range apps {
-		jobs <- p
-	}
-	close(jobs)
-	wg.Wait()
-	close(results)
-
-	m := make(map[string]string, len(apps))
-	for r := range results {
-		if _, exists := m[r.id]; !exists {
-			m[r.id] = r.path
-		}
-	}
-	return m
+	return projectTable(scanApps(appDirs()))
 }

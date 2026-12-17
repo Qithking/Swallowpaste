@@ -89,8 +89,11 @@ func main() {
 			Channel:    s.UpdateChannel,
 		})
 
-		// 预热应用图标扫描表：优先毫秒级读持久化 JSON，否则后台全盘扫描不阻塞主线程
-		appicon.Warmup()
+		// 启动统一预热（r160 立项）：一次全盘扫描同时建图标表与显示名/应用列表缓存，子进程峰值
+		// 较原双链减半；推迟到首次打开偏好设置会因 plutil 子进程风暴拖慢该窗口首帧（实测 ~1s）。
+		appicon.WarmupAll()
+		// openperf 取证构建（-tags openperf）的驱动安装，生产构建为空操作
+		ui.InstallOpenPerf(cx, panel)
 
 		// 启动剪贴板轮询器：有新条目入库后刷新面板列表；忽略回调（来源应用/生成器类型/内容正则）读最新名单
 		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource, panel.IgnoredTypes, panel.IgnoredContent, panel.Sensitive, panel.CheckIntervalMS)

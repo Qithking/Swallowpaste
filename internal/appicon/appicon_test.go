@@ -19,6 +19,29 @@ func TestCachePathRejectsTraversal(t *testing.T) {
 	}
 }
 
+// TestPrimeAndApps（r159）：Prime 回填两表与就绪语义、Apps 未就绪返回 nil 且返回拷贝。
+func TestPrimeAndApps(t *testing.T) {
+	oldNames, oldApps := namesTable, appsTable
+	defer func() { namesTable, appsTable = oldNames, oldApps }()
+	namesTable, appsTable = nil, nil // 重置前置：隔离 TestScanLocateApp 等真扫描测试的预热污染（审查 c1）
+	Prime(nil)
+	if Apps() != nil {
+		t.Fatal("空结果不应写入缓存")
+	}
+	Prime([]AppEntry{{BundleID: "com.test.app", Name: "测试应用"}})
+	apps := Apps()
+	if len(apps) != 1 || apps[0].BundleID != "com.test.app" {
+		t.Fatalf("Prime 后 Apps 应返回列表，实际 %v", apps)
+	}
+	if Name("com.test.app") != "测试应用" {
+		t.Fatalf("Prime 后 Name 应命中缓存，实际 %q", Name("com.test.app"))
+	}
+	apps[0].Name = "外部改写"
+	if Apps()[0].Name != "测试应用" {
+		t.Fatal("Apps 应返回拷贝，外部改写不应影响缓存")
+	}
+}
+
 func TestCachePathValid(t *testing.T) {
 	p, err := cachePath("com.apple.finder")
 	if err != nil {
