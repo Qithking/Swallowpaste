@@ -17,6 +17,14 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
+// maskSensitive 敏感条目打码展示：sensitive 时返回掩码，否则原样（能力扩展 15）。
+func maskSensitive(display string, sensitive bool) string {
+	if sensitive {
+		return clipboard.MaskText(display)
+	}
+	return display
+}
+
 // buildList 创建可滚动历史列表（规范 §6：行高 22pt，选中样式强调色 0.8 背景 + 白色前景圆角 4pt）。
 func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Item]) core.Node {
 	if p.listRef == nil {
@@ -140,6 +148,8 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 	if title == "" && it.Kind == history.KindImage {
 		title = fmt.Sprintf("Image %dx%d", it.ImageW, it.ImageH)
 	}
+	// 敏感数据防护（能力扩展 15）：命中条目打码展示，不泄露明文
+	title = maskSensitive(title, it.Sensitive)
 
 	// 行内容禁止读取光标：颜色由 ItemStyleFunc 的 Color/Selected 子样式经继承原生切换，避免跨行悬停时全列表行内容重建闪动
 	children := []core.Node{
@@ -276,7 +286,7 @@ func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
 			Style: core.Style{Direction: core.Column, FlexGrow: 1, Gap: 2},
 			Children: []core.Node{
 				core.Text{
-					Content:  truncateTextHead(it.Text, mixedTextMaxChars),
+					Content:  maskSensitive(truncateTextHead(it.Text, mixedTextMaxChars), it.Sensitive),
 					MaxLines: 1,
 					Style:    core.Style{FontSize: 13},
 				},

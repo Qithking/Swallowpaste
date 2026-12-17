@@ -90,6 +90,20 @@ type Settings struct {
 	IgnoredPasteboardTypes []string `yaml:"ignored_pasteboard_types"`
 	// IgnoredPatterns 忽略内容正则清单（r139）：文本条目匹配文本、文件条目匹配全部路径，命中不入库。
 	IgnoredPatterns []string `yaml:"ignored_patterns"`
+
+	// ─── 敏感数据防护（能力扩展 15）───
+	// SensitiveEnabled 敏感数据防护总开关（默认关，用户主动启用）。
+	SensitiveEnabled bool `yaml:"sensitive_enabled"`
+	// SensitiveDrop 命中敏感规则时不记录（默认开，与 SensitiveMask 同时开启时丢弃优先）。
+	SensitiveDrop bool `yaml:"sensitive_drop"`
+	// SensitiveMask 命中敏感规则时打码展示（默认关）：入库但列表/预览以掩码渲染，复制默认仍写原文。
+	SensitiveMask bool `yaml:"sensitive_mask"`
+	// SensitiveMaskOnCopy 打码模式下复制也写掩码（默认关，仅 SensitiveMask 开启时生效）。
+	SensitiveMaskOnCopy bool `yaml:"sensitive_mask_on_copy"`
+	// SensitiveSourceApps 敏感来源应用名单：命中即视为敏感，独立于忽略来源名单。
+	SensitiveSourceApps []string `yaml:"sensitive_source_apps"`
+	// SensitiveRules 内置敏感特征规则启用集合（规则 id → 启用，默认全部启用）。
+	SensitiveRules map[string]bool `yaml:"sensitive_rules"`
 	// ClearHistoryOnQuit 退出时清除未置顶条目（默认关）。
 	ClearHistoryOnQuit bool `yaml:"clear_history_on_quit"`
 	// ClearHistoryDays 退出清除历史的天数阈值：清除超过 N 天的未置顶条目；0=全部清除（默认 1）。
@@ -137,6 +151,29 @@ func Default() Settings {
 		ClearHistoryDays: 1,
 		// 忽略剪贴板生成器类型默认清单（r139，对齐 Maccy）：瞬态类型不入库
 		IgnoredPasteboardTypes: []string{"de.petermaurer.TransientPasteboardType", "com.typeit4me.clipping"},
+
+		// 敏感数据防护默认值（能力扩展 15）：总开关默认关，启用后丢弃优先
+		SensitiveEnabled:    false,
+		SensitiveDrop:       true,
+		SensitiveMask:       false,
+		SensitiveMaskOnCopy: false,
+		// 预置常见密码管理器 bundle id 作为敏感来源默认名单
+		SensitiveSourceApps: []string{
+			"com.agilebits.onepassword",  // 1Password
+			"com.agilebits.onepassword7", // 1Password 7
+			"com.bitwarden.desktop",      // Bitwarden
+			"com.apple.keychain",         // 钥匙串（占位，按需维护）
+			"org.keepassxc.keepassxc",    // KeePassXC
+			"com.lastpass.LastPass",      // LastPass
+		},
+		// 内置特征规则默认全部启用（规则 id 与 clipboard.SensitiveRuleID* 常量一致）
+		SensitiveRules: map[string]bool{
+			"digits8":   true,
+			"hex32":     true,
+			"base64_20": true,
+			"keyword":   true,
+			"otp6":      true,
+		},
 	}
 }
 

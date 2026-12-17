@@ -42,6 +42,7 @@ type Item struct {
 	CopyCount  int
 	SourceApp  string // bundle identifier of source app
 	SourceName string // display name of source app
+	Sensitive  bool   // 敏感数据防护命中标记（能力扩展 15）：展示层打码渲染
 	CreatedAt  int64  // unix millis
 	UpdatedAt  int64  // unix millis
 }
@@ -171,6 +172,7 @@ func (s *Store) migrate() error {
 		copy_count  INTEGER NOT NULL DEFAULT 1,
 		source_app  TEXT,
 		source_name TEXT,
+		sensitive   INTEGER NOT NULL DEFAULT 0,
 		created_at  INTEGER,
 		updated_at  INTEGER
 	)`); err != nil {
@@ -179,6 +181,10 @@ func (s *Store) migrate() error {
 	// 迁移：旧库无 pin_key 列时补上
 	if !s.hasColumn("items", "pin_key") {
 		s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`)
+	}
+	// 迁移：旧库无 sensitive 列时补上（敏感数据防护标记）
+	if !s.hasColumn("items", "sensitive") {
+		s.db.Exec(`ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0`)
 	}
 	// 迁移：旧库无 file_paths 列时补上（多文件路径，\n 分隔）
 	if !s.hasColumn("items", "file_paths") {
@@ -354,14 +360,18 @@ func (s *Store) Record(it *Item) (int64, error) {
 	if ua == 0 {
 		ua = now
 	}
-	res, err := s.db.Exec(`INSERT INTO items (kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, copy_count, source_app, source_name, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)
+	sensitive := 0
+	if it.Sensitive {
+		sensitive = 1
+	}
+	res, err := s.db.Exec(`INSERT INTO items (kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, copy_count, source_app, source_name, sensitive, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?)
 		ON CONFLICT(hash) DO UPDATE SET
 			updated_at = excluded.updated_at,
 			copy_count = copy_count + 1`,
 		it.Kind, s.encStr(it.Text), s.encBytes(it.ImageData), it.ImageW, it.ImageH,
 		s.encStr(it.FilePath), s.encStr(joinPaths(it.Files)), it.FileSize,
-		s.encStr(it.Preview), it.Hash, s.encStr(it.SourceApp), s.encStr(it.SourceName), ca, ua)
+		s.encStr(it.Preview), it.Hash, s.encStr(it.SourceApp), s.encStr(it.SourceName), sensitive, ca, ua)
 	if err != nil {
 		return 0, err
 	}
@@ -390,12 +400,17 @@ func applyPinMeta(it *Item, pinned int, pinKey sql.NullString) {
 	it.PinKey = pinKey.String
 }
 
+// applySensitiveMeta 应用敏感标记（sensitive 为 scan 中转类型）。
+func applySensitiveMeta(it *Item, sensitive int) {
+	it.Sensitive = sensitive != 0
+}
+
 // List 返回至多 limit 条，置顶优先再按时间倒序。
 func (s *Store) List(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
@@ -405,17 +420,18 @@ func (s *Store) List(limit int) []Item {
 	var items []Item
 	for rows.Next() {
 		var it Item
-		var pinned int
+		var pinned, sensitive int
 		var pinKey sql.NullString
 		var text, image, filePath, filePaths, preview, sourceApp, sourceName []byte
 		if err := rows.Scan(&it.ID, &it.Kind, &text, &image, &it.ImageW, &it.ImageH,
 			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-			&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
 		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
 		it.ImageData = s.decBytes(image)
 		applyPinMeta(&it, pinned, pinKey)
+		applySensitiveMeta(&it, sensitive)
 		items = append(items, it)
 	}
 	return items
@@ -430,17 +446,19 @@ func (s *Store) Get(id int64) (Item, bool) {
 	var pinned int
 	var pinKey sql.NullString
 	var text, image, filePath, filePaths, preview, sourceApp, sourceName []byte
-	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+	var sensitive int
+	err := s.db.QueryRow(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items WHERE id = ?`, id).Scan(
 		&it.ID, &it.Kind, &text, &image, &it.ImageW, &it.ImageH,
 		&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-		&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt)
+		&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt)
 	if err != nil {
 		return Item{}, false
 	}
 	s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
 	it.ImageData = s.decBytes(image)
 	applyPinMeta(&it, pinned, pinKey)
+	applySensitiveMeta(&it, sensitive)
 	return it, true
 }
 
@@ -449,7 +467,7 @@ func (s *Store) ListMeta(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, created_at, updated_at
+	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
@@ -459,16 +477,17 @@ func (s *Store) ListMeta(limit int) []Item {
 	var items []Item
 	for rows.Next() {
 		var it Item
-		var pinned int
+		var pinned, sensitive int
 		var pinKey sql.NullString
 		var text, filePath, filePaths, preview, sourceApp, sourceName []byte
 		if err := rows.Scan(&it.ID, &it.Kind, &text, &it.ImageW, &it.ImageH,
 			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
-			&sourceApp, &sourceName, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			continue
 		}
 		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
 		applyPinMeta(&it, pinned, pinKey)
+		applySensitiveMeta(&it, sensitive)
 		items = append(items, it)
 	}
 	return items

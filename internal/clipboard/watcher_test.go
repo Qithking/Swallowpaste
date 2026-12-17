@@ -123,7 +123,7 @@ func TestStartPollerEventIngestDedup(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -157,7 +157,7 @@ func TestStartPollerPausedSkips(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
-		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil, nil, nil, nil, nil)
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, func() bool { return true }, nil, nil, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -187,7 +187,7 @@ func TestStartPollerIgnoreSourceSkips(t *testing.T) {
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
 		cx = scope
 		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil,
-			func(string) bool { return ignored.Load() }, nil, nil, nil)
+			func(string) bool { return ignored.Load() }, nil, nil, nil, nil)
 		return nil
 	})
 
@@ -213,5 +213,63 @@ func TestStartPollerIgnoreSourceSkips(t *testing.T) {
 	}
 	if items := store.List(10); len(items) != 1 || items[0].Text != "被忽略的内容" {
 		t.Fatalf("名单移除后应入库 1 条，got %+v", items)
+	}
+}
+
+// TestStartPollerSensitiveDrop 敏感命中且 Drop 处置时不入库（能力扩展 15）。
+func TestStartPollerSensitiveDrop(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil,
+			func(it history.Item) (bool, bool) { return true, true }, nil)
+		return nil
+	})
+
+	app.Post(func() { cx.SetClipboard("12345678") })
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 0 {
+		t.Fatalf("敏感 Drop 不应入库，recorded=%d", recorded)
+	}
+	if items := store.List(10); len(items) != 0 {
+		t.Fatalf("敏感 Drop 时 store 应为空，got %+v", items)
+	}
+}
+
+// TestStartPollerSensitiveMask 敏感命中且 Mask 处置时入库并带 Sensitive 标记（能力扩展 15）。
+func TestStartPollerSensitiveMask(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPoller(cx, settings.Settings{}, store, func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil,
+			func(it history.Item) (bool, bool) { return true, false }, nil)
+		return nil
+	})
+
+	app.Post(func() { cx.SetClipboard("12345678") })
+	app.Settle()
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("敏感 Mask 应入库一次，recorded=%d", recorded)
+	}
+	items := store.List(10)
+	if len(items) != 1 {
+		t.Fatalf("敏感 Mask 应入库 1 条，got %+v", items)
+	}
+	if !items[0].Sensitive {
+		t.Fatal("入库条目应带 Sensitive 标记")
 	}
 }

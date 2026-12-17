@@ -93,7 +93,7 @@ func main() {
 		appicon.Warmup()
 
 		// 启动剪贴板轮询器：有新条目入库后刷新面板列表；忽略回调（来源应用/生成器类型/内容正则）读最新名单
-		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource, panel.IgnoredTypes, panel.IgnoredContent, panel.CheckIntervalMS)
+		clipboard.StartPoller(cx, s, store, panel.Refresh, panel.Paused, panel.ConsumeIgnoreNext, panel.IgnoredSource, panel.IgnoredTypes, panel.IgnoredContent, panel.Sensitive, panel.CheckIntervalMS)
 
 		// 按系统外观选择托盘图标（初始值，后续由 WatchMenuIcon 监听主题变化自动更新）
 		icon := trayIconLight

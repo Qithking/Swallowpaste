@@ -3,6 +3,7 @@ package ui
 // 偏好设置面板回归测试（nsgo ui.Settings 单页分组卡片布局 + 带样式的 Switch/Select/Input），测试用 TestID 选择器断言交互。
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -565,5 +566,117 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 
 	if st.prefsWin.Closed() {
 		t.Fatal("主面板重建后设置窗口必须存活（窗口 scope 应挂应用根而非事件上下文）")
+	}
+}
+
+// ─── 敏感数据防护（能力扩展 15）───
+
+// newSensitiveTestState 构造带敏感配置的 PopupState（不启动 UI），供 Sensitive 回调单测。
+func newSensitiveTestState(s settings.Settings) *PopupState {
+	return &PopupState{s: s}
+}
+
+// TestPopupStateSensitiveDrop 命中敏感且 SensitiveDrop 开启时返回丢弃。
+func TestPopupStateSensitiveDrop(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    true,
+		SensitiveMask:    false,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("期望 hit=true drop=true，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveMask 命中敏感且仅 SensitiveMask 开启时返回打码入库。
+func TestPopupStateSensitiveMask(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    false,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || drop {
+		t.Fatalf("期望 hit=true drop=false，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveNoAction 两个动作开关都关闭时即使命中也不处置。
+func TestPopupStateSensitiveNoAction(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    false,
+		SensitiveMask:    false,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if hit || drop {
+		t.Fatalf("两个动作开关都关闭时应不处置（hit=false drop=false），得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveDisabled 总开关关闭时恒不处置。
+func TestPopupStateSensitiveDisabled(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: false,
+		SensitiveDrop:    true,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	if hit, _ := p.Sensitive(it); hit {
+		t.Fatal("总开关关闭时不应处置")
+	}
+}
+
+// TestPopupStateSensitiveSourceHit 来源应用命中敏感名单即处置。
+func TestPopupStateSensitiveSourceHit(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled:    true,
+		SensitiveDrop:       true,
+		SensitiveSourceApps: []string{"com.agilebits.onepassword"},
+	})
+	it := history.Item{Kind: history.KindText, Text: "hello", SourceApp: "com.agilebits.onepassword"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("来源命中应丢弃，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPopupStateSensitiveDropPriority Drop 与 Mask 同时开启时丢弃优先（方案 L51）。
+func TestPopupStateSensitiveDropPriority(t *testing.T) {
+	p := newSensitiveTestState(settings.Settings{
+		SensitiveEnabled: true,
+		SensitiveDrop:    true,
+		SensitiveMask:    true,
+	})
+	it := history.Item{Kind: history.KindText, Text: "12345678"}
+	hit, drop := p.Sensitive(it)
+	if !hit || !drop {
+		t.Fatalf("两动作同开时应丢弃优先，得到 hit=%v drop=%v", hit, drop)
+	}
+}
+
+// TestPrefsSensitiveSwitchesPersist 敏感 tab 开关点击后立即落盘（方案 L100）。
+func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
+		// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
+		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
+	})
+	before := settings.Load()
+	for _, id := range []string{"prefs-sensitive-enabled", "prefs-sensitive-drop", "prefs-sensitive-mask", "prefs-sensitive-mask-on-copy"} {
+		app.Press("id:" + id)
+	}
+	app.Settle()
+	got := settings.Load()
+	if got.SensitiveEnabled == before.SensitiveEnabled || got.SensitiveDrop == before.SensitiveDrop ||
+		got.SensitiveMask == before.SensitiveMask || got.SensitiveMaskOnCopy == before.SensitiveMaskOnCopy {
+		t.Fatalf("敏感开关点击后应逐项翻转落盘：before(enabled=%v drop=%v mask=%v maskOnCopy=%v) after(%v %v %v %v)",
+			before.SensitiveEnabled, before.SensitiveDrop, before.SensitiveMask, before.SensitiveMaskOnCopy,
+			got.SensitiveEnabled, got.SensitiveDrop, got.SensitiveMask, got.SensitiveMaskOnCopy)
 	}
 }

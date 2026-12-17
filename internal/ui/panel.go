@@ -77,6 +77,11 @@ func (pp *PopupPanel) IgnoredContent(it history.Item) bool {
 	return pp.state.IgnoredContent(it)
 }
 
+// Sensitive 报告条目是否命中敏感规则并给出处置动作（能力扩展 15）。
+func (pp *PopupPanel) Sensitive(it history.Item) (hit bool, drop bool) {
+	return pp.state.Sensitive(it)
+}
+
 // showAligned 显示面板：能取到托盘图标边界时优先左对齐，左边空间不够才右对齐；之前回退主显示器可见区域右上角锚点。
 func (pp *PopupPanel) showAligned() {
 	pp.state.showAligned()
@@ -264,6 +269,9 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
+	// 「显示原文」仅当前预览会话：面板重开即复位（能力扩展 15）
+	p.revealItemID = 0
+	p.previewReveal.Set(false)
 	if p.hint != nil {
 		p.hint.Set("")
 	}

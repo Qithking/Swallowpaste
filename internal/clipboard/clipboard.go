@@ -38,6 +38,7 @@ func (g *countGate) changed(count int64) bool {
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
 	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
+	sensitive func(it history.Item) (hit bool, drop bool),
 	intervalMS func() int) {
 	var mu sync.Mutex
 	lastHash := ""
@@ -98,13 +99,35 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 				return
 			}
 		}
-		// 记录变化时刻的前台应用快照（bundle id + 名称）供来源图标；多条目哈希串用于整体判重
-		hash := ""
-		for i := range got {
-			if src.ID != "" {
+		// 前台应用快照（bundle id + 名称）须先于敏感判定写入：来源命中依赖 SourceApp
+		if src.ID != "" {
+			for i := range got {
 				got[i].SourceApp = src.ID
 				got[i].SourceName = src.Name
 			}
+		}
+		// 敏感数据防护（能力扩展 15）：在忽略链之后、入库之前。命中后按动作处置：
+		// drop=true 丢弃该条目（不入库、不更新判重基线）；否则标记 Sensitive 入库（展示层打码）。
+		if sensitive != nil && len(got) > 0 {
+			kept := make([]history.Item, 0, len(got))
+			for i := range got {
+				hit, drop := sensitive(got[i])
+				if hit {
+					if drop {
+						continue
+					}
+					got[i].Sensitive = true
+				}
+				kept = append(kept, got[i])
+			}
+			got = kept
+			if len(got) == 0 {
+				return
+			}
+		}
+		// 多条目哈希串用于整体判重
+		hash := ""
+		for i := range got {
 			hash += got[i].Hash
 		}
 		mu.Lock()

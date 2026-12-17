@@ -133,6 +133,11 @@ type PopupState struct {
 	queue    []history.Item
 	queueSig *core.Signal[int]
 
+	// previewReveal 敏感条目「显示原文」临时切换（能力扩展 15）：仅当前预览会话有效，切条目重置
+	previewReveal *core.Signal[bool]
+	// revealItemID 上次 reveal 所属条目 ID：切条目时重置 previewReveal
+	revealItemID int64
+
 	// queueTaken/queueTakenAt 队列推进中暂存的条目与时间：写板或模拟键失败时回插队首防丢失（5 秒窗口防残留误回插）
 	queueTaken   *history.Item
 	queueTakenAt time.Time
@@ -285,6 +290,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, 1)
+	// 敏感条目「显示原文」临时切换（能力扩展 15）
+	state.previewReveal = core.NewSignal(cx, false)
 	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
@@ -942,7 +949,12 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 	}
 
 	// 无格式粘贴：剥离富文本格式（当前仅纯文本，直接复制）
-	p.cx.SetClipboard(target.Text)
+	// 敏感数据防护（能力扩展 15）：开启「复制也打码」时写掩码而非原文
+	text := target.Text
+	if target.Sensitive && p.s.SensitiveMask && p.s.SensitiveMaskOnCopy {
+		text = clipboard.MaskText(text)
+	}
+	p.cx.SetClipboard(text)
 	p.markCopied(target.ID)
 
 	if act == actionPaste || act == actionPasteWithoutFormatting {
@@ -1335,7 +1347,7 @@ func (p *PopupState) addIgnoredSourceApp(srcID string) {
 	}
 	p.s.IgnoredSourceApps = append(p.s.IgnoredSourceApps, srcID)
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 }
 
 // removeIgnoredSourceApp 从忽略名单移除来源应用并保存（设置页名单管理入口）。
@@ -1349,7 +1361,7 @@ func (p *PopupState) removeIgnoredSourceApp(srcID string) {
 	}
 	p.s.IgnoredSourceApps = list
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 }
 
 // removeIgnoredSourceAppAt 按索引删除忽略来源应用名单第 i 条（带边界保护，防重复点击越界 panic）。
@@ -1364,8 +1376,8 @@ func (p *PopupState) removeIgnoredSourceAppAt(i int) {
 	p.removeIgnoredSourceApp(id)
 }
 
-// saveIgnoredSource 保存忽略名单变更：p.s 就地已改，落盘后 bump 设置版本触发弹窗与设置页重建（无需 reloadSettings 全量重载）。
-func (p *PopupState) saveIgnoredSource() {
+// saveSettingsBump 就地改动落盘（忽略/敏感名单、规则开关共用）并 bump 设置版本信号触发弹窗与设置页重建（无需 reloadSettings 全量重载）。
+func (p *PopupState) saveSettingsBump() {
 	if err := settings.Save(p.s); err != nil {
 		return
 	}
@@ -1398,6 +1410,30 @@ func (p *PopupState) IgnoredContent(it history.Item) bool {
 	return clipboard.ContentMatches(it, p.patternsCache)
 }
 
+// Sensitive 报告条目是否命中敏感规则并给出处置动作（能力扩展 15）：丢弃优先（SensitiveDrop），否则打码入库；
+// 两动作开关都关闭时即使命中也不处置。供轮询器在忽略链之后、入库之前调用（并发同 IgnoredSource 加锁）。
+func (p *PopupState) Sensitive(it history.Item) (hit bool, drop bool) {
+	p.ignoreMu.Lock()
+	defer p.ignoreMu.Unlock()
+	cfg := clipboard.SensitiveConfig{
+		Enabled:      p.s.SensitiveEnabled,
+		SourceApps:   p.s.SensitiveSourceApps,
+		EnabledRules: p.s.SensitiveRules,
+	}
+	matched, _ := clipboard.SensitiveMatch(it, cfg)
+	if !matched {
+		return false, false
+	}
+	// 丢弃优先：SensitiveDrop 开启时丢弃；否则若 SensitiveMask 开启则打码入库；两者都关则不处置
+	if p.s.SensitiveDrop {
+		return true, true
+	}
+	if p.s.SensitiveMask {
+		return true, false
+	}
+	return false, false
+}
+
 // 忽略清单通用编辑（r139）：三清单（来源应用/生成器类型/正则）共用就地改 + 落盘 + bump 模式；重复或非法条目拒绝并返回错误供 UI 提示。
 
 // addToStringList 追加新条目：空值与重复拒绝。
@@ -1415,7 +1451,7 @@ func (p *PopupState) addToStringList(get func() []string, set func([]string), v 
 	}
 	set(append(get(), v))
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 	return nil
 }
 
@@ -1441,7 +1477,7 @@ func (p *PopupState) setStringListAt(get func() []string, set func([]string), i 
 	cp[i] = v
 	set(cp)
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 	return nil
 }
 
@@ -1456,7 +1492,7 @@ func (p *PopupState) removeStringListAt(get func() []string, set func([]string),
 	cp := append([]string(nil), list...)
 	set(append(cp[:i], cp[i+1:]...))
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 }
 
 // addIgnoredPasteboardType 追加生成器类型并保存（设置页忽略 tab 添加入口）。
@@ -1482,7 +1518,51 @@ func (p *PopupState) resetIgnoredSourceApps() {
 	p.ignoreMu.Lock()
 	p.s.IgnoredSourceApps = nil
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
+}
+
+// ─── 敏感数据防护名单与规则（能力扩展 15）───
+
+// addSensitiveSourceApp 把应用加入敏感来源名单并保存。
+func (p *PopupState) addSensitiveSourceApp(v string) error {
+	return p.addToStringList(func() []string { return p.s.SensitiveSourceApps }, func(l []string) { p.s.SensitiveSourceApps = l }, v)
+}
+
+// sensitiveSourceAppExists 报告应用是否已在敏感来源名单中（供应用选择对话框置灰）。
+func (p *PopupState) sensitiveSourceAppExists(id string) bool {
+	p.ignoreMu.Lock()
+	defer p.ignoreMu.Unlock()
+	for _, e := range p.s.SensitiveSourceApps {
+		if e == id {
+			return true
+		}
+	}
+	return false
+}
+
+// removeSensitiveSourceAppAt 按索引删除敏感来源名单第 i 条（带边界保护）。
+func (p *PopupState) removeSensitiveSourceAppAt(i int) {
+	p.removeStringListAt(func() []string { return p.s.SensitiveSourceApps },
+		func(l []string) { p.s.SensitiveSourceApps = l }, i)
+}
+
+// resetSensitiveSourceApps 恢复敏感来源默认名单（预置常见密码管理器）。
+func (p *PopupState) resetSensitiveSourceApps() {
+	p.ignoreMu.Lock()
+	p.s.SensitiveSourceApps = settings.Default().SensitiveSourceApps
+	p.ignoreMu.Unlock()
+	p.saveSettingsBump()
+}
+
+// setSensitiveRule 启用/禁用某条内置敏感特征规则并保存。
+func (p *PopupState) setSensitiveRule(id string, enabled bool) {
+	p.ignoreMu.Lock()
+	if p.s.SensitiveRules == nil {
+		p.s.SensitiveRules = settings.Default().SensitiveRules
+	}
+	p.s.SensitiveRules[id] = enabled
+	p.ignoreMu.Unlock()
+	p.saveSettingsBump()
 }
 
 // setIgnoredPasteboardType 行内编辑生成器类型清单第 i 条。
@@ -1497,7 +1577,7 @@ func (p *PopupState) resetIgnoredPasteboardTypes() {
 	p.ignoreMu.Lock()
 	p.s.IgnoredPasteboardTypes = def.IgnoredPasteboardTypes
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 }
 
 // addIgnoredPattern 追加正则并保存：先校验合法性。
@@ -1529,7 +1609,7 @@ func (p *PopupState) resetIgnoredPatterns() {
 	p.ignoreMu.Lock()
 	p.s.IgnoredPatterns = nil
 	p.ignoreMu.Unlock()
-	p.saveIgnoredSource()
+	p.saveSettingsBump()
 }
 
 // ─── 退出清理与排序/主题辅助 ───
