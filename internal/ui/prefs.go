@@ -2,7 +2,6 @@
 package ui
 
 import (
-	"log"
 	"runtime"
 	"strconv"
 	"strings"
@@ -180,7 +179,6 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 
 // openPreferences 打开「偏好设置」窗口。
 func (p *PopupState) openPreferences() {
-	startAll := time.Now() // bug-firstframe DEBUG START：取证后移除整段插桩
 	if showFront(p.prefsWin) {
 		return
 	}
@@ -194,29 +192,13 @@ func (p *PopupState) openPreferences() {
 	// 后台预热 bundle id → 应用显示名缓存（忽略应用列表行显示中文名用）
 	appicon.WarmNames()
 	prefs.probePastePermission()
-	preBuild := time.Now() // bug-firstframe
-	laidOut := false       // bug-firstframe
 	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
 		Height: 600,
 	}, func(cx *core.Scope) core.Node {
-		// bug-firstframe：外包打点层，取证后恢复为 return prefs.content(p)
-		n := prefs.content(p)
-		log.Printf("[bug-firstframe] content 构建 %dms", time.Since(preBuild).Milliseconds())
-		return core.View{
-			Style:    ui.FillRest,
-			Children: []core.Node{n},
-			OnLayout: func(b core.Bounds) {
-				if !laidOut {
-					laidOut = true
-					log.Printf("[bug-firstframe] Go 侧首次布局完成，距 content 构建 %dms", time.Since(preBuild).Milliseconds())
-				}
-			},
-		}
+		return prefs.content(p)
 	})
-	log.Printf("[bug-firstframe] OpenWindow 同步返回，入口起共 %dms", time.Since(startAll).Milliseconds())
-	// bug-firstframe DEBUG END
 	// 窗口关闭：置关闭标志通知后台探测退出，释放窗口作用域信号
 	p.prefsWin.OnClosing(scope, func(*core.WindowClosing) {
 		prefs.closed.Store(true)
