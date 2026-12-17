@@ -39,7 +39,7 @@ type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
 
-	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/about），重开窗口随新状态重置回通用
+	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/advanced），重开窗口随新状态重置回通用
 	tab *core.Signal[string]
 
 	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
@@ -975,7 +975,7 @@ func (ps *prefsState) pageNodes(p *PopupState, tabID string) []core.Node {
 	return nodes
 }
 
-// categories 偏好设置分类（通用/外观/存储/快捷键设置/关于）。
+// categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	generalGroups := []ui.SettingsGroup{
@@ -1024,32 +1024,33 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 		{
-			Title: "敏感数据防护",
-			// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则
+			Title: "关于",
+			// 原关于 tab 内容合并至通用（r151）：版本信息与更新控制
 			Items: []ui.SettingsItem{
 				{
-					ID:          "sensitive-enabled",
-					Title:       "敏感数据防护",
-					Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
-					Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
+					ID:          "version",
+					Title:       "Swallowpaste",
+					Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
+					Control:     verCtrl,
 				},
 				{
-					ID:          "sensitive-drop",
-					Title:       "不记录敏感内容",
-					Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
-					Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
+					ID:          "check-update",
+					Title:       "检查更新",
+					Description: "以 GitHub 最新发布为版本基准",
+					Control:     updCtrl,
 				},
 				{
-					ID:          "sensitive-mask",
-					Title:       "打码展示",
-					Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
-					Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
+					ID:      "check-for-updates",
+					Title:   "自动检查更新",
+					Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
 				},
 				{
-					ID:          "sensitive-mask-on-copy",
-					Title:       "复制也打码",
-					Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
-					Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
+					ID:    "update-channel",
+					Title: "更新通道",
+					Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
+						{Value: "github", Label: "GitHub 官网"},
+						{Value: "proxy", Label: "gh-proxy.com 代理"},
+					}, "更新通道"),
 				},
 			},
 		},
@@ -1196,36 +1197,37 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 		{
-			ID:    "about",
-			Title: "关于",
-			Icon:  lucide.Info,
+			ID:    "advanced",
+			Title: "高级",
+			Icon:  lucide.SlidersHorizontal,
 			Groups: []ui.SettingsGroup{
 				{
+					Title: "敏感数据防护",
+					// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
 					Items: []ui.SettingsItem{
 						{
-							ID:          "version",
-							Title:       "Swallowpaste",
-							Description: "macOS 剪贴板历史工具 · Copyright © 2026 thking",
-							Control:     verCtrl,
+							ID:          "sensitive-enabled",
+							Title:       "敏感数据防护",
+							Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
+							Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
 						},
 						{
-							ID:          "check-update",
-							Title:       "检查更新",
-							Description: "以 GitHub 最新发布为版本基准",
-							Control:     updCtrl,
+							ID:          "sensitive-drop",
+							Title:       "不记录敏感内容",
+							Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
+							Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
 						},
 						{
-							ID:      "check-for-updates",
-							Title:   "自动检查更新",
-							Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
+							ID:          "sensitive-mask",
+							Title:       "打码展示",
+							Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
+							Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
 						},
 						{
-							ID:    "update-channel",
-							Title: "更新通道",
-							Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
-								{Value: "github", Label: "GitHub 官网"},
-								{Value: "proxy", Label: "gh-proxy.com 代理"},
-							}, "更新通道"),
+							ID:          "sensitive-mask-on-copy",
+							Title:       "复制也打码",
+							Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
+							Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
 						},
 					},
 				},

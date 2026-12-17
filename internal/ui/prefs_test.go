@@ -48,7 +48,7 @@ func TestPrefsDefaultTabShowsGeneral(t *testing.T) {
 		"id:settings-appearance-theme",
 		"id:settings-storage-save-files",
 		"id:settings-shortcuts-hotkey",
-		"id:settings-about-check-update",
+		"id:settings-advanced-sensitive-enabled",
 	} {
 		if app.Exists(row) {
 			t.Fatalf("未选中的分类行不应显示：%s", row)
@@ -66,7 +66,9 @@ func TestPrefsTabSwitching(t *testing.T) {
 			"settings-general-launch-at-login", "settings-general-clear-history-on-quit",
 			"settings-general-clear-history-days", "settings-general-clear-system-clipboard",
 			"settings-general-paste-automatically", "settings-general-copy-as-plain-text",
-			"settings-general-paste-queue",
+			"settings-general-paste-queue", "settings-general-version",
+			"settings-general-check-update", "settings-general-check-for-updates",
+			"settings-general-update-channel",
 		},
 		"appearance": {
 			"settings-appearance-theme", "settings-appearance-menu-icon",
@@ -82,9 +84,9 @@ func TestPrefsTabSwitching(t *testing.T) {
 			"settings-shortcuts-delete-hotkey", "settings-shortcuts-preview-hotkey",
 			"settings-shortcuts-queue-hotkey",
 		},
-		"about": {
-			"settings-about-version", "settings-about-check-update",
-			"settings-about-check-for-updates", "settings-about-update-channel",
+		"advanced": {
+			"settings-advanced-sensitive-enabled", "settings-advanced-sensitive-drop",
+			"settings-advanced-sensitive-mask", "settings-advanced-sensitive-mask-on-copy",
 		},
 	}
 	for tab, rows := range tabRows {
@@ -659,7 +661,7 @@ func TestPopupStateSensitiveDropPriority(t *testing.T) {
 	}
 }
 
-// TestPrefsSensitiveSwitchesPersist 敏感 tab 开关点击后立即落盘（方案 L100）。
+// TestPrefsSensitiveSwitchesPersist 高级 tab 敏感开关点击后立即落盘（方案 L100）。
 func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
@@ -667,6 +669,8 @@ func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
 		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
 		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
 	})
+	app.Press("id:prefs-tab-advanced")
+	app.Settle()
 	before := settings.Load()
 	for _, id := range []string{"prefs-sensitive-enabled", "prefs-sensitive-drop", "prefs-sensitive-mask", "prefs-sensitive-mask-on-copy"} {
 		app.Press("id:" + id)
