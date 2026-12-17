@@ -285,15 +285,15 @@ func (ps *prefsState) probePastePermission() {
 	}()
 }
 
-// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点（10 轮 × 3 秒 + 每轮探测 ≤2 秒，上限约 50 秒防常驻）。
-// 窗口关闭时立即退出，避免后台轮询持有已关闭窗口的状态。
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出，不设固定轮数——
+// 系统设置里授权可能超过 50 秒，固定上限会漏掉晚完成授权的刷新（逻辑审查 2.9）。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer ps.pasteWatchRunning.Store(false)
-	for i := 0; i < 10; i++ {
+	for {
 		// 窗口已关闭：退出轮询
 		if ps.closed.Load() {
 			return
@@ -411,7 +411,8 @@ func (ps *prefsState) opsForSub(p *PopupState, sub string) ignoreOps {
 			add: func(v string) error {
 				return p.addToStringList(func() []string { return p.s.IgnoredSourceApps }, func(l []string) { p.s.IgnoredSourceApps = l }, v)
 			},
-			setAt: p.setIgnoredSourceAppAt, removeAt: func(i int) { p.removeIgnoredSourceApp(p.s.IgnoredSourceApps[i]) },
+			// 按索引删除（带边界保护）：双击/重复点击时 UI 尚未重建，直接索引旧列表会越界 panic 导致应用退出
+			setAt: p.setIgnoredSourceAppAt, removeAt: p.removeIgnoredSourceAppAt,
 			reset: p.resetIgnoredSourceApps, pickApps: true,
 		}
 	}
@@ -635,7 +636,13 @@ func (ps *prefsState) ignoreCommit(ops ignoreOps, key string, i int) {
 	if !ok {
 		return
 	}
-	if v == ops.items()[i] {
+	// 行已被删除后草稿仍残留时旧闭包可能触发：越界保护并清草稿
+	items := ops.items()
+	if i < 0 || i >= len(items) {
+		delete(ps.ignoreDrafts, key)
+		return
+	}
+	if v == items[i] {
 		delete(ps.ignoreDrafts, key)
 		return
 	}

@@ -177,8 +177,6 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 			p.previewBody(it),
 			// 下：元数据（固定）
 			p.previewMeta(it),
-			// 条目编辑器 Dialog（规范 §8）：editor 非 nil 时渲染
-			p.buildEditorDialog(),
 		},
 	}
 }

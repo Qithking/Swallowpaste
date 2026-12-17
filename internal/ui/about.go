@@ -4,6 +4,7 @@ package ui
 import (
 	"log"
 	"os/exec"
+	"runtime"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -87,7 +88,7 @@ func (p *PopupState) openAbout() {
 				// GitHub 仓库链接
 				base.Button{
 					OnPress: func(core.PressEvent) {
-						_ = exec.Command("open", "https://github.com/Qithking/Swallowpaste").Start()
+						openURL("https://github.com/Qithking/Swallowpaste")
 					},
 					Style: core.Style{Padding: core.Symmetric(0, 0), Cursor: core.CursorPointer},
 					Children: []core.Node{
@@ -129,6 +130,20 @@ func (p *PopupState) aboutWarningRow() core.Node {
 		Content: warn,
 		Style:   core.Style{FontSize: 10, Color: core.RGBA(0xD9534F, 1), TextAlign: core.TextAlignCenter},
 	}
+}
+
+// openURL 跨平台打开外部链接（逻辑审查 2.10）：hardcode "open" 只在 macOS 可用，Windows/Linux 静默失败。
+func openURL(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		cmd = exec.Command("open", url)
+	}
+	_ = cmd.Start()
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。

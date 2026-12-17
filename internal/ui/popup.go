@@ -172,9 +172,6 @@ type PopupState struct {
 	// storeClosed 数据库已关闭标记：quitCleanup 多次调用时只关闭一次
 	storeClosed bool
 
-	// 条目编辑器状态（规范 §8）：非 nil 时编辑器 Dialog 打开
-	editor *editorState
-
 	// 暂停状态（规范 §3）：ignoreEvents 开启时图标呈禁用态
 	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
@@ -1232,13 +1229,15 @@ func (p *PopupState) batchCopySelected(cx *core.Scope) {
 		return
 	}
 	newItem := clipboard.BuildItem(strings.Join(parts, "\n"))
+	// 先写板后入库：入库前 ID=0，performAction 的 markCopied 守卫跳过计数——Record 自带 try_count=1，避免双计数（逻辑审查 2.2）
+	p.performAction(cx, &newItem, actionCopy)
 	id, err := p.store.Record(&newItem)
 	if err != nil {
+		p.reportStoreErr("保存拼接条目", err)
 		return
 	}
 	newItem.ID = id
 	p.refresh()
-	p.performAction(cx, &newItem, actionCopy)
 	p.search.Set("")
 	if skipped := len(items) - len(parts); skipped > 0 {
 		p.hint.Set(fmt.Sprintf("已拼接 %d 条文本，跳过 %d 条非文本", len(parts), skipped))
@@ -1351,6 +1350,18 @@ func (p *PopupState) removeIgnoredSourceApp(srcID string) {
 	p.s.IgnoredSourceApps = list
 	p.ignoreMu.Unlock()
 	p.saveIgnoredSource()
+}
+
+// removeIgnoredSourceAppAt 按索引删除忽略来源应用名单第 i 条（带边界保护，防重复点击越界 panic）。
+func (p *PopupState) removeIgnoredSourceAppAt(i int) {
+	p.ignoreMu.Lock()
+	if i < 0 || i >= len(p.s.IgnoredSourceApps) {
+		p.ignoreMu.Unlock()
+		return
+	}
+	id := p.s.IgnoredSourceApps[i]
+	p.ignoreMu.Unlock()
+	p.removeIgnoredSourceApp(id)
 }
 
 // saveIgnoredSource 保存忽略名单变更：p.s 就地已改，落盘后 bump 设置版本触发弹窗与设置页重建（无需 reloadSettings 全量重载）。

@@ -260,14 +260,13 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 	p.autoCheckUpdate()
 }
 
-// resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起、编辑器关闭；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。
+// resetForShow 面板每次显示时把展开状态重置为初始状态：搜索词清空、预览收起；先于 showAligned 执行（预览收起后 panelMetrics 按主列宽重摆锚点）。
 func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
 	if p.hint != nil {
 		p.hint.Set("")
 	}
-	p.closeEditor()
 	// 主循环内取 items 快照再传参（r105 竞态修复：后台 goroutine 不读响应式 Signal）
 	items := p.items.Get()
 	// 复位预载取消标记（r103 H1）后启动预载：异步限流，滚动直接命中缓存不再读盘空白
@@ -353,19 +352,19 @@ func (p *PopupState) buildResizeHandle() core.Node {
 				p.dragStartPage = p.dragY(e)
 				// 重置节流：新会话首个 Changed 立即生效
 				p.drag.last = time.Time{}
-		case core.GestureChanged:
-			// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
-			if p.drag.fire(time.Now()) {
+			case core.GestureChanged:
+				// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
+				if p.drag.fire(time.Now()) {
+					p.panelH.Set(p.targetH(e))
+				}
+			case core.GestureEnded:
 				p.panelH.Set(p.targetH(e))
+				p.s.PopupHeight = p.panelH.Get()
+				if err := settings.Save(p.s); err != nil {
+					log.Printf("保存面板高度失败: %v", err)
+				}
 			}
-		case core.GestureEnded:
-			p.panelH.Set(p.targetH(e))
-			p.s.PopupHeight = p.panelH.Get()
-			if err := settings.Save(p.s); err != nil {
-				log.Printf("保存面板高度失败: %v", err)
-			}
-		}
-	},
+		},
 		Children: []core.Node{
 			core.View{Style: core.Style{
 				Width:        core.Pt(36),

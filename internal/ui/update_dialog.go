@@ -215,7 +215,7 @@ func (p *PopupState) startDownload() {
 			if ctx.Err() != nil {
 				return
 			}
-			cancel() // 释放 WithCancel 资源（下载正常结束）
+			cancel()        // 释放 WithCancel 资源（下载正常结束）
 			ud.cancel = nil // 清除取消标记
 			if err != nil {
 				ud.phase.Set(phaseError)

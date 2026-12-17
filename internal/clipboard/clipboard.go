@@ -5,11 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -313,18 +311,29 @@ func foldEqualRune(a, b rune) bool {
 	return false
 }
 
-// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感，免分配，r100 L3）。
-// i 按 rune 边界推进；窗口切片切断多字节字符时 EqualFold 必然不等（无假阳性），正确匹配位置从 rune 边界可达。
+// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感），滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）。
+// 按 rune 而非字节窗口切片：EqualFold 两侧 UTF-8 字节长度可能不同（如 KELVIN SIGN 与 'k' 折叠相等），截断窗口会漏匹配。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
 	}
-	for i := 0; i+len(sub) <= len(s); {
-		if strings.EqualFold(s[i:i+len(sub)], sub) {
+	subRunes := []rune(sub)
+	nr := len(subRunes)
+	sRunes := []rune(s)
+	if nr > len(sRunes) {
+		return false
+	}
+	for i := 0; i+nr <= len(sRunes); i++ {
+		ok := true
+		for j := 0; j < nr; j++ {
+			if !foldEqualRune(sRunes[i+j], subRunes[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
 			return true
 		}
-		_, size := utf8.DecodeRuneInString(s[i:])
-		i += size
 	}
 	return false
 }

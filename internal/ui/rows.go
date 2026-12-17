@@ -471,8 +471,8 @@ func (p *PopupState) imageData(it history.Item) []byte {
 // sourceIcon 返回来源应用图标节点（16pt）；设置关闭返回 nil；找不到图标返回默认占位图标使行左缘对齐。
 // 缓存未命中时触发异步加载（WarmPNG），完成后经 iconBump 信号刷新；渲染路径绝不执行子进程。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
-	p.iconReady.Get()  // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
-	p.iconBump.Get()   // 跟踪读取：单应用图标异步加载完成时触发行重渲染
+	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
+	p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时触发行重渲染
 	if !p.s.ShowAppIcons {
 		return nil
 	}
