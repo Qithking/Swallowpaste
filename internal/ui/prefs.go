@@ -63,6 +63,7 @@ type prefsState struct {
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
 	checkForUpdatesAuto  *core.Signal[bool]
+	updateTrack          *core.Signal[string]
 	updateChannel        *core.Signal[string]
 	clearHistoryOnQuit   *core.Signal[bool]
 	clearHistoryDays     *core.Signal[string]
@@ -148,6 +149,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
 		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
+		updateTrack:          str(s.UpdateTrack),
 		updateChannel:        str(s.UpdateChannel),
 		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
 		clearHistoryDays:     str(strconv.Itoa(s.ClearHistoryDays)),
@@ -1102,6 +1104,14 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 					Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
 				},
 				{
+					ID:    "update-track",
+					Title: "更新版本",
+					Control: ps.selectControl(ps.updateTrack, []ui.Option[string]{
+						{Value: "stable", Label: "稳定版"},
+						{Value: "beta", Label: "测试版"},
+					}, "更新版本"),
+				},
+				{
 					ID:    "update-channel",
 					Title: "更新通道",
 					Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
@@ -1438,6 +1448,7 @@ func (ps *prefsState) save(p *PopupState) {
 	// 通用
 	s.LaunchAtLogin = ps.launchAtLogin.Get()
 	s.CheckForUpdatesAuto = ps.checkForUpdatesAuto.Get()
+	s.UpdateTrack = ps.updateTrack.Get()
 	s.UpdateChannel = ps.updateChannel.Get()
 	s.ClearHistoryOnQuit = ps.clearHistoryOnQuit.Get()
 	// 清除天数：非法或负数保留原值（0=全部清除）

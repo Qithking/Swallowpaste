@@ -219,7 +219,7 @@ func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 		st = newUpdateTestPopupState(cx)
 		st.store = history.OpenStore(20)
 		// 模拟 app.go 启动注入：Checker 按启动时刻的通道（github）创建
-		st.updater = &updater.Updater{Checker: updater.NewChecker("github"), Channel: "github"}
+		st.updater = &updater.Updater{Checker: updater.NewChecker("github", "stable"), Channel: "github"}
 		return core.View{Children: []core.Node{}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Settle()

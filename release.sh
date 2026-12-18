@@ -312,11 +312,10 @@ create_beta_release() {
         echo_warning "远程不存在分支 ${branch}，将基于本地 $branch 发布"
     fi
 
-    # 测试版基于当前最新正式版本号推荐（与操作 2 口径一致）：
-    # 不限已合并进分支的 tag——分支与 main 分叉时 --merged 找不到 main 上的最新版（如 v0.1.13），会错误回退 nsgo.yaml 旧版本
+    # 测试版基于最新正式版 +1 推荐（与操作 2 的 patch+1 口径一致）：v0.1.15 → v0.1.16-beta.N
     base_tag=$(get_current_version)
-    if [ "$base_tag" != "v0.0.0" ]; then
-        base_version="${base_tag#v}"
+    if [[ "$base_tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+        base_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
     else
         base_version=$(get_app_version)
         echo_warning "无正式版本 tag，回退 nsgo.yaml 版本: $base_version"

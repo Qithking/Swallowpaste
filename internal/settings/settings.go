@@ -52,6 +52,8 @@ type Settings struct {
 	LaunchAtLogin bool `yaml:"launch_at_login"`
 	// CheckForUpdatesAuto 自动检查更新（默认开）。
 	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
+	// UpdateTrack 更新版本轨道：stable 稳定版（跳过 prerelease）/ beta 测试版（取最新 release，含 prerelease）。默认 stable。
+	UpdateTrack string `yaml:"update_track"`
 	// UpdateChannel 更新下载通道：github 直连 / proxy gh-proxy.com 代理（默认 github）。
 	UpdateChannel string `yaml:"update_channel"`
 	// PinHotkey 置顶快捷键（默认 ⌥P）。
@@ -130,6 +132,7 @@ func Default() Settings {
 
 		// §13.1 General 默认值
 		CheckForUpdatesAuto: true,
+		UpdateTrack:         "stable",
 		UpdateChannel:       "github",
 		PinHotkey:           "alt+p",
 		DeleteHotkey:        "alt+backspace",

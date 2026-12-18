@@ -63,20 +63,40 @@ type Updater struct {
 	Channel    string // github / proxy
 }
 
+// githubRelease GitHub API 返回的单条 release（/releases 和 /releases/latest 共用）。
+type githubRelease struct {
+	TagName    string `json:"tag_name"`
+	HTMLURL    string `json:"html_url"`
+	Body       string `json:"body"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name        string `json:"name"`
+		BrowserURL  string `json:"browser_download_url"`
+		Size        int64  `json:"size"`
+		ContentType string `json:"content_type"`
+	} `json:"assets"`
+}
+
 // githubChecker 直连 GitHub API 的检查器。
 type githubChecker struct {
 	apiURL string
+	track  string // stable / beta
 	client *http.Client
 }
 
-// NewChecker 创建默认 GitHub API 检查器。
-func NewChecker(channel string) Checker {
-	apiURL := "https://api.github.com/repos/Qithking/Swallowpaste/releases/latest"
+// NewChecker 创建默认 GitHub API 检查器。track 决定版本轨道：
+// stable 仅取最新非 prerelease；beta 取最新 release（含 prerelease）。
+func NewChecker(channel, track string) Checker {
+	apiURL := "https://api.github.com/repos/Qithking/Swallowpaste/releases"
 	if channel == "proxy" {
 		apiURL = "https://gh-proxy.com/" + apiURL
 	}
+	if track == "" {
+		track = "stable"
+	}
 	return &githubChecker{
 		apiURL: apiURL,
+		track:  track,
 		client: &http.Client{Timeout: 10 * time.Second},
 	}
 }
@@ -95,20 +115,51 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
 	}
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-		Body    string `json:"body"`
-		Assets  []struct {
-			Name        string `json:"name"`
-			BrowserURL  string `json:"browser_download_url"`
-			Size        int64  `json:"size"`
-			ContentType string `json:"content_type"`
-		} `json:"assets"`
+	// /releases 返回数组（按创建时间倒序），需按 track 过滤后取第一条
+	var rels []githubRelease
+	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
+		return nil, err
 	}
+	// 按 track 过滤：stable 跳过 prerelease，beta 取第一条（最新，含 prerelease）
+	for _, r := range rels {
+		if g.track == "stable" && r.Prerelease {
+			continue
+		}
+		return g.buildReleaseInfo(r)
+	}
+	// stable 通道在列表中未找到非 prerelease（分页限制内全为 beta）：
+	// 回退到 /releases/latest 端点，由 GitHub 服务端保证返回最新稳定版
+	if g.track == "stable" {
+		return g.checkLatest()
+	}
+	return nil, fmt.Errorf("没有符合当前版本轨道（%s）的 release", g.track)
+}
+
+// checkLatest 调用 /releases/latest 端点获取最新稳定版（stable 通道回退路径）。
+func (g *githubChecker) checkLatest() (*ReleaseInfo, error) {
+	latestURL := strings.TrimSuffix(g.apiURL, "/releases") + "/releases/latest"
+	req, err := http.NewRequest("GET", latestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("回退 /releases/latest 失败: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("回退 /releases/latest 返回 %d", resp.StatusCode)
+	}
+	var rel githubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
 		return nil, err
 	}
+	return g.buildReleaseInfo(rel)
+}
+
+// buildReleaseInfo 把 GitHub release 结构转为 ReleaseInfo，按通道前缀处理下载 URL。
+func (g *githubChecker) buildReleaseInfo(rel githubRelease) (*ReleaseInfo, error) {
 	if rel.TagName == "" {
 		return nil, fmt.Errorf("GitHub 返回的 tag_name 为空")
 	}
@@ -297,39 +348,70 @@ func verifySHA256(ctx context.Context, client *http.Client, downloadURL string, 
 	return nil
 }
 
-// NewerSemver 判断 latest 是否比 cur 更新（按点分段数字比较；相等或更旧返回 false）。
+// NewerSemver 判断 latest 是否比 cur 更新：先比主段数字，相同时 stable > beta（beta 间比序号）。
+// 完整排序：0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2；非 beta 预发布后缀按 beta.0 兜底。
 func NewerSemver(latest, cur string) bool {
-	l, c := semverParts(latest), semverParts(cur)
+	lv, cv := parseSemver(latest), parseSemver(cur)
+	// 先比较主版本号
 	for i := 0; i < 3; i++ {
-		if l[i] != c[i] {
-			return l[i] > c[i]
+		if lv.nums[i] != cv.nums[i] {
+			return lv.nums[i] > cv.nums[i]
 		}
 	}
-	return false
+	// 主版本号相同：stable 优先于 beta（beta 用户可升至正式版）；beta 之间比较序号
+	switch {
+	case !lv.isPre && cv.isPre:
+		return true
+	case lv.isPre && cv.isPre:
+		return lv.preNum > cv.preNum
+	default:
+		return false // latest 是 beta 或同为 stable → 不更新
+	}
 }
 
 // SemverParts 版本号拆为 [major, minor, patch]；缺段补 0，段内非数字后缀截断（如 3-beta → 3）。
+// 保留供外部调用（about.go 等仅需要主版本号的场景）。
 func SemverParts(v string) [3]int {
-	var out [3]int
-	for i, seg := range strings.Split(strings.TrimPrefix(v, "v"), ".") {
-		if i >= 3 {
-			break
-		}
-		if end := strings.IndexFunc(seg, func(r rune) bool { return r < '0' || r > '9' }); end >= 0 {
-			seg = seg[:end]
-		}
-		n, err := strconv.Atoi(seg)
-		if err != nil {
-			break
-		}
-		out[i] = n
-	}
-	return out
+	return parseSemver(v).nums
 }
 
 // semverParts 别名（内部调用）。
 func semverParts(v string) [3]int {
 	return SemverParts(v)
+}
+
+// semverInfo 解析后的版本信息。
+type semverInfo struct {
+	nums   [3]int // major, minor, patch
+	isPre  bool   // 是否预发布（带 - 后缀，beta/rc 等）
+	preNum int    // 预发布序号（-beta.N → N；其他后缀或无号时为 0）
+}
+
+// parseSemver 解析版本号：主段 [major,minor,patch] + 预发布信息（-beta.N 或其他后缀按 beta.0 兜底）。
+// 主段缺段补 0，段内非数字截断；beta 序号后多余尾巴忽略（如 beta.2-rc → 2）。
+func parseSemver(v string) semverInfo {
+	v = strings.TrimPrefix(v, "v")
+	var info semverInfo
+	if idx := strings.Index(v, "-"); idx >= 0 {
+		info.isPre = true
+		suf := v[idx+1:]
+		if j := strings.IndexByte(suf, '-'); j >= 0 {
+			suf = suf[:j]
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(suf, "beta.")); err == nil {
+			info.preNum = n
+		}
+		v = v[:idx]
+	}
+	segs := strings.Split(v, ".")
+	for i := 0; i < 3 && i < len(segs); i++ {
+		n, err := strconv.Atoi(segs[i])
+		if err != nil {
+			break
+		}
+		info.nums[i] = n
+	}
+	return info
 }
 
 // FormatProgress 把已下载/总字节数格式化为可读文本。

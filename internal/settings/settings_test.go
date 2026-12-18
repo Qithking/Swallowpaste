@@ -127,6 +127,9 @@ func TestDefaultAdvanced(t *testing.T) {
 	if s.UpdateChannel != "github" {
 		t.Errorf("expected UpdateChannel=github, got %q", s.UpdateChannel)
 	}
+	if s.UpdateTrack != "stable" {
+		t.Errorf("expected UpdateTrack=stable, got %q", s.UpdateTrack)
+	}
 	if s.PinHotkey != "alt+p" {
 		t.Errorf("expected PinHotkey=alt+p, got %q", s.PinHotkey)
 	}
@@ -182,6 +185,7 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	original.SortBy = "copy_count"
 	original.PinHotkey = "alt+x"
 	original.UpdateChannel = "proxy"
+	original.UpdateTrack = "beta"
 	original.Theme = "dark"
 	original.MenuIcon = "scissors"
 	original.ClearHistoryDays = 7
@@ -207,6 +211,9 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 	if loaded.UpdateChannel != "proxy" {
 		t.Errorf("expected UpdateChannel=proxy, got %q", loaded.UpdateChannel)
+	}
+	if loaded.UpdateTrack != "beta" {
+		t.Errorf("expected UpdateTrack=beta, got %q", loaded.UpdateTrack)
 	}
 	if loaded.Theme != "dark" {
 		t.Errorf("expected Theme=dark, got %q", loaded.Theme)

@@ -82,7 +82,7 @@ func main() {
 
 		// 注入更新器（检查/下载/安装/重启）
 		panel.SetUpdater(&updater.Updater{
-			Checker:    updater.NewChecker(s.UpdateChannel),
+			Checker:    updater.NewChecker(s.UpdateChannel, s.UpdateTrack),
 			Downloader: updater.NewDownloader(),
 			Installer:  updater.NewInstaller(),
 			Restarter:  updater.NewRestarter(),
