@@ -53,6 +53,7 @@ var (
 )
 
 // PopupState holds the UI state for the clipboard popup.
+// PopupState 持有它们的指针。当前保持平铺结构以避免大规模重构引入回归风险。
 type PopupState struct {
 	cx       *core.Scope
 	store    *history.Store
@@ -265,12 +266,6 @@ func themeAppearance(theme string) core.Appearance {
 }
 
 // ─── 面板高度拖动 ───
-
-// panelMinH/panelMaxH 面板高度可拖动区间（pt）：下限保证搜索框与几行列表可用；上限与 OpenPanel 的 Height 宽松上限一致。
-const (
-	panelMinH = 240
-	panelMaxH = 1000
-)
 
 // NewPopupPanel creates and opens (hidden) the popup panel.
 func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *PopupPanel {
@@ -820,9 +815,6 @@ func (p *PopupState) actionFor(m modifiers) action {
 	return actionNone
 }
 
-// skipNextPollWindow 是「点击复制自写内容」的跳过窗口：poller 在窗口内检测到的第一次剪贴板变化视为应用自写（跳过记录）；写入内容与剪贴板当前完全相同时标记不会立即被消费，超窗口自动失效避免吞掉下一次真正的外部复制。
-const skipNextPollWindow = time.Second
-
 // performAction 执行具体动作：复制 / 粘贴 / 无格式粘贴（按条目 Kind 分派：文件写文件引用、图片写 PNG 表示、文本写文本）。铁律「点击复制项重新复制到剪贴板且应用来源与原数据来源一致」：写入内容来自历史列表而非外部复制，先置 skipNextPoll 让轮询器跳过这次自写变化（不产生新条目、不覆盖原条目来源），写入失败撤销标志。使用 p.cx 持久 scope——Dynamic 重建后旧 scope 可能已 disposed，WriteClipboardItems/SetClipboard 会静默失败。
 func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act action) {
 	// 序列入队（r108 ⑧）：加入队列尾并刷新徽标，不写剪贴板、不触发轮询跳过
@@ -1261,7 +1253,7 @@ func (p *PopupState) batchCopySelected(cx *core.Scope) {
 	if skipped := len(items) - len(parts); skipped > 0 {
 		p.hint.Set(fmt.Sprintf("已拼接 %d 条文本，跳过 %d 条非文本", len(parts), skipped))
 		gen := p.batchHideGen // 记录当前代次
-		p.cx.AfterFunc(1200*time.Millisecond, func() {
+		p.cx.AfterFunc(batchHintDuration, func() {
 			if gen != p.batchHideGen {
 				return // 面板已被重新打开（代次变化）：不执行旧定时器的隐藏
 			}

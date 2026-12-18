@@ -35,8 +35,7 @@ var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 func pastePermDotSVG() *core.SVG { return pastePermDot }
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
-// debugPrefs 最近一次创建的偏好设置状态，供 openperf 取证钩子访问（生产无读方）
-var debugPrefs *prefsState
+// 注：debugPrefs 全局变量已移至 openperf_debug.go（仅 -tags openperf 构建编译），避免生产包泄漏状态。
 
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
@@ -46,11 +45,12 @@ type prefsState struct {
 	tab *core.Signal[string]
 
 	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
-	ignoreTab      *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
-	ignoreErr      *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
-	ignoreAddOpen  *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
-	ignoreAddDraft string               // 草稿行编辑缓冲（普通字段，OnChange 不触发重建避免焦点丢失）
-	ignoreDrafts   map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
+	ignoreTab          *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
+	ignoreErr          *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
+	ignoreAddOpen      *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
+	ignoreAddDraft     string               // 草稿行编辑缓冲（普通字段，OnChange 不触发重建避免焦点丢失）
+	ignoreAddCommitted bool                 // 草稿行提交标志（跨 Dynamic 重建共享，防止旧闭包 OnBlur 重复提交）
+	ignoreDrafts       map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
 
 	// ─── 选择应用对话框（r139）───
 	appPickerOpen   *core.Signal[bool]               // 对话框开关
@@ -212,7 +212,7 @@ func (p *PopupState) openPreferences() {
 	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	p.prefsScope = scope
 	prefs := newPrefsState(scope, settings.Load())
-	debugPrefs = prefs // 供 openperf 取证钩子访问（包级状态，避免侵入生产结构）
+	setDebugPrefs(prefs) // openperf 构建中赋值给全局变量，生产构建为空操作（见 openperf_debug.go / openperf_noop.go）
 	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
 	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
@@ -336,7 +336,15 @@ func (ps *prefsState) watchPastePermission() {
 			return
 		}
 	}
-	// 超时：重置为未授权状态，提示用户重新点击「去授权」
+	// 超时：最后一轮探测可能恰逢用户刚完成授权（3 秒间隔内），再探测一次避免误报未授权
+	if paste.Available() {
+		ps.cx.Post(func() {
+			if !ps.closed.Load() {
+				ps.pastePermitted.Set(pastePermGranted)
+			}
+		})
+		return
+	}
 	ps.cx.Post(func() {
 		if !ps.closed.Load() {
 			ps.pastePermitted.Set(pastePermDenied)
@@ -521,8 +529,13 @@ func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
 			},
 			Children: []core.Node{
 				ui.Button{Icon: lucide.Plus, Variant: ui.ButtonGhost, Label: "添加",
-					TestID:  "prefs-ignore-add",
-					OnPress: func() { ps.ignoreErr.Set(""); ps.ignoreAddDraft = ""; ps.ignoreAddOpen.Set(sub) }},
+					TestID: "prefs-ignore-add",
+					OnPress: func() {
+						ps.ignoreErr.Set("")
+						ps.ignoreAddDraft = ""
+						ps.ignoreAddCommitted = false
+						ps.ignoreAddOpen.Set(sub)
+					}},
 			},
 		}
 	}
@@ -619,26 +632,27 @@ func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int)
 	}
 }
 
-// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭草稿行、成功清草稿并保持开启支持连续添加、失败保留并提示。
+// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭、成功清草稿保持开启、失败保留并提示。
+// committed 存 prefsState 跨 Dynamic 重建共享防旧闭包重复提交（P4-5.4）；OnChange（新输入）时重置，OnSubmit 后的 OnBlur 不重复提交也不因空草稿关闭。
 func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
-	committed := false
 	commit := func() {
-		if committed {
+		if ps.ignoreAddCommitted {
 			return
 		}
-		committed = true
+		ps.ignoreAddCommitted = true
 		if strings.TrimSpace(ps.ignoreAddDraft) == "" {
 			ps.ignoreAddOpen.Set("") // 空草稿失焦：收起草稿行
 			return
 		}
 		if err := ops.add(ps.ignoreAddDraft); err != nil {
 			ps.ignoreErr.Set(err.Error()) // 保留草稿行供修正
-			committed = false
+			ps.ignoreAddCommitted = false
 			return
 		}
 		ps.ignoreAddDraft = ""
 		ps.ignoreErr.Set("")
-		// 保持草稿行开启，支持连续添加多条
+		// 不重置 ignoreAddCommitted：防止 OnSubmit 后的 OnBlur 再次触发 commit。
+		// 用户开始输入新内容时通过 OnChange 重置（见下）。
 	}
 	return core.View{
 		StyleFunc: func() core.Style {
@@ -647,7 +661,7 @@ func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
 		Children: []core.Node{
 			ui.Input{
 				Value:       func() string { return ps.ignoreAddDraft },
-				OnChange:    func(v string) { ps.ignoreAddDraft = v },
+				OnChange:    func(v string) { ps.ignoreAddDraft = v; ps.ignoreAddCommitted = false }, // 用户输入新内容时重置提交标志
 				OnSubmit:    func(string) { commit() },
 				OnBlur:      func() { commit() },
 				Placeholder: ops.placeholder,
@@ -1055,6 +1069,7 @@ func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
 }
 
 // categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
+// 主体为声明式设置项列表（数据而非逻辑），保持内联以方便全览设置面板结构。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	generalGroups := []ui.SettingsGroup{

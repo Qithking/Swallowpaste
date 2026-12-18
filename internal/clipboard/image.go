@@ -14,7 +14,8 @@ import (
 	_ "golang.org/x/image/tiff"
 )
 
-// maxStoredDim 入库图片最长边上限：列表缩略图只需数百像素，降采样以控制内存与数据库体积。
+// maxStoredDim 入库图片最长边上限（px）：512 覆盖 Retina 列表缩略图与预览列的充分分辨率，
+// 降采样控制内存与库体积（512×512 PNG 约 100-300KB vs 原图数 MB）。
 const maxStoredDim = 512
 
 // maxDecodeDim 解码前尺寸检查的上限：超过此尺寸的图片直接拒绝入库，

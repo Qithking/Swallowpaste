@@ -4,7 +4,9 @@ package clipboard
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -142,7 +144,9 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 
 		// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
 		for i := range got {
-			store.Record(&got[i])
+			if _, err := store.Record(&got[i]); err != nil {
+				log.Printf("[clipboard] 记录条目 %d/%d 失败: %v", i+1, len(got), err)
+			}
 		}
 		if onRecord != nil {
 			onRecord()
@@ -338,9 +342,16 @@ func foldEqualRune(a, b rune) bool {
 
 // foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感），滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）。
 // 按 rune 而非字节窗口切片：EqualFold 两侧 UTF-8 字节长度可能不同（如 KELVIN SIGN 与 'k' 折叠相等），截断窗口会漏匹配。
+//
+// 优化：对纯 ASCII 文本走快速路径 strings.Contains + strings.ToLower（内部用 SIMD 优化），
+// 非文本包含非 ASCII 字符时回退到逐 rune foldEqualRune 滑动窗口。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
+	}
+	// 快速路径：s 和 sub 均为纯 ASCII 时，ToLower + Contains 足够（ASCII fold = ToLower）
+	if isASCII(s) && isASCII(sub) {
+		return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 	}
 	subRunes := []rune(sub)
 	nr := len(subRunes)
@@ -361,4 +372,14 @@ func foldContains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// isASCII 报告 s 是否全部为 ASCII 字符（字节值 < 128）。
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
 }

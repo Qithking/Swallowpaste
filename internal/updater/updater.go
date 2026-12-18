@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -87,7 +88,8 @@ type githubChecker struct {
 	apiURL string
 	track  string // stable / beta
 	client *http.Client
-	etag   string // 上次响应的 ETag，用于 If-None-Match 请求头
+	etagMu sync.Mutex // 保护 etag：防重入约定外的并发调用（测试/未来多入口）不产生数据竞争
+	etag   string     // 上次响应的 ETag，用于 If-None-Match 请求头
 }
 
 // NewChecker 创建默认 GitHub API 检查器。track 决定版本轨道：
@@ -114,8 +116,11 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	// ETag 缓存：携带上次响应的 ETag，GitHub 返回 304 Not Modified 时不消耗 API 配额（P3-4.6 修复）
-	if g.etag != "" {
-		req.Header.Set("If-None-Match", g.etag)
+	g.etagMu.Lock()
+	lastETag := g.etag
+	g.etagMu.Unlock()
+	if lastETag != "" {
+		req.Header.Set("If-None-Match", lastETag)
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
@@ -131,7 +136,9 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	}
 	// 保存 ETag 供下次检查使用
 	if etag := resp.Header.Get("ETag"); etag != "" {
+		g.etagMu.Lock()
 		g.etag = etag
+		g.etagMu.Unlock()
 	}
 	// /releases 返回数组（按创建时间倒序），需按 track 过滤后取第一条
 	var rels []githubRelease

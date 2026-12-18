@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,19 +179,28 @@ func (s *Store) migrate() error {
 	)`); err != nil {
 		return err
 	}
-	// 迁移：旧库无 pin_key 列时补上
+	// 迁移：旧库无 pin_key 列时补上（失败即真实故障，仅记日志不中断后续迁移）
 	if !s.hasColumn("items", "pin_key") {
-		s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`)
+		if _, err := s.db.Exec(`ALTER TABLE items ADD COLUMN pin_key TEXT`); err != nil {
+			log.Printf("[history] 迁移 pin_key 列失败: %v", err)
+		}
 	}
 	// 迁移：旧库无 sensitive 列时补上（敏感数据防护标记）
 	if !s.hasColumn("items", "sensitive") {
-		s.db.Exec(`ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0`)
+		if _, err := s.db.Exec(`ALTER TABLE items ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0`); err != nil {
+			log.Printf("[history] 迁移 sensitive 列失败: %v", err)
+		}
 	}
 	// 迁移：旧库无 file_paths 列时补上（多文件路径，\n 分隔）
 	if !s.hasColumn("items", "file_paths") {
-		s.db.Exec(`ALTER TABLE items ADD COLUMN file_paths TEXT`)
+		if _, err := s.db.Exec(`ALTER TABLE items ADD COLUMN file_paths TEXT`); err != nil {
+			log.Printf("[history] 迁移 file_paths 列失败: %v", err)
+		}
 	}
-	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`)
+	// IF NOT EXISTS 已兜底索引已存在场景，失败即真实故障，仅记日志不中断迁移
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_items_updated ON items(pinned DESC, updated_at DESC)`); err != nil {
+		log.Printf("[history] 创建索引 idx_items_updated 失败: %v", err)
+	}
 	// 加密状态标记：未标记（旧明文库）时执行明文→密文迁移（幂等，中断可续）
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`); err != nil {
 		return err
@@ -235,7 +245,16 @@ func (s *Store) metaGet(k string) string {
 }
 
 func (s *Store) metaSet(k, v string) {
-	s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v)
+	// VACUUM goroutine 内调用时与主 goroutine 写操作并发，可能 SQLITE_BUSY：短暂重试兜底
+	for i := 0; i < 3; i++ {
+		if _, err := s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v); err == nil {
+			return
+		}
+		if i < 2 {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	log.Printf("[history] metaSet(%s) 重试 3 次仍失败", k)
 }
 
 // encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。

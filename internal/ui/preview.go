@@ -21,6 +21,8 @@ func (p *PopupState) preloadImages(items []history.Item) {
 	if p.preloadStop.Load() {
 		return
 	}
+	// 图片预载并发度：4 并发在 SSD 上足够（磁盘 IO 非瓶颈），同时限制 4 张图片同时解码
+	// 的内存峰值（单张 512×512 PNG 解码后约 1MB NRGBA，4 张约 4MB 可接受）。
 	sem := make(chan struct{}, 4)
 	for i := range items {
 		if p.preloadStop.Load() {
@@ -204,9 +206,6 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 		},
 	}
 }
-
-// previewChromeH 预览列固定占高估算（pt）：上下内边距 20 + 两处间距 16 + 工具栏一行 + 底部元数据 4 行。图片可用高 = 面板当前内容高 − 该值。
-const previewChromeH = 150
 
 // previewImageMaxH 预览图片高度上限（pt）：按面板当前内容高自适应，未实测回退 400；下限保底 60 避免极矮面板把图片压没。
 func (p *PopupState) previewImageMaxH() float64 {

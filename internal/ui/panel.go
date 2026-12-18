@@ -115,6 +115,7 @@ func (p *PopupState) showAligned() {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
 	if p.panel.Visible() {
+		// MoveTo/ShowAt 的 error 在此上下文无法恢复（面板已创建，位置计算失败无替代方案），安全忽略
 		_ = p.panel.MoveTo(anchor, place)
 	} else {
 		_ = p.panel.ShowAt(anchor, place)

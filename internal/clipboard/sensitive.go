@@ -5,6 +5,7 @@ package clipboard
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/thking/swallowpaste/internal/history"
 )
@@ -110,7 +111,7 @@ func MaskText(s string) string {
 	if s == "" {
 		return ""
 	}
-	n := len([]rune(s)) / 3
+	n := utf8.RuneCountInString(s) / 3
 	if n < 3 {
 		n = 3
 	}

@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/thking/swallowpaste/internal/history"
+	"github.com/thking/swallowpaste/internal/lru"
 )
 
 // FileURL 把本地绝对路径转为 file:// URL 字符串（百分号编码），即 public.file-url 表示的 UTF-8 字节内容。
@@ -337,75 +337,21 @@ const fileRefCacheMax = 256
 
 // fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）。
 // LRU 缓存，上限 fileRefCacheMax 条，超限淘汰最久未访问（P1-2.3 修复：原 sync.Map 无上限无清理）。
-var fileRefCache = newFileRefLRU(fileRefCacheMax)
-
-// fileRefLRU 线程安全的字符串 LRU 缓存：order 维护访问序（尾部最近），超上限淘汰头部最旧条目。
-type fileRefLRU struct {
-	mu      sync.Mutex
-	max     int
-	entries map[string]string
-	order   []string
-}
-
-// newFileRefLRU 创建上限为 max 的文件引用路径 LRU 缓存。
-func newFileRefLRU(max int) *fileRefLRU {
-	return &fileRefLRU{
-		max:     max,
-		entries: make(map[string]string),
-	}
-}
-
-// load 查询缓存，命中时刷新访问序并返回值与 true。
-func (c *fileRefLRU) load(key string) (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	v, ok := c.entries[key]
-	if !ok {
-		return "", false
-	}
-	c.touchLocked(key)
-	return v, true
-}
-
-// store 写入缓存，超上限时淘汰最久未访问的条目。
-func (c *fileRefLRU) store(key, val string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, exists := c.entries[key]; !exists {
-		c.order = append(c.order, key)
-	}
-	c.entries[key] = val
-	for len(c.entries) > c.max && len(c.order) > 0 {
-		oldest := c.order[0]
-		c.order = c.order[1:]
-		delete(c.entries, oldest)
-	}
-}
-
-// touchLocked 把 key 移到访问序尾部（调用方需持有 mu）。
-func (c *fileRefLRU) touchLocked(key string) {
-	for i, v := range c.order {
-		if v == key {
-			c.order = append(c.order[:i], c.order[i+1:]...)
-			c.order = append(c.order, key)
-			return
-		}
-	}
-}
+var fileRefCache = lru.New[string, string](fileRefCacheMax)
 
 // resolveFileReferencePathCached 解析文件引用路径并缓存；普通路径直接返回。
 func resolveFileReferencePathCached(path string) string {
 	if !strings.Contains(path, "/.file/id=") {
 		return path
 	}
-	if v, ok := fileRefCache.load(path); ok {
+	if v, ok := fileRefCache.Get(path); ok {
 		return v
 	}
 	real := resolveFileReferencePath(path)
 	if real == path || strings.Contains(real, "/.file/id=") {
 		real = "" // Foundation 未解析（或原样返回）视为失败
 	}
-	fileRefCache.store(path, real)
+	fileRefCache.Put(path, real)
 	return real
 }
 
