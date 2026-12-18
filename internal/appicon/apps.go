@@ -51,6 +51,14 @@ func WarmupAll() {
 }
 
 func warmAll() {
+	// 单飞：扫描期间占住图标表构建权，ensureTable 不会并发起第二链（双链 plutil 风暴会拖垮 CI/慢机扫描）
+	table.mu.Lock()
+	claim := table.m == nil && !table.loading
+	if claim {
+		table.loading = true
+	}
+	table.mu.Unlock()
+
 	list, tbl := warmScan()
 	if len(list) > 0 {
 		m := make(map[string]string, len(list))
@@ -72,10 +80,17 @@ func warmAll() {
 		namesLoading = false
 		namesMu.Unlock()
 	}
-	if len(tbl) > 0 && fillTable(tbl) {
-		return // darwin：同一次扫描的投影回填成功，免二次扫描
+	if !claim {
+		return // 未占到构建权：图标表已就绪或由后台链负责
 	}
-	ensureTable() // 非 darwin 或表已就绪/在构建：持久化命中/后台构建兜底
+	if len(tbl) > 0 {
+		fillTable(tbl) // 同一次扫描的投影直接落表，免二次扫描
+		return
+	}
+	// 扫描失败：释放构建权，交 ensureTable 兜底（持久化命中或可重试）
+	table.mu.Lock()
+	table.loading = false
+	table.mu.Unlock()
 }
 
 // SetNamesReadyCallback 注册表就绪回调（UI 刷新用）；已就绪时立即同步调用。
