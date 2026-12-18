@@ -285,7 +285,7 @@ func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Nod
 	}
 }
 
-// probePastePermission 后台探测粘贴可用性（macOS 探测辅助功能授权；Linux 检查 xdotool/ydotool 安装），更新状态信号；探测带 2 秒超时不卡 UI。
+// probePastePermission 后台探测粘贴可用性（macOS 探测辅助功能授权；Linux 检查 xdotool/ydotool 安装），更新状态信号；探测为进程内查询不卡 UI（P3-4.5 后 macOS 无子进程）。
 func (ps *prefsState) probePastePermission() {
 	// Windows 无需权限也无需外部工具，不显示指示器
 	if runtime.GOOS == "windows" {

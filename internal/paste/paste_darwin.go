@@ -3,24 +3,29 @@
 // macOS 实现：osascript 系统事件发送 ⌘V，需要用户授予辅助功能权限。
 package paste
 
-import (
-	"os/exec"
-	"time"
-)
+/*
+#cgo LDFLAGS: -framework ApplicationServices
+#include <ApplicationServices/ApplicationServices.h>
 
-// Available 报告当前进程是否已获得辅助功能权限（空键入探测，真实走辅助功能权限检查且无副作用；get name 类命令走的是自动化权限，与辅助功能独立不能作为判据）。
+// axIsTrusted 进程内查询辅助功能授权（prompt=false 不弹授权框，零子进程；P3-4.5）
+static bool axIsTrusted(void) {
+	CFStringRef key = kAXTrustedCheckOptionPrompt;
+	CFDictionaryRef opts = CFDictionaryCreate(kCFAllocatorDefault,
+		(const void **)&key, (const void **)&kCFBooleanFalse, 1,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	bool trusted = AXIsProcessTrustedWithOptions(opts);
+	CFRelease(opts);
+	return trusted;
+}
+*/
+import "C"
+
+import "os/exec"
+
+// Available 报告当前进程是否已获得辅助功能权限（AXIsProcessTrustedWithOptions 进程内查询，无副作用；
+// get name 类命令走的是自动化权限，与辅助功能独立不能作为判据）。
 func Available() bool {
-	// 用极短超时探测，避免未授权时弹窗卡顿
-	cmd := exec.Command("osascript", "-e", `tell application "System Events" to keystroke ""`)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Run() }()
-	select {
-	case err := <-done:
-		return err == nil
-	case <-time.After(2 * time.Second):
-		cmd.Process.Kill()
-		return false
-	}
+	return bool(C.axIsTrusted())
 }
 
 // Paste 向当前前台应用发送 ⌘V；调用前需确保目标内容已写入系统剪贴板。

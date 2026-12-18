@@ -167,7 +167,7 @@ func TestExtractWindowsFormats(t *testing.T) {
 	if !extractWindowsFormats("CF_DIB", dib24bpp(2, 2, false), &out) || len(out.PNGData) == 0 {
 		t.Error("CF_DIB 分发错误: PNGData 为空")
 	}
-	if _, img, err := image.Decode(bytes.NewReader(out.PNGData)); err != nil || img.Bounds().Dx() != 2 {
+	if img, _, err := image.Decode(bytes.NewReader(out.PNGData)); err != nil || img.Bounds().Dx() != 2 {
 		t.Errorf("CF_DIB 产物应可解码: %v", err)
 	}
 	// 无效 DIB：格式识别返回 true，但不产出 PNG
