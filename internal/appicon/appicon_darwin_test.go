@@ -64,6 +64,8 @@ waiting:
 		if len(data) > 0 {
 			break waiting
 		}
+		// 测试二进制无渲染链驱动 WarmPNG：miss 后主动触发异步生成（pngWarming 去重），r100 后 PNG 只读缓存
+		WarmPNG("com.apple.finder")
 		select {
 		case <-deadline:
 			t.Fatal("timeout waiting for icon resolution")
