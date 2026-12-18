@@ -83,6 +83,11 @@ jobs:
         shell: bash
         run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
 
+      - name: Run tests
+        # 平台测试补齐（P6-9.2）：windows tag 的平台测试在本 job 执行，失败即中止构建
+        shell: bash
+        run: go test ./... -count=1
+
       - name: Resolve version
         id: ver
         shell: bash
@@ -189,6 +194,10 @@ jobs:
 
       - name: Install nsgo CLI
         run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
+
+      - name: Run tests
+        # 平台测试补齐（P6-9.2）：linux tag 的平台测试在本 job 执行，失败即中止构建
+        run: go test ./... -count=1
 
       - name: Resolve version
         id: ver
