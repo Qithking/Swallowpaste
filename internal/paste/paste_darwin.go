@@ -1,31 +1,58 @@
 //go:build darwin
 
 // macOS 实现：osascript 系统事件发送 ⌘V，需要用户授予辅助功能权限。
+// nsgo 桌面构建强制 CGO_ENABLED=0，原生调用必须走 purego。
 package paste
 
-/*
-#cgo LDFLAGS: -framework ApplicationServices
-#include <ApplicationServices/ApplicationServices.h>
+import (
+	"os/exec"
+	"sync"
 
-// axIsTrusted 进程内查询辅助功能授权（prompt=false 不弹授权框，零子进程；P3-4.5）
-static bool axIsTrusted(void) {
-	CFStringRef key = kAXTrustedCheckOptionPrompt;
-	CFDictionaryRef opts = CFDictionaryCreate(kCFAllocatorDefault,
-		(const void **)&key, (const void **)&kCFBooleanFalse, 1,
-		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	bool trusted = AXIsProcessTrustedWithOptions(opts);
-	CFRelease(opts);
-	return trusted;
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+var ax struct {
+	once sync.Once
+	ok   bool
+	ask  func(options objc.ID) bool // AXIsProcessTrustedWithOptions
 }
-*/
-import "C"
 
-import "os/exec"
+func loadAX() bool {
+	ax.once.Do(func() {
+		lib, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		p, err := purego.Dlsym(lib, "AXIsProcessTrustedWithOptions")
+		if err != nil {
+			return
+		}
+		purego.RegisterFunc(&ax.ask, p)
+		ax.ok = true
+	})
+	return ax.ok
+}
+
+func sel(name string) objc.SEL  { return objc.RegisterName(name) }
+func class(n string) objc.ID    { return objc.ID(objc.GetClass(n)) }
+
+// axOptions 构造 {AXTrustedCheckOptionPrompt: false}，prompt=false 零弹窗查询。
+func axOptions() objc.ID {
+	b := append([]byte("AXTrustedCheckOptionPrompt"), 0)
+	key := class("NSString").Send(sel("alloc")).Send(sel("initWithUTF8String:"), &b[0])
+	defer key.Send(sel("release"))
+	no := class("NSNumber").Send(sel("numberWithBool:"), false)
+	return class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), no, key)
+}
 
 // Available 报告当前进程是否已获得辅助功能权限（AXIsProcessTrustedWithOptions 进程内查询，无副作用；
 // get name 类命令走的是自动化权限，与辅助功能独立不能作为判据）。
 func Available() bool {
-	return bool(C.axIsTrusted())
+	if !loadAX() {
+		return false
+	}
+	return ax.ask(axOptions())
 }
 
 // Paste 向当前前台应用发送 ⌘V；调用前需确保目标内容已写入系统剪贴板。
