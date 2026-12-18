@@ -90,13 +90,9 @@ func ensureTable() map[string]string {
 	return nil
 }
 
-// fillTable 图标表后台完成路径：置表、清构建标志并触发就绪回调，同时持久化；返回是否执行了回填（false=表已就绪或仍在构建）。
-func fillTable(m map[string]string) bool {
+// fillTable 后台构建完成路径：调用方持有构建权（warmAll 单飞或 ensureTable 后台链），无条件置表、清构建标志并触发就绪回调。
+func fillTable(m map[string]string) {
 	table.mu.Lock()
-	if table.m != nil || table.loading {
-		table.mu.Unlock()
-		return false
-	}
 	_ = saveScanTableTo(tableCachePath(), m)
 	table.m = m
 	table.loading = false
@@ -105,7 +101,6 @@ func fillTable(m map[string]string) bool {
 	if cb != nil {
 		cb()
 	}
-	return true
 }
 
 // SetReadyCallback 注册表就绪回调（UI 补画图标用）；表已就绪时立即同步调用 fn。
