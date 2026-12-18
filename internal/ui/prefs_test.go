@@ -23,6 +23,7 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 			cx:            cx,
 			s:             settings.Default(),
 			settingsSig:   core.NewSignal(cx, 1),
+			prefsSig:      core.NewSignal(cx, 1), // P7-8.1
 			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
 			search:        core.NewSignal(cx, ""),
 			hint:          core.NewSignal(cx, ""),

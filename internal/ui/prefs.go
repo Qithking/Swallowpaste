@@ -501,7 +501,7 @@ func (ps *prefsState) ignorePane(p *PopupState) core.Node {
 				Label:    "忽略规则小类",
 				TestID:   "prefs-ignore-tabs",
 			},
-			// 唯一列表区域：读 ignoreTab / settingsSig / ignoreErr / ignoreAddOpen，任一变化重建
+			// 唯一列表区域：读 ignoreTab / prefsSig / ignoreErr / ignoreAddOpen，任一变化重建
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				return ps.ignoreListCard(p, ps.ignoreTab.Get())
 			}),
@@ -511,7 +511,7 @@ func (ps *prefsState) ignorePane(p *PopupState) core.Node {
 
 // ignoreListCard 忽略清单卡片：统一列表行（已有条目=无边框 Input 行内编辑 + 行尾移除按钮；草稿行=带边框 Input）+ 底部按钮行（+ 添加 / 选择应用…；右 重置）+ 错误提示行。
 func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
-	p.settingsSig.Get() // 清单保存后重建
+	p.prefsSig.Get() // 清单保存后重建（P7-8.1：设置页专用信号）
 	subErr := ps.ignoreErr.Get()
 	addOpen := ps.ignoreAddOpen.Get() == sub
 	ops := ps.opsForSub(p, sub)

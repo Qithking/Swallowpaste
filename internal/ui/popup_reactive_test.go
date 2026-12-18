@@ -32,6 +32,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
 		s:             s,
 		settingsSig:   core.NewSignal(cx, 1),
+		prefsSig:      core.NewSignal(cx, 1), // P7-8.1：设置页专用信号
 		appearanceSig: core.NewSignal(cx, 1), // P7-8.1：外观信号
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
@@ -1665,6 +1666,35 @@ func TestIgnoredSourceAddRemove(t *testing.T) {
 	app.Settle()
 	if st.IgnoredSource("com.example.app") {
 		t.Fatal("移除后不应命中忽略名单")
+	}
+}
+
+// TestSettingsBumpScope（P7-8.1）：UI 结构/内容字段变化才 bump settingsSig 整树重建；后端行为字段仅 bump prefsSig。
+func TestSettingsBumpScope(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+	app.Post(func() { st.addIgnoredSourceApp("com.example.app") })
+	app.Settle()
+	if st.prefsSig.Get() != 2 {
+		t.Fatalf("后端字段落盘应 bump prefsSig 重建设置页, got %d", st.prefsSig.Get())
+	}
+	if st.settingsSig.Get() != 1 {
+		t.Fatalf("后端字段落盘不应触发主面板整树重建（settingsSig=%d）", st.settingsSig.Get())
+	}
+	// UI 结构字段（ShowFooter）：模拟生产 persistSettings 时序——盘上改值（内存 p.s 保持旧值）后 reloadSettings 比对出差异
+	app.Post(func() {
+		cur := settings.Load()
+		cur.ShowFooter = !cur.ShowFooter
+		if err := settings.Save(cur); err != nil {
+			t.Errorf("写盘失败: %v", err)
+		}
+		st.reloadSettings()
+	})
+	app.Settle()
+	if st.settingsSig.Get() != 2 {
+		t.Fatalf("UI 结构字段变化应触发主面板整树重建（settingsSig=%d）", st.settingsSig.Get())
+	}
+	if st.prefsSig.Get() != 3 {
+		t.Fatalf("reloadSettings 应同步 bump prefsSig, got %d", st.prefsSig.Get())
 	}
 }
 

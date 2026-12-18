@@ -189,8 +189,10 @@ type PopupState struct {
 	// drag 面板拖动把手的手势会话状态（P4-5.1 拆分为 popupDragState 子结构体）
 	drag popupDragState
 
-	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新（r132 ①改版本号计数：Settings 加切片字段后不再 comparable）
+	// 设置变更信号：UI 结构/内容字段变化后 Set 触发主面板重建（r132 ①改版本号计数：Settings 加切片字段后不再 comparable）
 	settingsSig *core.Signal[int]
+	// prefsSig 设置页专用重建信号（P7-8.1）：任意设置落盘后 bump，仅设置页 Dynamic 跟踪
+	prefsSig *core.Signal[int]
 	// appearanceSig 外观类设置变更信号（P7-8.1）：外观字段变化时递增，供样式级响应更新（见 reloadSettings）。
 	appearanceSig *core.Signal[int]
 
@@ -278,7 +280,7 @@ func (p *PopupState) reloadSettings() {
 		p.registerHotkeys(p.cx)
 	}
 	// P7-8.1：外观字段变化时额外触发 appearanceSig 供样式级响应更新（衬底色等）；
-	// settingsSig 仍无条件 bump（整树重建保留），外观按区域重建为 §8.1 遗留项。
+	// settingsSig 收窄为仅 UI 结构/内容字段变化时 bump，其余字段由外观 restyle 或副作用直接生效。
 	if p.appearanceSig != nil && (old.Theme != p.s.Theme || old.PanelOpacity != p.s.PanelOpacity ||
 		old.MenuIcon != p.s.MenuIcon || old.ImageHeight != p.s.ImageHeight ||
 		old.PopupWidth != p.s.PopupWidth || old.PopupHeight != p.s.PopupHeight ||
@@ -286,7 +288,15 @@ func (p *PopupState) reloadSettings() {
 		old.ShowAppIcons != p.s.ShowAppIcons) {
 		p.appearanceSig.Set(p.appearanceSig.Get() + 1)
 	}
-	p.settingsSig.Set(p.settingsSig.Get() + 1)
+	// UI 结构/内容字段：主面板 Dynamic/渲染闭包读取的设置字段，变化才触发整树重建（P7-8.1）
+	if old.SearchMode != p.s.SearchMode || old.SortBy != p.s.SortBy ||
+		old.PasteQueue != p.s.PasteQueue || old.ShowTitle != p.s.ShowTitle ||
+		old.ShowFooter != p.s.ShowFooter || old.ShowAppIcons != p.s.ShowAppIcons ||
+		old.ImageHeight != p.s.ImageHeight || old.PopupWidth != p.s.PopupWidth ||
+		old.PopupHeight != p.s.PopupHeight {
+		p.settingsSig.Set(p.settingsSig.Get() + 1)
+	}
+	p.prefsSig.Set(p.prefsSig.Get() + 1)
 	p.refresh()
 }
 
@@ -327,6 +337,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, 1)
+	// 设置页专用重建信号（P7-8.1）
+	state.prefsSig = core.NewSignal(cx, 1)
 	// 外观类设置变更信号（P7-8.1）
 	state.appearanceSig = core.NewSignal(cx, 1)
 	// 敏感条目「显示原文」临时切换（能力扩展 15）
@@ -1421,12 +1433,12 @@ func (p *PopupState) removeIgnoredSourceAppAt(i int) {
 	p.removeIgnoredSourceApp(id)
 }
 
-// saveSettingsBump 就地改动落盘（忽略/敏感名单、规则开关共用）并 bump 设置版本信号触发弹窗与设置页重建（无需 reloadSettings 全量重载）。
+// saveSettingsBump 就地改动落盘（忽略/敏感名单、规则开关共用）并 bump prefsSig 重建设置页清单区域；这些字段均为后端行为消费，无主面板渲染依赖，不触发整树重建（P7-8.1）。
 func (p *PopupState) saveSettingsBump() {
 	if err := settings.Save(p.s); err != nil {
 		return
 	}
-	p.settingsSig.Set(p.settingsSig.Get() + 1)
+	p.prefsSig.Set(p.prefsSig.Get() + 1)
 }
 
 // ─── 忽略生成器类型与内容正则（r139）───
