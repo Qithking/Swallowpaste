@@ -83,7 +83,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
-	settleFor(app, func() bool { return st.updateDialog != nil })
+	settleFor(app, func() bool { return st.update.dialog != nil })
 
 	// 检查更新发现新版本会自动弹对话框（现有行为）——先关掉，再专门验证结果行点击
 	app.Post(func() { st.closeUpdateDialog() })
@@ -92,7 +92,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	app.Press("id:updateResult")
 	app.Settle()
 
-	if st.updateDialog == nil {
+	if st.update.dialog == nil {
 		t.Fatal("点击结果行应重新打开更新窗口")
 	}
 }
@@ -130,7 +130,7 @@ func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
-	settleFor(app, func() bool { return st.updateDialog != nil })
+	settleFor(app, func() bool { return st.update.dialog != nil })
 
 	if st.updResult.Get().Version != "v0.1.3" {
 		t.Fatalf("内嵌版本后检查更新应发现新版本, got %+v", st.updResult.Get())
@@ -157,7 +157,7 @@ func TestAutoCheckOnPanelShown(t *testing.T) {
 	if st.updResult.Get().Version != "v0.1.3" {
 		t.Fatalf("自动检查应记录新版本号, got %+v", st.updResult.Get())
 	}
-	if st.updateDialog != nil {
+	if st.update.dialog != nil {
 		t.Fatal("自动检查发现新版本不应直接弹独立更新窗口（会收起主面板）")
 	}
 	if app.Exists("text:检查中…") {
@@ -202,7 +202,7 @@ func TestFooterUpdateBadge(t *testing.T) {
 	app.Press("id:footerUpdateBadge")
 	app.Settle()
 
-	if st.updateDialog == nil {
+	if st.update.dialog == nil {
 		t.Fatal("点击版本号 badge 应打开更新窗口")
 	}
 }

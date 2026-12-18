@@ -52,8 +52,63 @@ var (
 	accentRadius = core.Points(4)           // 选中圆角 4pt
 )
 
+// popupDragState 面板拖动把手的手势会话状态：起点快照 + 节流器 + 方向标记。
+// 仅在 panel.go 的 buildResizeHandle/dragY/dragDeltaY/targetH 中引用。
+type popupDragState struct {
+	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度。任何随面板高度移动的参照系都会反馈振荡。
+	startPage float64
+	startH    float64
+	// placeTop 拖拽会话内的方向快照：GestureBegan 时从 expandTop 取值，会话内固定
+	placeTop bool
+	// throttle 拖动节流器：GestureChanged 按间隔放行 Set
+	throttle dragThrottle
+}
+
+// popupQueueState 序列粘贴队列状态：队内条目 + 信号 + 推进中暂存。
+// 仅在 popup.go 的 queue* 方法中引用。
+type popupQueueState struct {
+	// queue 队内条目（仅主循环访问）
+	items []history.Item
+	// sig 剩余条数信号供页脚徽标跟踪刷新
+	sig *core.Signal[int]
+	// taken/takenAt 队列推进中暂存的条目与时间：写板或模拟键失败时回插队首防丢失（5 秒窗口防残留误回插）
+	taken   *history.Item
+	takenAt time.Time
+}
+
+// popupUpdateState 更新窗口状态：更新对话/窗口生命周期与代次管理。
+// 仅在 update_dialog.go 中引用（P4-5.1 拆分）。
+type popupUpdateState struct {
+	// dialog 更新窗口状态（非 nil 时窗口已打开）
+	dialog *updateDialogState
+	// win 独立更新窗口
+	win *core.Window
+	// sig 跟踪窗口状态建立/销毁，驱动更新窗口内容重渲染
+	sig *core.Signal[bool]
+	// gen 窗口代次：窗口重建后递增，丢弃旧窗口下载 goroutine 的过期回调
+	gen int
+	// scope 窗口内容作用域（关闭时释放信号）
+	scope *core.Scope
+}
+
+// popupImageState 图片缓存与预载状态：图片二进制就绪 bump 信号、去抖定时器、显示代次、LRU 缓存。
+// 在 rows.go / preview.go / panel.go / popup.go 中引用（P4-5.1 拆分）。
+type popupImageState struct {
+	// bump 图片二进制就绪 bump 计数：图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
+	bump *core.Signal[int]
+	// pendingBump/bumpTimer 图片就绪去抖（r100 H2）：主循环内累计，100ms 窗口统一 bump 一次
+	pendingBump int
+	bumpTimer   *time.Timer
+	// bumpGen 面板显示代次：隐藏后递增，丢弃隐藏前的延迟图片 bump
+	bumpGen int
+	// cache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
+	cache *imageCache
+}
+
 // PopupState holds the UI state for the clipboard popup.
-// PopupState 持有它们的指针。当前保持平铺结构以避免大规模重构引入回归风险。
+//
+// 设计改进备注（P4-5.1）：结构体按职责拆分为子结构体——drag（拖动会话状态）、
+// queue（序列粘贴队列）和 update（更新窗口状态）已拆出，后续迭代可继续拆分 ignoreState 等。
 type PopupState struct {
 	cx       *core.Scope
 	store    *history.Store
@@ -79,20 +134,14 @@ type PopupState struct {
 	// updater 更新器实例（检查/下载/安装/重启），由 app.go 注入
 	updater *updater.Updater
 
-	// updateDialog 更新窗口状态（非 nil 时窗口已打开），updateWin 为独立更新窗口；
-	// updateDialogSig 跟踪窗口状态建立/销毁，驱动更新窗口内容重渲染
-	updateDialog    *updateDialogState
-	updateWin       *core.Window
-	updateDialogSig *core.Signal[bool]
-	// updateDialogGen 更新窗口代次：窗口重建后递增，丢弃旧窗口下载 goroutine 的过期回调
-	updateDialogGen int
+	// update 更新窗口状态（P4-5.1 拆分为 popupUpdateState 子结构体）
+	update popupUpdateState
 
 	// 附属窗口（关于 / 偏好设置），窗口作用域随打开创建、关闭释放
-	aboutWin    *core.Window
-	aboutScope  *core.Scope
-	prefsWin    *core.Window
-	prefsScope  *core.Scope
-	updDlgScope *core.Scope
+	aboutWin   *core.Window
+	aboutScope *core.Scope
+	prefsWin   *core.Window
+	prefsScope *core.Scope
 
 	// Signals
 	items   *core.Signal[[]history.Item]
@@ -110,16 +159,8 @@ type PopupState struct {
 	// iconBump 单应用图标就绪 bump 计数：WarmPNG 异步加载完成后 +1 触发行重渲染补画图标
 	iconBump *core.Signal[int]
 
-	// imgBump 图片二进制就绪 bump 计数：图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
-	imgBump *core.Signal[int]
-	// pendingImageBump/imageBumpTimer 图片就绪去抖（r100 H2）：主循环内累计，100ms 窗口统一 bump 一次
-	pendingImageBump int
-	imageBumpTimer   *time.Timer
-	// imageBumpGen 面板显示代次：隐藏后递增，丢弃隐藏前的延迟图片 bump
-	imageBumpGen int
-
-	// imgCache 图片二进制 LRU 缓存（上限 imageCacheMax 张）：条目仅存 ImageW/ImageH 元数据，图片按需加载避免常驻内存
-	imgCache *imageCache
+	// image 图片缓存与预载状态（P4-5.1 拆分为 popupImageState 子结构体）
+	image popupImageState
 
 	// ignoreMu 保护 IgnoredSourceApps 跨 goroutine 读写：poller 后台 goroutine 经 IgnoredSource 读，UI 线程增删写
 	ignoreMu sync.Mutex
@@ -130,18 +171,13 @@ type PopupState struct {
 	// preloadStop 预载取消标记（r103 H1）：hide 时置位，后台预载 goroutine 每轮检查退出，防跨 Clear 重填缓存
 	preloadStop atomic.Bool
 
-	// 序列粘贴队列（r108 ⑧）：queue 为队内条目（仅主循环访问），queueSig 剩余条数供页脚徽标跟踪刷新
-	queue    []history.Item
-	queueSig *core.Signal[int]
+	// 序列粘贴队列（r108 ⑧）：拆分为 popupQueueState 子结构体
+	queue popupQueueState
 
 	// previewReveal 敏感条目「显示原文」临时切换（能力扩展 15）：仅当前预览会话有效，切条目重置
 	previewReveal *core.Signal[bool]
 	// revealItemID 上次 reveal 所属条目 ID：切条目时重置 previewReveal
 	revealItemID int64
-
-	// queueTaken/queueTakenAt 队列推进中暂存的条目与时间：写板或模拟键失败时回插队首防丢失（5 秒窗口防残留误回插）
-	queueTaken   *history.Item
-	queueTakenAt time.Time
 
 	// pasteFn 模拟粘贴按键注入点：默认 paste.Paste，测试替换为空操作（避免测试向真实前台发 ⌘V）
 	pasteFn func() error
@@ -152,12 +188,8 @@ type PopupState struct {
 	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，使预览开合不改变 FitContent 测量高；同值 Set 去重布局反馈环收敛。
 	panelNowH *core.Signal[float64]
 
-	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度。任何随面板高度移动的参照系都会反馈振荡。
-	dragStartPage float64
-	dragStartH    float64
-
-	// drag 拖动节流器：GestureChanged 按 dragThrottleInterval 间隔放行 Set——每次高度变化都触发主线程同步等待引擎+全画布重绘，逐事件 Set 的单轮成本超过帧预算导致拖动掉帧
-	drag dragThrottle
+	// drag 面板拖动把手的手势会话状态（P4-5.1 拆分为 popupDragState 子结构体）
+	drag popupDragState
 
 	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新（r132 ①改版本号计数：Settings 加切片字段后不再 comparable）
 	settingsSig *core.Signal[int]
@@ -193,9 +225,6 @@ type PopupState struct {
 
 	// expandTop 面板向上展开信号（r86）：托盘图标在屏幕下半时为 true（PlaceTop），上半为 false（PlaceBottom）；showAligned 每次重摆时更新，拖拽把手按它翻转高度方向。
 	expandTop *core.Signal[bool]
-
-	// dragPlaceTop 拖拽会话内的方向快照：GestureBegan 时从 expandTop 取值，会话内固定（重摆不改变进行中手势的参照系）
-	dragPlaceTop bool
 
 	// listRef 列表 Ref：用于 base.List 的程序化滚动定位
 	listRef *core.Ref
@@ -281,7 +310,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		selector: base.NewSelection(cx, true), // 多选（r132 ③）：List 原生 ⌘ 点选 / ⇧ 连选依赖 Multiple
 	}
 	state.intervalMS.Store(int64(s.CheckIntervalMS))
-	// 列表只取元数据不含图片二进制：图片经 imageData 按需加载 + imgCache 缓存，避免大量图片常驻内存
+	// 列表只取元数据不含图片二进制：图片经 imageData 按需加载 + image.cache LRU 缓存，避免大量图片常驻内存
 	state.items = core.NewSignalFunc(cx, store.ListMeta(s.MaxItems), nil)
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
@@ -301,9 +330,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	// 单应用图标异步加载就绪 bump：WarmPNG 完成后 +1 触发行重渲染
 	state.iconBump = core.NewSignal(cx, 0)
 	state.updResult = core.NewSignal(cx, updateResult{})
-	state.updateDialogSig = core.NewSignal(cx, false)
+	state.update.sig = core.NewSignal(cx, false)
 	// 序列粘贴队列徽标信号（r108 ⑧）
-	state.queueSig = core.NewSignal(cx, 0)
+	state.queue.sig = core.NewSignal(cx, 0)
 	// 模拟粘贴按键（r108 ⑥）：真实环境走平台实现，测试经 newTestPopupState 注入空操作
 	state.pasteFn = paste.Paste
 	appicon.SetReadyCallback(func() {
@@ -318,8 +347,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		cx.Post(func() { state.namesReady.Set(true) })
 	})
 	// 图片二进制就绪 bump 信号 + LRU 缓存
-	state.imgBump = core.NewSignal(cx, 0)
-	state.imgCache = newImageCache(imageCacheMax)
+	state.image.bump = core.NewSignal(cx, 0)
+	state.image.cache = newImageCache(imageCacheMax)
 	// 面板最大高度：启动取设置值并钳制到可拖动区间
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
 	// 面板当前内容高：根容器 OnLayout 实测回填（见字段注释）
@@ -616,6 +645,46 @@ func (p *PopupState) selectedItem(filtered []history.Item) *history.Item {
 	return nil
 }
 
+// footerMenuItem 构造页脚一行菜单项：左文字（按钮）右快捷键，trailing 为右侧附加节点（如更新版本 badge）。
+// 从 buildFooter 内联闭包提取为独立方法（P4-5.2 可读性改进）。
+func (p *PopupState) footerMenuItem(label string, labelColor core.Color, shortcut string, onPress func(core.PressEvent), trailing ...core.Node) core.Node {
+	// nsgo 的 Button 外观由 Style+Children 决定，Label 仅无障碍用，菜单文字必须作为 Children 提供
+	row := []core.Node{
+		base.Button{
+			Label:   label,
+			OnPress: onPress,
+			// 左 Margin 4pt 使 footer 文字与列表行图标左边缘对齐（两边均合计 10pt）
+			Style: core.Style{FlexGrow: 1, Margin: core.Edges{Left: 4}, Cursor: core.CursorPointer},
+			Children: []core.Node{core.Text{
+				Content: label,
+				Style:   core.Style{FontSize: 13, Color: labelColor},
+			}},
+		},
+	}
+	if shortcut != "" {
+		row = append(row, core.Text{
+			Content: shortcut,
+			Style: core.Style{
+				FontSize: 13,
+				Color:    p.textBadge(),
+			},
+		})
+	}
+	row = append(row, trailing...)
+	return core.View{
+		Style: core.Style{
+			Direction: core.Row,
+			// 行高 26pt 与列表行（rowViewH h=26）一致：上下留白和 hover 高度都与复制项相同
+			Padding:      core.Symmetric(0, 2),
+			Height:       core.Pt(core.Points(26)),
+			AlignItems:   core.AlignCenter,
+			CornerRadius: accentRadius,
+			Hover:        &core.Style{Background: accentBg},
+		},
+		Children: row,
+	}
+}
+
 // buildFooter 创建页脚：4 行纵排（清除 ⌥⌘⌫ / 偏好设置... ⌘, / 关于 / 退出 ⌘Q），左菜单文字右快捷键，无分隔边框。
 func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 	if !p.s.ShowFooter {
@@ -623,45 +692,6 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 	}
 
 	footerColor := p.textPrimary() // 参考图：菜单文字全部近黑色
-
-	// menuItem 构造一行菜单项：左文字（按钮）右快捷键，trailing 为右侧附加节点（如更新版本 badge）
-	menuItem := func(label string, labelColor core.Color, shortcut string, onPress func(core.PressEvent), trailing ...core.Node) core.Node {
-		// nsgo 的 Button 外观由 Style+Children 决定，Label 仅无障碍用，菜单文字必须作为 Children 提供
-		row := []core.Node{
-			base.Button{
-				Label:   label,
-				OnPress: onPress,
-				// 左 Margin 4pt 使 footer 文字与列表行图标左边缘对齐（两边均合计 10pt）
-				Style: core.Style{FlexGrow: 1, Margin: core.Edges{Left: 4}, Cursor: core.CursorPointer},
-				Children: []core.Node{core.Text{
-					Content: label,
-					Style:   core.Style{FontSize: 13, Color: labelColor},
-				}},
-			},
-		}
-		if shortcut != "" {
-			row = append(row, core.Text{
-				Content: shortcut,
-				Style: core.Style{
-					FontSize: 13,
-					Color:    p.textBadge(),
-				},
-			})
-		}
-		row = append(row, trailing...)
-		return core.View{
-			Style: core.Style{
-				Direction: core.Row,
-				// 行高 26pt 与列表行（rowViewH h=26）一致：上下留白和 hover 高度都与复制项相同
-				Padding:      core.Symmetric(0, 2),
-				Height:       core.Pt(core.Points(26)),
-				AlignItems:   core.AlignCenter,
-				CornerRadius: accentRadius,
-				Hover:        &core.Style{Background: accentBg},
-			},
-			Children: row,
-		}
-	}
 
 	// 修饰键互换（规范 §9）：按住 ⌘⌥⇧ 时「清除」原位切换为「全部清除」，松开恢复
 	clearLabel, clearShortcut := "清除", "⌥⌘⌫"
@@ -674,7 +704,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 	// 序列队列徽标行（r108 ⑧）：队列非空时显示剩余条数，点击清空；跟随 queueSig 变化自动刷新
 	var footerItems []core.Node
 	if label, ok := p.queueBadgeLabel(); ok {
-		footerItems = append(footerItems, menuItem(label, footerColor, "", func(core.PressEvent) { p.queueClear() }))
+		footerItems = append(footerItems, p.footerMenuItem(label, footerColor, "", func(core.PressEvent) { p.queueClear() }))
 	}
 
 	return core.View{
@@ -686,9 +716,9 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 		},
 		Children: append(footerItems, []core.Node{
 			// 清除 / 全部清除（修饰键互换）
-			menuItem(clearLabel, footerColor, clearShortcut, clearAction),
+			p.footerMenuItem(clearLabel, footerColor, clearShortcut, clearAction),
 			// 偏好设置... ⌘, — 打开偏好设置窗口
-			menuItem("偏好设置...", footerColor, "⌘,", func(core.PressEvent) {
+			p.footerMenuItem("偏好设置...", footerColor, "⌘,", func(core.PressEvent) {
 				p.openPreferences()
 			}),
 			// 关于 — 打开关于窗口；发现新版本时右侧显示可点击的版本号 badge（打开更新对话框）。
@@ -704,12 +734,12 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 							core.Text{Content: res.Version, Style: core.Style{FontSize: 13, Color: core.RGBA(0x0a84ff, 1)}},
 						},
 					}
-					return menuItem("关于", footerColor, "", onPress, badge)
+					return p.footerMenuItem("关于", footerColor, "", onPress, badge)
 				}
-				return menuItem("关于", footerColor, "", onPress)
+				return p.footerMenuItem("关于", footerColor, "", onPress)
 			}),
 			// 退出——退出前按设置清理历史/系统剪贴板
-			menuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
+			p.footerMenuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
 				p.quitCleanup()
 				p.CloseStore()
 				desktop.RequestQuit(p.cx)
@@ -916,7 +946,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 	if target.Kind == history.KindImage {
 		// 图片条目：列表用 ListMeta 不含图片数据，需按需加载；缓存命中直接用，未命中同步从 store 加载
 		var imgData []byte
-		if data, ok := p.imgCache.get(target.ID); ok && len(data) > 0 {
+		if data, ok := p.image.cache.get(target.ID); ok && len(data) > 0 {
 			imgData = data
 		} else {
 			data, ok := p.store.GetImage(target.ID)
@@ -969,60 +999,60 @@ func (p *PopupState) performPaste() {
 
 // queueReinsert 队列推进失败时把暂存条目插回队首并恢复徽标；5 秒窗口外的残留 taken 忽略，防非队列粘贴失败误回插。
 func (p *PopupState) queueReinsert() {
-	if p.queueTaken == nil || time.Since(p.queueTakenAt) > 5*time.Second {
+	if p.queue.taken == nil || time.Since(p.queue.takenAt) > 5*time.Second {
 		return
 	}
-	it := *p.queueTaken
-	p.queueTaken = nil
-	p.queue = append([]history.Item{it}, p.queue...)
-	p.queueSig.Set(len(p.queue))
+	it := *p.queue.taken
+	p.queue.taken = nil
+	p.queue.items = append([]history.Item{it}, p.queue.items...)
+	p.queue.sig.Set(len(p.queue.items))
 }
 
 // ─── 序列粘贴队列（r108 ⑧）───
 
 // queueAdd 把条目加入序列队列尾并刷新页脚徽标；队内已有同 ID 条目时跳过（去重）。
 func (p *PopupState) queueAdd(it history.Item) {
-	for _, q := range p.queue {
+	for _, q := range p.queue.items {
 		if q.ID == it.ID {
 			return
 		}
 	}
-	p.queue = append(p.queue, it)
-	p.queueSig.Set(len(p.queue))
+	p.queue.items = append(p.queue.items, it)
+	p.queue.sig.Set(len(p.queue.items))
 }
 
 // queueClear 清空序列队列并刷新徽标。
 func (p *PopupState) queueClear() {
-	p.queue = nil
-	p.queueSig.Set(0)
+	p.queue.items = nil
+	p.queue.sig.Set(0)
 }
 
 // queueNext 序列粘贴触发键回调（r108 ⑧）：队列空时唤起面板收集；非空取队首按 actionPaste 写入并模拟粘贴，队列耗尽自动清空。
 func (p *PopupState) queueNext() {
-	if len(p.queue) == 0 {
+	if len(p.queue.items) == 0 {
 		if p.panel != nil && !p.panel.Visible() {
 			p.openPanel()
 		}
 		return
 	}
-	it := p.queue[0]
-	p.queue = p.queue[1:]
-	p.queueTaken = &it
-	p.queueTakenAt = time.Now()
+	it := p.queue.items[0]
+	p.queue.items = p.queue.items[1:]
+	p.queue.taken = &it
+	p.queue.takenAt = time.Now()
 	p.performAction(p.cx, &it, actionPaste)
-	if len(p.queue) == 0 {
+	if len(p.queue.items) == 0 {
 		p.queueClear()
 		return
 	}
-	p.queueSig.Set(len(p.queue))
+	p.queue.sig.Set(len(p.queue.items))
 }
 
 // queueBadgeLabel 序列队列徽标文案（r108 ⑧）：PasteQueue 开启且队列非空时返回剩余条数提示；由 buildFooter 用局部 menuItem 构造行。
 func (p *PopupState) queueBadgeLabel() (string, bool) {
-	if !p.s.PasteQueue || p.queueSig == nil || p.queueSig.Get() == 0 {
+	if !p.s.PasteQueue || p.queue.sig == nil || p.queue.sig.Get() == 0 {
 		return "", false
 	}
-	return fmt.Sprintf("序列队列 %d 条 · 点击清空", p.queueSig.Get()), true
+	return fmt.Sprintf("序列队列 %d 条 · 点击清空", p.queue.sig.Get()), true
 }
 
 // markCopied 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、copy_count 加一，来源应用与名称保持不变（等同再复制一次，走与正常复制一致的入库逻辑），随后刷新列表。

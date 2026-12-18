@@ -20,13 +20,13 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 	var p *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p = &PopupState{
-			cx:              cx,
-			s:               settings.Default(),
-			settingsSig:     core.NewSignal(cx, 1),
-			search:          core.NewSignal(cx, ""),
-			hint:            core.NewSignal(cx, ""),
-			updResult:       core.NewSignal(cx, updateResult{}),
-			updateDialogSig: core.NewSignal(cx, false),
+			cx:          cx,
+			s:           settings.Default(),
+			settingsSig: core.NewSignal(cx, 1),
+			search:      core.NewSignal(cx, ""),
+			hint:        core.NewSignal(cx, ""),
+			updResult:   core.NewSignal(cx, updateResult{}),
+			update:      popupUpdateState{sig: core.NewSignal(cx, false)},
 		}
 		for _, f := range cfg {
 			f(p)

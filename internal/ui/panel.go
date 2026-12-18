@@ -90,7 +90,7 @@ func (pp *PopupPanel) showAligned() {
 func (p *PopupState) showAligned() {
 	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
 	// 上轮内存的回收延迟到这次打开执行
-	p.imgCache.Clear()
+	p.image.cache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
@@ -302,13 +302,13 @@ func (p *PopupState) onPanelHidden() {
 // hideCleanup 面板隐藏后的内存回收：置预载取消标记（r103 H1 防存活预载循环重填）→ 清空 Go 侧图片缓存 → 驱逐平台侧缓存 → 强制 GC。
 func (p *PopupState) hideCleanup() {
 	p.preloadStop.Store(true)
-	p.imageBumpGen++
-	p.pendingImageBump = 0
-	if p.imageBumpTimer != nil {
-		p.imageBumpTimer.Stop()
-		p.imageBumpTimer = nil
+	p.image.bumpGen++
+	p.image.pendingBump = 0
+	if p.image.bumpTimer != nil {
+		p.image.bumpTimer.Stop()
+		p.image.bumpTimer = nil
 	}
-	p.imgCache.Clear()
+	p.image.cache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 }
@@ -356,14 +356,14 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			switch e.Phase {
 			case core.GestureBegan:
 				// 方向 + 起点快照：expandTop 为 nil（测试环境）按向下展开处理
-				p.dragPlaceTop = p.expandTop != nil && p.expandTop.Get()
-				p.dragStartH = p.panelH.Get()
-				p.dragStartPage = p.dragY(e)
+				p.drag.placeTop = p.expandTop != nil && p.expandTop.Get()
+				p.drag.startH = p.panelH.Get()
+				p.drag.startPage = p.dragY(e)
 				// 重置节流：新会话首个 Changed 立即生效
-				p.drag.last = time.Time{}
+				p.drag.throttle.last = time.Time{}
 			case core.GestureChanged:
 				// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
-				if p.drag.fire(time.Now()) {
+				if p.drag.throttle.fire(time.Now()) {
 					p.panelH.Set(p.targetH(e))
 				}
 			case core.GestureEnded:
@@ -388,23 +388,23 @@ func (p *PopupState) buildResizeHandle() core.Node {
 // dragY 当前手势事件的稳定参照坐标：锚定「手势起点时的窗口顶边」（顶边不随高度移动的虚拟参照系）。
 func (p *PopupState) dragY(e core.PanEvent) float64 {
 	y := float64(e.PagePosition.Y)
-	if p.dragPlaceTop {
-		return y - (p.panelH.Get() - p.dragStartH)
+	if p.drag.placeTop {
+		return y - (p.panelH.Get() - p.drag.startH)
 	}
 	return y
 }
 
 // dragDeltaY 本次事件相对手势起点的目标高度增量：PlaceBottom 下拖为正→变高；PlaceTop 上拖为正→变高。
 func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
-	if p.dragPlaceTop {
-		return p.dragStartPage - p.dragY(e)
+	if p.drag.placeTop {
+		return p.drag.startPage - p.dragY(e)
 	}
-	return p.dragY(e) - p.dragStartPage
+	return p.dragY(e) - p.drag.startPage
 }
 
 // targetH 本次事件的目标高度：起点高度 + 增量，钳制到面板高度上下限。
 func (p *PopupState) targetH(e core.PanEvent) float64 {
-	return clampPanelH(p.dragStartH + p.dragDeltaY(e))
+	return clampPanelH(p.drag.startH + p.dragDeltaY(e))
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形（托盘图标通常位于主屏右上角），面板沿锚点下方展开，平台自动 clamp 进可见区域；无显示器信息时返回零值。

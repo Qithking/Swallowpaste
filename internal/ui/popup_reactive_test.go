@@ -35,21 +35,20 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
-		panelNowH:       core.NewSignal[float64](cx, 0),
-		items:           core.NewSignalFunc(cx, items, nil),
-		search:          core.NewSignal(cx, ""),
-		hint:            core.NewSignal(cx, ""),
-		preview:         core.NewSignal(cx, false),
-		previewReveal:   core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
-		alignRight:      core.NewSignal(cx, false),
-		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		iconBump:        core.NewSignal(cx, 0),     // sourceIcon 跟踪读取（单应用图标异步加载）
-		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
-		imgCache:        newImageCache(imageCacheMax),
-		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
-		updateDialogSig: core.NewSignal(cx, false),          // 更新窗口状态建立/销毁信号
-		queueSig:        core.NewSignal(cx, 0),              // 序列粘贴队列徽标跟踪读取（r108 ⑧）
-		pasteFn:         func() error { return nil },        // 测试注入空操作：避免真实向前台发模拟粘贴键
+		panelNowH:     core.NewSignal[float64](cx, 0),
+		items:         core.NewSignalFunc(cx, items, nil),
+		search:        core.NewSignal(cx, ""),
+		hint:          core.NewSignal(cx, ""),
+		preview:       core.NewSignal(cx, false),
+		previewReveal: core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
+		alignRight:    core.NewSignal(cx, false),
+		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
+		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
+		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)}, // imageData 跟踪读取（懒加载）
+		updResult:     core.NewSignal(cx, updateResult{}),                                                // 页脚「关于」badge Dynamic 跟踪读取
+		update:        popupUpdateState{sig: core.NewSignal(cx, false)},                                  // 更新窗口状态建立/销毁信号
+		queue:         popupQueueState{sig: core.NewSignal(cx, 0)},                                       // 序列粘贴队列徽标跟踪读取（r108 ⑧）
+		pasteFn:       func() error { return nil },                                                       // 测试注入空操作：避免真实向前台发模拟粘贴键
 	}
 }
 
@@ -94,7 +93,7 @@ func TestPreloadStopSkipsLoads(t *testing.T) {
 		st := newTestPopupState(cx, []history.Item{testItem(1, "图片条目")})
 		st.preloadStop.Store(true) // 模拟面板隐藏时置位
 		st.preloadImages(st.items.Get())
-		if n := st.imgCache.size(); n != 0 {
+		if n := st.image.cache.size(); n != 0 {
 			t.Errorf("stop 置位后预载不应写缓存，got %d 条", n)
 		}
 		items := st.items
@@ -884,7 +883,7 @@ func TestPreviewImageMaxHAdaptsToPanelHeight(t *testing.T) {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 		})
-		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	_ = app
@@ -924,7 +923,7 @@ func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 			testItem(2, "第二条乙"),
 		})
-		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		st.s.ShowFooter = false
 		return st.buildContent(c)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
@@ -1084,7 +1083,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 
 	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300（显式拨 last 为当前时刻：Settle 真实耗时可能超过间隔，拨回保证本次断言只考察「间隔内拦截」）
-	st.drag.last = time.Now()
+	st.drag.throttle.last = time.Now()
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1092,7 +1091,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 
 	// 拨动节流时间到间隔之外放行：dragStartPage 仍为 0（起点快照），deltaY = 180-0 = 180，h = 240+180 = 420
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 180}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 420 {
@@ -1130,7 +1129,7 @@ func TestClickImageRowCopiesImageData(t *testing.T) {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 7, Kind: history.KindImage, Preview: "截图.png", ImageW: 2, ImageH: 2},
 		})
-		st.imgCache.put(st.imgCache.generation(), 7, data) // 预热缓存（测试环境无 store）
+		st.image.cache.put(st.image.cache.generation(), 7, data) // 预热缓存（测试环境无 store）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
@@ -1170,7 +1169,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	}
 
 	// 窗口高度增加 60：Translation.Y 补偿为 0（坐标系原点下移抵消鼠标位移）、PagePosition.Y 不变；PagePosition 增量驱动 panelH 保持 300（不振荡）
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
 	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 0}, PagePosition: core.Point{Y: 60}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1178,7 +1177,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	}
 
 	// 鼠标再下移 60：PagePosition.Y=120 → panelH=360
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 360 {
@@ -1248,7 +1247,7 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 	}
 
 	// 重摆后手指静止：窗口顶边上移 60 使 Page 原点漂移回读 0；dragY 扣除已应用增量后参照不变 → panelH 保持 300（不振荡）
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 0}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1256,7 +1255,7 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 	}
 
 	// 手指再上移 60（Page=-60 相对新顶边）→ dragY = -60-60 = -120 → h = 240+120 = 360
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: -60}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 360 {
@@ -1546,7 +1545,7 @@ func TestClearFooterSuppressedSkipsAlert(t *testing.T) {
 	}
 }
 
-// TestImageBumpDebounced r100 H2：100ms 窗口内多次图片就绪合并为一次 imgBump 递增，
+// TestImageBumpDebounced r100 H2：100ms 窗口内多次图片就绪合并为一次 image.bump 递增，
 // 避免逐张 bump 触发全列表重建风暴。
 func TestImageBumpDebounced(t *testing.T) {
 	var st *PopupState
@@ -1562,18 +1561,18 @@ func TestImageBumpDebounced(t *testing.T) {
 		st.scheduleImageBump()
 	})
 	app.Settle()
-	if st.pendingImageBump != 3 {
-		t.Fatalf("累计 pendingImageBump = %d, want 3", st.pendingImageBump)
+	if st.image.pendingBump != 3 {
+		t.Fatalf("累计 image.pendingBump = %d, want 3", st.image.pendingBump)
 	}
 
 	// 去抖定时统一触发一次
 	time.Sleep(200 * time.Millisecond)
 	app.Settle()
-	if got := st.imgBump.Get(); got != 1 {
-		t.Fatalf("3 次就绪应合并为 1 次 bump: imgBump = %d, want 1", got)
+	if got := st.image.bump.Get(); got != 1 {
+		t.Fatalf("3 次就绪应合并为 1 次 bump: image.bump = %d, want 1", got)
 	}
-	if st.pendingImageBump != 0 {
-		t.Fatalf("触发后 pendingImageBump = %d, want 0", st.pendingImageBump)
+	if st.image.pendingBump != 0 {
+		t.Fatalf("触发后 image.pendingBump = %d, want 0", st.image.pendingBump)
 	}
 }
 
@@ -1850,7 +1849,7 @@ func TestRowContextMenuQueueAdd(t *testing.T) {
 
 	app.Press("id:ctxQueueAdd")
 	app.Settle()
-	if len(st.queue) != 1 {
-		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue))
+	if len(st.queue.items) != 1 {
+		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue.items))
 	}
 }

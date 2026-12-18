@@ -1069,8 +1069,25 @@ func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
 }
 
 // categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
-// 主体为声明式设置项列表（数据而非逻辑），保持内联以方便全览设置面板结构。
+// 各分类由独立的构建器方法提供（P4-5.2 可读性改进：从内联声明拆分为按分类方法）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
+	return []ui.SettingsCategory{
+		ps.generalCategory(p),
+		{
+			// 忽略分类（r139）：分组卡片由 pageNodes 特殊渲染（子 tab + 统一列表）
+			ID:    "ignore",
+			Title: "忽略",
+			Icon:  lucide.EyeOff,
+		},
+		ps.appearanceCategory(),
+		ps.storageCategory(),
+		ps.shortcutsCategory(),
+		ps.advancedCategory(),
+	}
+}
+
+// generalCategory 通用分类：启动/清除/粘贴增强设置 + 关于与更新（P4-5.2 拆分）。
+func (ps *prefsState) generalCategory(p *PopupState) ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	generalGroups := []ui.SettingsGroup{
 		{
@@ -1157,180 +1174,188 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 	}
-	return []ui.SettingsCategory{
-		{
-			ID:     "general",
-			Title:  "通用",
-			Icon:   lucide.Settings,
-			Groups: generalGroups,
-		},
-		{
-			// 忽略分类（r139）：分组卡片由 pageNodes 特殊渲染（子 tab + 统一列表）
-			ID:    "ignore",
-			Title: "忽略",
-			Icon:  lucide.EyeOff,
-		},
-		{
-			ID:    "appearance",
-			Title: "外观",
-			Icon:  lucide.Palette,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:    "theme",
-							Title: "主题",
-							Control: ps.selectControl(ps.theme, []ui.Option[string]{
-								{Value: "dark", Label: "深色"},
-								{Value: "light", Label: "浅色"},
-								{Value: "system", Label: "跟随系统"},
-							}, "主题"),
-						},
-						{
-							ID:          "menu-icon",
-							Title:       "显示菜单图标",
-							Description: "默认应用图标，支持系统剪切板与剪刀",
-							Control: ps.selectControl(ps.menuIcon, []ui.Option[string]{
-								{Value: "app", Label: "应用图标"},
-								{Value: "clipboard", Label: "系统剪切板图标"},
-								{Value: "scissors", Label: "剪刀图标"},
-							}, "显示菜单图标"),
-						},
-						{
-							ID:          "image-height",
-							Title:       "图片行高",
-							Description: "默认50",
-							Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
-						},
-						{
-							ID:          "panel-opacity",
-							Title:       "主界面透明度",
-							Description: "默认 0.92，范围 0.30-1.00",
-							Control:     ps.inputControl(ps.panelOpacity, "prefs-panel-opacity", "0.30-1.00", "主界面透明度"),
-						},
-						{
-							ID:          "auto-preview",
-							Title:       "开启自动预览",
-							Description: "开启后支持鼠标移动展开/关闭预览面板",
-							Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
-						},
+	return ui.SettingsCategory{
+		ID:     "general",
+		Title:  "通用",
+		Icon:   lucide.Settings,
+		Groups: generalGroups,
+	}
+}
+
+// appearanceCategory 外观分类：主题/菜单图标/图片行高/透明度/自动预览（P4-5.2 拆分）。
+func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "appearance",
+		Title: "外观",
+		Icon:  lucide.Palette,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:    "theme",
+						Title: "主题",
+						Control: ps.selectControl(ps.theme, []ui.Option[string]{
+							{Value: "dark", Label: "深色"},
+							{Value: "light", Label: "浅色"},
+							{Value: "system", Label: "跟随系统"},
+						}, "主题"),
+					},
+					{
+						ID:          "menu-icon",
+						Title:       "显示菜单图标",
+						Description: "默认应用图标，支持系统剪切板与剪刀",
+						Control: ps.selectControl(ps.menuIcon, []ui.Option[string]{
+							{Value: "app", Label: "应用图标"},
+							{Value: "clipboard", Label: "系统剪切板图标"},
+							{Value: "scissors", Label: "剪刀图标"},
+						}, "显示菜单图标"),
+					},
+					{
+						ID:          "image-height",
+						Title:       "图片行高",
+						Description: "默认50",
+						Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
+					},
+					{
+						ID:          "panel-opacity",
+						Title:       "主界面透明度",
+						Description: "默认 0.92，范围 0.30-1.00",
+						Control:     ps.inputControl(ps.panelOpacity, "prefs-panel-opacity", "0.30-1.00", "主界面透明度"),
+					},
+					{
+						ID:          "auto-preview",
+						Title:       "开启自动预览",
+						Description: "开启后支持鼠标移动展开/关闭预览面板",
+						Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
 					},
 				},
 			},
 		},
-		{
-			ID:    "storage",
-			Title: "存储",
-			Icon:  lucide.HardDrive,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:      "save-files",
-							Title:   "保存文件",
-							Control: ps.switchControl(ps.saveFiles, "prefs-save-files", "保存文件"),
-						},
-						{
-							ID:      "save-images",
-							Title:   "保存图片",
-							Control: ps.switchControl(ps.saveImages, "prefs-save-images", "保存图片"),
-						},
-						{
-							ID:      "save-text",
-							Title:   "保存文本",
-							Control: ps.switchControl(ps.saveText, "prefs-save-text", "保存文本"),
-						},
-						{
-							ID:          "max-items",
-							Title:       "数量",
-							Description: "默认100",
-							Control:     ps.inputControl(ps.maxItems, "prefs-max-items", "默认100", "数量"),
-						},
-						{
-							ID:    "sort-by",
-							Title: "排序方式",
-							Control: ps.selectControl(ps.sortBy, []ui.Option[string]{
-								{Value: "last_copy", Label: "上次复制时间"},
-								{Value: "first_copy", Label: "首次复制时间"},
-								{Value: "copy_count", Label: "复制次数"},
-							}, "排序方式"),
-						},
+	}
+}
+
+// storageCategory 存储分类：保存类型/数量/排序方式（P4-5.2 拆分）。
+func (ps *prefsState) storageCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "storage",
+		Title: "存储",
+		Icon:  lucide.HardDrive,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:      "save-files",
+						Title:   "保存文件",
+						Control: ps.switchControl(ps.saveFiles, "prefs-save-files", "保存文件"),
+					},
+					{
+						ID:      "save-images",
+						Title:   "保存图片",
+						Control: ps.switchControl(ps.saveImages, "prefs-save-images", "保存图片"),
+					},
+					{
+						ID:      "save-text",
+						Title:   "保存文本",
+						Control: ps.switchControl(ps.saveText, "prefs-save-text", "保存文本"),
+					},
+					{
+						ID:          "max-items",
+						Title:       "数量",
+						Description: "默认100",
+						Control:     ps.inputControl(ps.maxItems, "prefs-max-items", "默认100", "数量"),
+					},
+					{
+						ID:    "sort-by",
+						Title: "排序方式",
+						Control: ps.selectControl(ps.sortBy, []ui.Option[string]{
+							{Value: "last_copy", Label: "上次复制时间"},
+							{Value: "first_copy", Label: "首次复制时间"},
+							{Value: "copy_count", Label: "复制次数"},
+						}, "排序方式"),
 					},
 				},
 			},
 		},
-		{
-			ID:    "shortcuts",
-			Title: "快捷键设置",
-			Icon:  lucide.Keyboard,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:          "hotkey",
-							Title:       "打开窗口",
-							Description: "点击录制，修改后需重启应用生效",
-							Control:     &ps.hotkeyCtl,
-						},
-						{
-							ID:      "pin-hotkey",
-							Title:   "置顶",
-							Control: &ps.pinCtl,
-						},
-						{
-							ID:      "delete-hotkey",
-							Title:   "删除",
-							Control: &ps.deleteCtl,
-						},
-						{
-							ID:          "preview-hotkey",
-							Title:       "自动预览",
-							Description: "与外观下的开启自动预览同一功能",
-							Control:     &ps.previewCtl,
-						},
-						{
-							ID:          "queue-hotkey",
-							Title:       "序列粘贴",
-							Description: "队列非空时按此键粘贴下一条，空时唤起面板收集（重启生效）",
-							Control:     &ps.queueCtl,
-						},
+	}
+}
+
+// shortcutsCategory 快捷键分类：打开窗口/置顶/删除/预览/序列粘贴（P4-5.2 拆分）。
+func (ps *prefsState) shortcutsCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "shortcuts",
+		Title: "快捷键设置",
+		Icon:  lucide.Keyboard,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:          "hotkey",
+						Title:       "打开窗口",
+						Description: "点击录制，修改后需重启应用生效",
+						Control:     &ps.hotkeyCtl,
+					},
+					{
+						ID:      "pin-hotkey",
+						Title:   "置顶",
+						Control: &ps.pinCtl,
+					},
+					{
+						ID:      "delete-hotkey",
+						Title:   "删除",
+						Control: &ps.deleteCtl,
+					},
+					{
+						ID:          "preview-hotkey",
+						Title:       "自动预览",
+						Description: "与外观下的开启自动预览同一功能",
+						Control:     &ps.previewCtl,
+					},
+					{
+						ID:          "queue-hotkey",
+						Title:       "序列粘贴",
+						Description: "队列非空时按此键粘贴下一条，空时唤起面板收集（重启生效）",
+						Control:     &ps.queueCtl,
 					},
 				},
 			},
 		},
-		{
-			ID:    "advanced",
-			Title: "高级",
-			Icon:  lucide.SlidersHorizontal,
-			Groups: []ui.SettingsGroup{
-				{
-					Title: "敏感数据防护",
-					// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
-					Items: []ui.SettingsItem{
-						{
-							ID:          "sensitive-enabled",
-							Title:       "敏感数据防护",
-							Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
-							Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
-						},
-						{
-							ID:          "sensitive-drop",
-							Title:       "不记录敏感内容",
-							Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
-							Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
-						},
-						{
-							ID:          "sensitive-mask",
-							Title:       "打码展示",
-							Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
-							Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
-						},
-						{
-							ID:          "sensitive-mask-on-copy",
-							Title:       "复制也打码",
-							Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
-							Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
-						},
+	}
+}
+
+// advancedCategory 高级分类：敏感数据防护设置（P4-5.2 拆分）。
+func (ps *prefsState) advancedCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "advanced",
+		Title: "高级",
+		Icon:  lucide.SlidersHorizontal,
+		Groups: []ui.SettingsGroup{
+			{
+				Title: "敏感数据防护",
+				// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
+				Items: []ui.SettingsItem{
+					{
+						ID:          "sensitive-enabled",
+						Title:       "敏感数据防护",
+						Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
+						Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
+					},
+					{
+						ID:          "sensitive-drop",
+						Title:       "不记录敏感内容",
+						Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
+						Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
+					},
+					{
+						ID:          "sensitive-mask",
+						Title:       "打码展示",
+						Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
+						Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
+					},
+					{
+						ID:          "sensitive-mask-on-copy",
+						Title:       "复制也打码",
+						Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
+						Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
 					},
 				},
 			},

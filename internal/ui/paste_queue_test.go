@@ -38,11 +38,11 @@ func TestQueueAddDedup(t *testing.T) {
 		st.queueAdd(testItem(2, "乙条目"))
 		st.queueAdd(testItem(1, "甲条目")) // 重复入队应跳过
 	})
-	if got := st.queueSig.Get(); got != 2 {
+	if got := st.queue.sig.Get(); got != 2 {
 		t.Fatalf("重复入队应去重，徽标计数应为 2，got %d", got)
 	}
-	if len(st.queue) != 2 {
-		t.Fatalf("队列长度应为 2，got %d", len(st.queue))
+	if len(st.queue.items) != 2 {
+		t.Fatalf("队列长度应为 2，got %d", len(st.queue.items))
 	}
 }
 
@@ -54,11 +54,11 @@ func TestQueueNextFailureReinserts(t *testing.T) {
 		st.queueAdd(testItem(2, "乙条目"))
 		st.queueNext() // 取甲推进：写板成功、模拟按键失败触发回插
 	})
-	if got := st.queueSig.Get(); got != 2 {
+	if got := st.queue.sig.Get(); got != 2 {
 		t.Fatalf("失败回插后徽标应为 2，got %d", got)
 	}
-	if len(st.queue) != 2 || st.queue[0].ID != 1 {
-		t.Fatalf("回插后队首应为甲条目，got %v", st.queue)
+	if len(st.queue.items) != 2 || st.queue.items[0].ID != 1 {
+		t.Fatalf("回插后队首应为甲条目，got %v", st.queue.items)
 	}
 }
 
@@ -81,16 +81,16 @@ func TestQueueNextAdvances(t *testing.T) {
 		st.queueAdd(testItem(2, "乙条目"))
 		st.queueNext() // 粘贴甲
 	})
-	if got := st.queueSig.Get(); got != 1 {
+	if got := st.queue.sig.Get(); got != 1 {
 		t.Fatalf("粘贴一条后徽标应为 1，got %d", got)
 	}
-	if len(st.queue) != 1 || st.queue[0].ID != 2 {
-		t.Fatalf("队列应剩乙条目，got %v", st.queue)
+	if len(st.queue.items) != 1 || st.queue.items[0].ID != 2 {
+		t.Fatalf("队列应剩乙条目，got %v", st.queue.items)
 	}
 
 	st.queueNext() // 粘贴乙，队列耗尽
-	if st.queueSig.Get() != 0 || len(st.queue) != 0 {
-		t.Fatalf("队列耗尽应自动清空，sig=%d len=%d", st.queueSig.Get(), len(st.queue))
+	if st.queue.sig.Get() != 0 || len(st.queue.items) != 0 {
+		t.Fatalf("队列耗尽应自动清空，sig=%d len=%d", st.queue.sig.Get(), len(st.queue.items))
 	}
 }
 
@@ -98,8 +98,8 @@ func TestQueueNextAdvances(t *testing.T) {
 func TestQueueNextEmptyShowsPanel(t *testing.T) {
 	st := startQueueTest(t, nil)
 	st.queueNext() // panel 为 nil：不 panic 即通过
-	if len(st.queue) != 0 {
-		t.Fatalf("空队列触发不应产生条目，got %v", st.queue)
+	if len(st.queue.items) != 0 {
+		t.Fatalf("空队列触发不应产生条目，got %v", st.queue.items)
 	}
 }
 
@@ -109,8 +109,8 @@ func TestQueueAddSkipsPollTracking(t *testing.T) {
 		it := testItem(1, "甲条目")
 		st.performAction(st.cx, &it, actionQueueAdd)
 	})
-	if len(st.queue) != 1 {
-		t.Fatalf("入队动作应把条目加入队列，got %d", len(st.queue))
+	if len(st.queue.items) != 1 {
+		t.Fatalf("入队动作应把条目加入队列，got %d", len(st.queue.items))
 	}
 }
 

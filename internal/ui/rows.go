@@ -449,15 +449,15 @@ func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 
 // imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后凭代数写缓存并去抖 bump 触发重渲染，失败不 bump 避免循环。
 func (p *PopupState) imageData(it history.Item) []byte {
-	p.imgBump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
-	if data, ok := p.imgCache.get(it.ID); ok {
+	p.image.bump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
+	if data, ok := p.image.cache.get(it.ID); ok {
 		return data
 	}
-	if p.imgCache.hasFailed(it.ID) {
+	if p.image.cache.hasFailed(it.ID) {
 		return nil
 	}
 	// in-flight 去重（r100 M2）：已有加载进行中则等待其结果后 bump 补画，不重复读库解密
-	done, leader := p.imgCache.beginLoad(it.ID)
+	done, leader := p.image.cache.beginLoad(it.ID)
 	if !leader {
 		go func() {
 			<-done
@@ -465,15 +465,15 @@ func (p *PopupState) imageData(it history.Item) []byte {
 		}()
 		return nil
 	}
-	id, gen := it.ID, p.imgCache.generation()
+	id, gen := it.ID, p.image.cache.generation()
 	go func() {
 		data, ok := p.store.GetImage(id)
 		if ok {
-			p.imgCache.endLoad(gen, id, true, data)
+			p.image.cache.endLoad(gen, id, true, data)
 			p.cx.Post(p.scheduleImageBump)
 			return
 		}
-		p.imgCache.endLoad(gen, id, false, nil)
+		p.image.cache.endLoad(gen, id, false, nil)
 	}()
 	return nil
 }
