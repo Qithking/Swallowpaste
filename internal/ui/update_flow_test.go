@@ -221,6 +221,7 @@ func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newUpdateTestPopupState(cx)
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		// 模拟 app.go 启动注入：Checker 按启动时刻的通道（github）创建
 		st.updater = &updater.Updater{Checker: updater.NewChecker("github", "stable"), Channel: "github"}
 		return core.View{Children: []core.Node{}}

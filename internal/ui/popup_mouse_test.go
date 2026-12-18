@@ -203,6 +203,7 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 

@@ -603,6 +603,7 @@ func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		// 真实面板窗口：watchShown 只读 Visible()，窗口类型无关
 		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
 			return st.buildContent(c)
@@ -1495,6 +1496,7 @@ func clearTestApp(t *testing.T, suppress bool, count int) (*nsgotest.App, *Popup
 		st.s.ShowFooter = true
 		st.s.SuppressClearAlert = suppress
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		for i := 0; i < count; i++ {
 			st.store.Record(&history.Item{Kind: history.KindText, Text: "条目", Preview: "条目", Hash: "h" + strconv.Itoa(i)})
 		}
@@ -1593,6 +1595,7 @@ func deleteKeysTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
 		st.s.ShowFooter = false
 		st.s.MaxItems = 50 // refresh 按 MaxItems 拉列表，零值会导致 LIMIT 0 空列表
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目甲", Preview: "条目甲", Hash: "a", SourceApp: "com.example.editor"})
 		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目乙", Preview: "条目乙", Hash: "b", SourceApp: "com.example.editor"})
 		st.bindKeys(cx)
@@ -1785,6 +1788,7 @@ func revealTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
 		st.s.ShowFooter = false
 		st.s.MaxItems = 50
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		st.store.Record(&history.Item{Kind: history.KindFile, Text: "/tmp/报告.txt", Files: []string{"/tmp/报告.txt"}, Preview: "报告.txt", Hash: "f1"})
 		st.bindKeys(cx)
 		return st.buildContent(cx)

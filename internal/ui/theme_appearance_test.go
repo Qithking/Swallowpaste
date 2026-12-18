@@ -50,6 +50,7 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
 		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: false}))
 	app.Settle()

@@ -45,15 +45,20 @@ func TestDefault(t *testing.T) {
 }
 
 // isolateConfigDir 把 os.UserConfigDir 的目录来源重定向到临时路径：
-// darwin/linux 走 HOME，windows 走 %AppData%（Setenv HOME 对其无效，须同步重定向）。
+// darwin 走 HOME；windows 走 %AppData%；linux 的 UserConfigDir 优先读 XDG_CONFIG_HOME，
+// 仅重定向 HOME 会被 runner 预设的 XDG_CONFIG_HOME 旁路，须一并覆盖。
 func isolateConfigDir(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		t.Setenv("APPDATA", dir)
-		return
+	case "darwin":
+		t.Setenv("HOME", dir)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+		t.Setenv("HOME", dir)
 	}
-	t.Setenv("HOME", dir)
 }
 
 func TestSaveAndLoad(t *testing.T) {
