@@ -93,6 +93,45 @@ func TestRecordUpdatesTimestamp(t *testing.T) {
 	}
 }
 
+// TestListMetaCache（P5-6.1）：ListMeta 缓存命中与写操作失效——写后置脏、重查重建并反映新数据。
+func TestListMetaCache(t *testing.T) {
+	s := newTestStore(t, 200)
+	defer s.Close()
+
+	s.Record(&Item{Kind: KindText, Text: "cache-a", Preview: "cache-a", Hash: "mc-hash-1", CreatedAt: 1000, UpdatedAt: 1000})
+	s.Record(&Item{Kind: KindText, Text: "cache-b", Preview: "cache-b", Hash: "mc-hash-2", CreatedAt: 2000, UpdatedAt: 2000})
+
+	first := s.ListMeta(200)
+	if len(first) != 2 {
+		t.Fatalf("应有 2 条，got %d", len(first))
+	}
+	if s.metaDirty {
+		t.Fatal("首次查询后缓存应干净")
+	}
+
+	// 二次查询命中缓存：内容一致
+	second := s.ListMeta(200)
+	if len(second) != len(first) || second[0].ID != first[0].ID || second[0].Text != first[0].Text {
+		t.Fatal("二次查询应命中缓存且内容一致")
+	}
+	if s.metaDirty {
+		t.Fatal("读操作不应置脏")
+	}
+
+	// 写操作置脏，重查反映新数据并重建干净缓存
+	s.Touch(first[0].ID)
+	if !s.metaDirty {
+		t.Fatal("写操作后应置脏")
+	}
+	third := s.ListMeta(200)
+	if third[0].CopyCount != first[0].CopyCount+1 {
+		t.Fatalf("重查应反映 copy_count 加一: got %d", third[0].CopyCount)
+	}
+	if s.metaDirty {
+		t.Fatal("重查后缓存应重建干净")
+	}
+}
+
 // TestTouchRefreshesTimeAndCount 验证「重新复制」语义：Touch 刷新 updated_at、copy_count 加一、条目排到最前、来源字段不变。
 func TestTouchRefreshesTimeAndCount(t *testing.T) {
 	s := newTestStore(t, 200)

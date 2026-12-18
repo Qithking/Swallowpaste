@@ -1083,7 +1083,7 @@ func (p *PopupState) queueBadgeLabel() (string, bool) {
 	return fmt.Sprintf("序列队列 %d 条 · 点击清空", p.queue.sig.Get()), true
 }
 
-// markCopied 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、copy_count 加一，来源应用与名称保持不变（等同再复制一次，走与正常复制一致的入库逻辑），随后刷新列表。
+// markCopied 记一次「重新复制」：刷新 updated_at（条目按时间排到列表最前）、copy_count 加一，来源应用与名称保持不变（等同再复制一次，走与正常复制一致的入库逻辑），随后轻量更新列表。
 func (p *PopupState) markCopied(id int64) {
 	if p.store == nil || id == 0 {
 		return
@@ -1091,7 +1091,49 @@ func (p *PopupState) markCopied(id int64) {
 	if err := p.store.Touch(id); err != nil {
 		p.reportStoreErr("更新复制记录", err)
 	}
-	p.refresh()
+	p.updateAfterCopy(id)
+}
+
+// updateAfterCopy 复制后轻量更新（P5-6.2）：单条 Get 替换列表项并按排序模式调整位置，避免全量重查解密。
+func (p *PopupState) updateAfterCopy(id int64) {
+	it, ok := p.store.Get(id)
+	if !ok {
+		return
+	}
+	items := append([]history.Item(nil), p.items.Get()...)
+	idx := -1
+	for i := range items {
+		if items[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	items[idx] = it
+	switch p.s.SortBy {
+	case "first_copy", "copy_count":
+		// 排序字段与 refresh 全量重查同语义（同值时 UpdatedAt 兜底）：内存全量重排，不重查库
+		p.items.Set(sortItemsForDisplay(items, p.s.SortBy))
+	default: // last_copy：移到所属段（置顶段/未置顶段）头部，其余相对顺序不变
+		segFirst := 0
+		if !it.Pinned {
+			for i := range items {
+				if !items[i].Pinned {
+					segFirst = i
+					break
+				}
+			}
+		}
+		if segFirst < idx {
+			item := items[idx]
+			// 区间整体后移一位，再回填被移元素到段头
+			copy(items[segFirst+1:idx+1], items[segFirst:idx])
+			items[segFirst] = item
+		}
+		p.items.Set(items)
+	}
 }
 
 // reportStoreErr 历史库写操作失败反馈：记录日志并在面板底部提示（p.hint 为空时仅记日志）。

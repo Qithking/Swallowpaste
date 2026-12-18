@@ -71,6 +71,10 @@ type Store struct {
 	max         int
 	key         []byte // 数据库密钥（32B）：内容字段加解密用
 	openWarning string // 降级内存库原因（空表示正常打开）
+	// ListMeta 结果缓存（P5-6.1）：写方法用 defer 置 metaDirty 失效，新增写方法须同样置位；初始为脏（缓存未建立）
+	metaCache     []Item
+	metaCachedLim int  // 缓存对应的 limit
+	metaDirty     bool // 任一写操作后置位，下次 ListMeta 重建
 }
 
 // OpenWarning 返回打开失败降级内存库的原因（空串表示正常打开）。
@@ -128,13 +132,13 @@ func openStoreWithKeyWarn(path string, maxItems int, key []byte, warning string)
 		warning = addWarn(warning, fmt.Sprintf("打开历史库失败，已降级内存库：%v", err))
 		db = openMemDB()
 	}
-	s := &Store{db: db, max: maxItems, key: key, openWarning: warning}
+	s := &Store{db: db, max: maxItems, key: key, openWarning: warning, metaDirty: true}
 	if err := s.migrate(); err != nil {
 		if db != nil {
 			_ = db.Close()
 		}
 		warning = addWarn(warning, fmt.Sprintf("初始化历史库失败，已降级内存库：%v", err))
-		s = &Store{db: openMemDB(), max: maxItems, key: key, openWarning: warning}
+		s = &Store{db: openMemDB(), max: maxItems, key: key, openWarning: warning, metaDirty: true}
 		_ = s.migrate()
 	}
 	return s
@@ -387,6 +391,7 @@ func splitPaths(s string) []string {
 func (s *Store) Record(it *Item) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 
 	now := now()
 	// 条目自带时间戳则用之，否则用当前时间
@@ -505,6 +510,13 @@ func (s *Store) ListMeta(limit int) []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// P5-6.1：命中缓存直接返回副本，避免每次面板刷新全量查询+解密六字段
+	if !s.metaDirty && s.metaCachedLim == limit {
+		out := make([]Item, len(s.metaCache))
+		copy(out, s.metaCache)
+		return out
+	}
+
 	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -528,6 +540,10 @@ func (s *Store) ListMeta(limit int) []Item {
 		applySensitiveMeta(&it, sensitive)
 		items = append(items, it)
 	}
+	// 重建缓存（独立副本，调用方持有的切片不受后续失效影响）
+	s.metaCache = append([]Item(nil), items...)
+	s.metaCachedLim = limit
+	s.metaDirty = false
 	return items
 }
 
@@ -552,6 +568,7 @@ func (s *Store) GetImage(id int64) ([]byte, bool) {
 func (s *Store) Delete(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("DELETE FROM items WHERE id = ?", id)
 	return err
 }
@@ -563,6 +580,7 @@ func (s *Store) DeleteMany(ids []int64) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("DELETE FROM items WHERE id IN ("+placeholders(len(ids))+")", idArgs(ids)...)
 	return err
 }
@@ -574,6 +592,7 @@ func (s *Store) SetPinnedMany(ids []int64, pinned bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("UPDATE items SET pinned = ? WHERE id IN ("+placeholders(len(ids))+")",
 		append([]any{pinned}, idArgs(ids)...)...)
 	return err
@@ -600,6 +619,7 @@ func idArgs(ids []int64) []any {
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("DELETE FROM items WHERE pinned = 0")
 	return err
 }
@@ -608,6 +628,7 @@ func (s *Store) Clear() error {
 func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	res, err := s.db.Exec("DELETE FROM items WHERE pinned = 0 AND updated_at < ?", cutoffMillis)
 	if err != nil {
 		return 0, err
@@ -623,6 +644,7 @@ func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
 func (s *Store) ClearAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("DELETE FROM items")
 	return err
 }
@@ -631,6 +653,7 @@ func (s *Store) ClearAll() error {
 func (s *Store) TogglePin(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("UPDATE items SET pinned = 1 - pinned WHERE id = ?", id)
 	return err
 }
@@ -639,6 +662,7 @@ func (s *Store) TogglePin(id int64) error {
 func (s *Store) SetPinKey(id int64, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("UPDATE items SET pin_key = ? WHERE id = ?", key, id)
 	return err
 }
@@ -647,6 +671,7 @@ func (s *Store) SetPinKey(id int64, key string) error {
 func (s *Store) Update(id int64, preview, text, pinKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("UPDATE items SET preview = ?, text = ?, pin_key = ? WHERE id = ?",
 		s.encStr(preview), s.encStr(text), pinKey, id)
 	return err
@@ -656,6 +681,7 @@ func (s *Store) Update(id int64, preview, text, pinKey string) error {
 func (s *Store) Touch(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 	_, err := s.db.Exec("UPDATE items SET updated_at = ?, copy_count = copy_count + 1 WHERE id = ?", now(), id)
 	return err
 }

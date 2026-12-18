@@ -1698,6 +1698,79 @@ func TestSettingsBumpScope(t *testing.T) {
 	}
 }
 
+// TestMarkCopiedLightUpdate（P5-6.2）：markCopied 轻量更新——last_copy 移段头、copy_count 内存重排、first_copy 位置不变、置顶段内升段头。
+func TestMarkCopiedLightUpdate(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.s.SortBy = "last_copy"
+		st.s.MaxItems = 50
+		// 隔离库：OpenStore 会打开用户真实历史库，内容断言须用 TempDir 隔离库
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		// 显式时间戳保证排序确定性（Record 尊重传入值，0 时才取 now）
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "甲", Preview: "甲", Hash: "c1", CreatedAt: 1000, UpdatedAt: 1000})
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "乙", Preview: "乙", Hash: "c2", CreatedAt: 2000, UpdatedAt: 2000})
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "丙", Preview: "丙", Hash: "c3", CreatedAt: 3000, UpdatedAt: 3000})
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Post(func() { st.refresh() })
+	app.Settle()
+
+	// last_copy：复制列表第二项（乙）→ 移到列表头部，其余条目保持相对顺序后移
+	app.Post(func() {
+		second := st.items.Get()[1]
+		st.markCopied(second.ID)
+	})
+	app.Settle()
+	got := st.items.Get()
+	if got[0].Text != "乙" || got[1].Text != "丙" || got[2].Text != "甲" {
+		t.Fatalf("last_copy 应将复制条目移到头部: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+	if got[0].CopyCount != 2 {
+		t.Fatalf("复制次数应加一: %d", got[0].CopyCount)
+	}
+
+	// copy_count：切换模式后复制甲（cc→2）→ 内存重排（甲乙同次数，UpdatedAt 兜底甲在前）
+	app.Post(func() {
+		st.s.SortBy = "copy_count"
+		st.markCopied(got[2].ID)
+	})
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "甲" || got[1].Text != "乙" || got[2].Text != "丙" {
+		t.Fatalf("copy_count 模式应内存重排: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+
+	// first_copy：复制乙 → 按 CreatedAt 排序（复制不影响位置，乙仍在中间）
+	app.Post(func() {
+		st.s.SortBy = "first_copy"
+		st.markCopied(got[1].ID)
+	})
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "丙" || got[1].Text != "乙" || got[2].Text != "甲" {
+		t.Fatalf("first_copy 模式应按创建时间排序: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+	if got[1].CopyCount != 3 {
+		t.Fatalf("first_copy 模式应更新复制次数: %d", got[1].CopyCount)
+	}
+
+	// 置顶段内 last_copy：置顶乙和丙后复制丙 → 丙升到置顶段头部
+	app.Post(func() {
+		st.s.SortBy = "last_copy"
+		_ = st.store.TogglePin(st.items.Get()[1].ID) // 置顶丙
+		_ = st.store.TogglePin(st.items.Get()[0].ID) // 置顶乙
+		st.refresh()
+	})
+	app.Settle()
+	app.Post(func() { st.markCopied(st.items.Get()[1].ID) }) // 复制丙（置顶段第二位）
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "丙" || got[1].Text != "乙" || got[2].Text != "甲" {
+		t.Fatalf("置顶条目复制后应升到置顶段头部: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+}
+
 // ─── r132 ① 右键菜单 / ③ 多选批量 ───
 
 // revealTestApp 构造带一条文件条目的面板（右键菜单「在 Finder 中显示」用例）。
