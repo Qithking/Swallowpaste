@@ -29,22 +29,24 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := settings.Default() // Theme=system
 		st = &PopupState{
-			cx:          cx,
-			selector:    base.NewSelection(cx, false),
-			s:           s,
-			settingsSig: core.NewSignal(cx, 1),
-			panelH:      core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-			panelNowH:   core.NewSignal[float64](cx, 0),
-			items:       core.NewSignalFunc(cx, []history.Item{}, nil),
-			search:      core.NewSignal(cx, ""),
-			hint:        core.NewSignal(cx, ""),
-			preview:     core.NewSignal(cx, false),
-			alignRight:  core.NewSignal(cx, false),
-			iconReady:   core.NewSignal(cx, false),
-			iconBump:    core.NewSignal(cx, 0),
-			image:       popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)},
-			updResult:   core.NewSignal(cx, updateResult{}),
-			update:      popupUpdateState{sig: core.NewSignal(cx, false)},
+			cx:            cx,
+			selector:      base.NewSelection(cx, false),
+			s:             s,
+			settingsSig:   core.NewSignal(cx, 1),
+			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
+			panelH:        core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+			panelNowH:     core.NewSignal[float64](cx, 0),
+			items:         core.NewSignalFunc(cx, []history.Item{}, nil),
+			search:        core.NewSignal(cx, ""),
+			hint:          core.NewSignal(cx, ""),
+			preview:       core.NewSignal(cx, false),
+			alignRight:    core.NewSignal(cx, false),
+			iconReady:     core.NewSignal(cx, false),
+			iconBump:      core.NewSignal(cx, 0),
+			image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)},
+			updResult:     core.NewSignal(cx, updateResult{}),
+			update:        popupUpdateState{sig: core.NewSignal(cx, false)},
+			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
 		st.store = history.OpenStore(20)
 		return st.buildContent(cx)

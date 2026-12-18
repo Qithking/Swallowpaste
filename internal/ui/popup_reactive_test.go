@@ -30,8 +30,9 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		cx:       cx,
 		selector: base.NewSelection(cx, true), // 与生产一致开多选（r132 ③ 批量用例直接 Toggle 构造选择态）
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
-		s:           s,
-		settingsSig: core.NewSignal(cx, 1),
+		s:             s,
+		settingsSig:   core.NewSignal(cx, 1),
+		appearanceSig: core.NewSignal(cx, 1), // P7-8.1：外观信号
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
@@ -49,6 +50,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		update:        popupUpdateState{sig: core.NewSignal(cx, false)},                                  // 更新窗口状态建立/销毁信号
 		queue:         popupQueueState{sig: core.NewSignal(cx, 0)},                                       // 序列粘贴队列徽标跟踪读取（r108 ⑧）
 		pasteFn:       func() error { return nil },                                                       // 测试注入空操作：避免真实向前台发模拟粘贴键
+		deps:          &mockPlatformDeps{},                                                               // P7-8.4：测试注入 mock 平台依赖
 	}
 }
 

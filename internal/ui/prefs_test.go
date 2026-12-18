@@ -20,18 +20,21 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 	var p *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p = &PopupState{
-			cx:          cx,
-			s:           settings.Default(),
-			settingsSig: core.NewSignal(cx, 1),
-			search:      core.NewSignal(cx, ""),
-			hint:        core.NewSignal(cx, ""),
-			updResult:   core.NewSignal(cx, updateResult{}),
-			update:      popupUpdateState{sig: core.NewSignal(cx, false)},
+			cx:            cx,
+			s:             settings.Default(),
+			settingsSig:   core.NewSignal(cx, 1),
+			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
+			search:        core.NewSignal(cx, ""),
+			hint:          core.NewSignal(cx, ""),
+			updResult:     core.NewSignal(cx, updateResult{}),
+			update:        popupUpdateState{sig: core.NewSignal(cx, false)},
+			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
 		for _, f := range cfg {
 			f(p)
 		}
 		prefs = newPrefsState(cx, settings.Load())
+		prefs.ensureAcc = p.deps.EnsureAccessibility // P7-8.4：授权引导走 mock，避免真实 osascript
 		return prefs.content(p)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	return app, prefs, p
@@ -569,10 +572,10 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Settle()
 
-	if st.prefsWin == nil {
+	if st.prefs.win == nil {
 		t.Fatal("前置：设置窗口应已打开")
 	}
-	if st.prefsWin.Closed() {
+	if st.prefs.win.Closed() {
 		t.Fatal("前置：设置窗口打开后不应立即关闭")
 	}
 
@@ -580,7 +583,7 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 	app.Post(func() { st.settingsSig.Set(st.settingsSig.Get() + 1) })
 	app.Settle()
 
-	if st.prefsWin.Closed() {
+	if st.prefs.win.Closed() {
 		t.Fatal("主面板重建后设置窗口必须存活（窗口 scope 应挂应用根而非事件上下文）")
 	}
 }
@@ -589,7 +592,7 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 
 // newSensitiveTestState 构造带敏感配置的 PopupState（不启动 UI），供 Sensitive 回调单测。
 func newSensitiveTestState(s settings.Settings) *PopupState {
-	return &PopupState{s: s}
+	return &PopupState{s: s, deps: &mockPlatformDeps{}}
 }
 
 // TestPopupStateSensitiveDrop 命中敏感且 SensitiveDrop 开启时返回丢弃。

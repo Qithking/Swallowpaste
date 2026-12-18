@@ -59,49 +59,41 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 }
 
 // ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
-// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号。
+// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号（P7-8.3：使用 auxiliaryWindow 管理 scope）。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
 	if p.update.dialog == nil {
-		if p.update.scope != nil {
-			p.update.scope.Dispose()
-		}
-		p.update.scope = p.cx.Child()
-		p.update.dialog = newUpdateDialogState(p.update.scope, info)
+		p.update.aw.dispose() // 释放上轮残留作用域
+		p.update.aw.scope = p.cx.Child()
+		p.update.dialog = newUpdateDialogState(p.update.aw.scope, info)
 		p.update.sig.Set(true)
 	}
 	return p.update.dialog
 }
 
 // releaseUpdateDialog 清理更新窗口状态并释放信号作用域（abortDownload 须在置 nil 前调用，r98）。
-// 递增代次使旧窗口下载 goroutine 的过期回调失效。
+// 递增代次使旧窗口下载 goroutine 的过期回调失效（P7-8.3：使用 auxiliaryWindow 释放作用域）。
 func (p *PopupState) releaseUpdateDialog() {
 	p.abortDownload()
 	p.update.gen++
-	if p.update.scope != nil {
-		p.update.scope.Dispose()
-		p.update.scope = nil
-	}
+	p.update.aw.dispose()
 	p.update.dialog = nil
-	p.update.win = nil
 	p.update.sig.Set(false)
 }
 
-// openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口。
+// openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口（P7-8.3：使用 auxiliaryWindow 管理生命周期）。
 func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
-	if showFront(p.update.win) {
+	if p.update.aw.showFront() {
 		return
 	}
 	p.ensureUpdateDialog(info)
 	// winH 初始为 OpenWindow 的 Height（内容区高），resizeUpdateWin 用 Frame.Height - winH 实测 chrome（r120）
 	p.update.dialog.winH = updateWinMaxH
-	p.update.win = desktop.OpenWindow(p.cx, desktop.WindowOptions{
+	p.update.aw.openWithScope(p.update.aw.scope, desktop.WindowOptions{
 		Title:       "软件更新",
 		Width:       440,
 		Height:      updateWinMaxH, // 初始用上限高，OnLayout 回填后立即收紧
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
-	}, p.buildUpdateWindowContent)
-	// 用户点标题栏关闭：取消下载、释放信号作用域并清理状态（与 closeUpdateDialog 同口径）
-	p.update.win.OnClosing(p.cx, func(*core.WindowClosing) {
+	}, p.buildUpdateWindowContent, func() {
 		p.releaseUpdateDialog()
 	})
 }
@@ -137,10 +129,10 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 
 // closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件、释放信号作用域）。
 func (p *PopupState) closeUpdateDialog() {
-	if p.update.win != nil {
-		w := p.update.win
+	if p.update.aw.isOpen() {
+		w := p.update.aw.win
 		p.releaseUpdateDialog()
-		w.Close() // 触发 OnClosing，releaseUpdateDialog 幂等
+		w.Close() // Close 直接关窗不问 OnClosing，幂等由先行 releaseUpdateDialog 保证
 		return
 	}
 	// 窗口尚未建立（如测试环境）：仅清理状态
@@ -275,7 +267,7 @@ func (p *PopupState) installAndRestart() {
 			}
 			p.quitCleanup()
 			p.CloseStore()
-			desktop.RequestQuit(p.cx)
+			p.deps.RequestQuit(p.cx)
 		})
 	}()
 }

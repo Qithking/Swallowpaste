@@ -125,6 +125,9 @@ type prefsState struct {
 
 	// 立即生效回调：控件变更时触发写盘+刷新；content(p) 装配为 save(p)，测试注入空操作。
 	onApply func()
+
+	// ensureAcc 辅助功能授权引导函数（P7-8.4：默认 paste.EnsureAccessibility，测试注入空操作）
+	ensureAcc func() error
 }
 
 // newPrefsState 从当前配置初始化编辑状态。
@@ -191,8 +194,9 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		previewHotkey:    str(s.PreviewHotkey),
 		pasteQueueHotkey: str(s.PasteQueueHotkey),
 
-		status:  str(""),
-		onApply: func() {},
+		status:    str(""),
+		onApply:   func() {},
+		ensureAcc: paste.EnsureAccessibility,
 	}
 	st.cx = cx
 	// 录制控件在字面量外构造：需要引用 st 自身
@@ -204,33 +208,26 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	return st
 }
 
-// openPreferences 打开「偏好设置」窗口。
+// openPreferences 打开「偏好设置」窗口（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）。
 func (p *PopupState) openPreferences() {
-	if showFront(p.prefsWin) {
+	if p.prefs.showFront() {
 		return
-	}
-	if p.prefsScope != nil {
-		p.prefsScope.Dispose()
 	}
 	var scope *core.Scope
 	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
-	p.prefsScope = scope
 	prefs := newPrefsState(scope, settings.Load())
 	setDebugPrefs(prefs) // openperf 构建中赋值给全局变量，生产构建为空操作（见 openperf_debug.go / openperf_noop.go）
 	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
 	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
-	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
+	p.prefs.openWithScope(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
 		Height: 600,
 	}, func(cx *core.Scope) core.Node {
 		return prefs.content(p)
-	})
-	// 窗口关闭：置关闭标志通知后台探测退出，释放窗口作用域信号
-	p.prefsWin.OnClosing(scope, func(*core.WindowClosing) {
+	}, func() {
 		prefs.closed.Store(true)
-		scope.Dispose()
 	})
 }
 
@@ -254,7 +251,7 @@ func (ps *prefsState) pasteAutoControl() ui.Switch {
 	sw.OnChange = func(v bool) {
 		orig(v)
 		if v {
-			go paste.EnsureAccessibility()
+			go func() { _ = ps.ensureAcc() }()
 		}
 	}
 	return sw
@@ -373,7 +370,7 @@ func (ps *prefsState) pastePermissionIndicator() core.Node {
 			}
 			onPress := func() {
 				go func() {
-					if err := paste.EnsureAccessibility(); err != nil {
+					if err := ps.ensureAcc(); err != nil {
 						ps.cx.Post(func() {
 							if !ps.closed.Load() {
 								ps.pasteHint.Set("终端安装 xdotool 或 ydotool 后点击重试")

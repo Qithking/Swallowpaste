@@ -20,7 +20,6 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 
-	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/paste"
@@ -77,18 +76,16 @@ type popupQueueState struct {
 }
 
 // popupUpdateState 更新窗口状态：更新对话/窗口生命周期与代次管理。
-// 仅在 update_dialog.go 中引用（P4-5.1 拆分）。
+// 仅在 update_dialog.go 中引用（P4-5.1 拆分，P7-8.3 使用 auxiliaryWindow 管理窗口生命周期）。
 type popupUpdateState struct {
 	// dialog 更新窗口状态（非 nil 时窗口已打开）
 	dialog *updateDialogState
-	// win 独立更新窗口
-	win *core.Window
+	// aw 窗口生命周期管理器（scope + window）
+	aw auxiliaryWindow
 	// sig 跟踪窗口状态建立/销毁，驱动更新窗口内容重渲染
 	sig *core.Signal[bool]
 	// gen 窗口代次：窗口重建后递增，丢弃旧窗口下载 goroutine 的过期回调
 	gen int
-	// scope 窗口内容作用域（关闭时释放信号）
-	scope *core.Scope
 }
 
 // popupImageState 图片缓存与预载状态：图片二进制就绪 bump 信号、去抖定时器、显示代次、LRU 缓存。
@@ -137,11 +134,9 @@ type PopupState struct {
 	// update 更新窗口状态（P4-5.1 拆分为 popupUpdateState 子结构体）
 	update popupUpdateState
 
-	// 附属窗口（关于 / 偏好设置），窗口作用域随打开创建、关闭释放
-	aboutWin   *core.Window
-	aboutScope *core.Scope
-	prefsWin   *core.Window
-	prefsScope *core.Scope
+	// 附属窗口（关于 / 偏好设置），窗口作用域随打开创建、关闭释放（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）
+	about auxiliaryWindow
+	prefs auxiliaryWindow
 
 	// Signals
 	items   *core.Signal[[]history.Item]
@@ -182,6 +177,9 @@ type PopupState struct {
 	// pasteFn 模拟粘贴按键注入点：默认 paste.Paste，测试替换为空操作（避免测试向真实前台发 ⌘V）
 	pasteFn func() error
 
+	// deps 平台依赖注入点（P7-8.4）：生产走真实调用，测试注入 mock 避免副作用
+	deps PlatformDeps
+
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
 
@@ -193,6 +191,8 @@ type PopupState struct {
 
 	// 设置变更信号：保存设置后 Set 触发，UI 响应式更新（r132 ①改版本号计数：Settings 加切片字段后不再 comparable）
 	settingsSig *core.Signal[int]
+	// appearanceSig 外观类设置变更信号（P7-8.1）：外观字段变化时递增，供样式级响应更新（见 reloadSettings）。
+	appearanceSig *core.Signal[int]
 
 	// cycle 模式状态（规范 §11）
 	cycleActive bool      // 弹窗已打开且修饰键仍按住
@@ -277,6 +277,15 @@ func (p *PopupState) reloadSettings() {
 	if old.Hotkey() != p.s.Hotkey() || old.PasteQueue != p.s.PasteQueue || old.PasteQueueHotkey != p.s.PasteQueueHotkey {
 		p.registerHotkeys(p.cx)
 	}
+	// P7-8.1：外观字段变化时额外触发 appearanceSig 供样式级响应更新（衬底色等）；
+	// settingsSig 仍无条件 bump（整树重建保留），外观按区域重建为 §8.1 遗留项。
+	if p.appearanceSig != nil && (old.Theme != p.s.Theme || old.PanelOpacity != p.s.PanelOpacity ||
+		old.MenuIcon != p.s.MenuIcon || old.ImageHeight != p.s.ImageHeight ||
+		old.PopupWidth != p.s.PopupWidth || old.PopupHeight != p.s.PopupHeight ||
+		old.ShowTitle != p.s.ShowTitle || old.ShowFooter != p.s.ShowFooter ||
+		old.ShowAppIcons != p.s.ShowAppIcons) {
+		p.appearanceSig.Set(p.appearanceSig.Get() + 1)
+	}
 	p.settingsSig.Set(p.settingsSig.Get() + 1)
 	p.refresh()
 }
@@ -318,6 +327,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, 1)
+	// 外观类设置变更信号（P7-8.1）
+	state.appearanceSig = core.NewSignal(cx, 1)
 	// 敏感条目「显示原文」临时切换（能力扩展 15）
 	state.previewReveal = core.NewSignal(cx, false)
 	// 暂停状态信号（规范 §3）
@@ -335,15 +346,17 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.queue.sig = core.NewSignal(cx, 0)
 	// 模拟粘贴按键（r108 ⑥）：真实环境走平台实现，测试经 newTestPopupState 注入空操作
 	state.pasteFn = paste.Paste
-	appicon.SetReadyCallback(func() {
+	// 平台依赖注入（P7-8.4）：生产走真实调用，测试注入 mock
+	state.deps = defaultPlatformDeps{}
+	state.deps.SetIconReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
 	// 单应用图标异步加载就绪回调：WarmPNG 完成后 bump 触发行重渲染
-	appicon.SetPNGReadyCallback(func(string) {
+	state.deps.SetPNGReadyCallback(func(string) {
 		cx.Post(func() { state.iconBump.Set(state.iconBump.Get() + 1) })
 	})
 	// 应用显示名表就绪回调：仅注册一次，避免偏好设置反复打开覆盖回调导致旧状态泄漏
-	appicon.SetNamesReadyCallback(func() {
+	state.deps.SetNamesReadyCallback(func() {
 		cx.Post(func() { state.namesReady.Set(true) })
 	})
 	// 图片二进制就绪 bump 信号 + LRU 缓存
@@ -505,9 +518,8 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 				Overflow:     core.Hidden,
 				MinWidth:     core.Pt(320),
 				MaxWidth:     core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
-				Background:   p.panelTint(), // 衬底压住透出的背景
 			},
-			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑）
+			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH/appearanceSig——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑，P7-8.1：外观变化只 restyle）
 			StyleFunc: p.rootStyleFunc,
 			// 实测面板内容高回填 panelNowH（预览列 MaxHeight 与预览图片高度自适应的数据源）；OnLayout 仅在移动/改尺寸后触发，同值 Set 去重不形成反馈环
 			OnLayout: func(b core.Bounds) { p.panelNowH.Set(float64(b.Size.Height)) },
@@ -516,11 +528,15 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 	})
 }
 
-// rootStyleFunc 根容器样式函数：StyleFunc 在 renderEffect 中执行，跟踪读 preview/alignRight/panelH 三个信号，变化只触发本节点 restyle+markLayout 不重建子树（解决 preview.Set 整树重建导致的预览闪动与拖动卡顿）。
+// rootStyleFunc 根容器样式函数：StyleFunc 在 renderEffect 中执行，跟踪读 preview/alignRight/panelH/appearanceSig 信号，变化只触发本节点 restyle+markLayout 不重建子树（解决 preview.Set 整树重建导致的预览闪动与拖动卡顿；P7-8.1：appearanceSig 跟踪外观变化使衬底色只 restyle）。
 func (p *PopupState) rootStyleFunc() core.Style {
+	if p.appearanceSig != nil {
+		p.appearanceSig.Get() // 跟踪外观信号：PanelOpacity/Theme 等变化时 restyle 衬底色
+	}
 	s := core.Style{MaxHeight: core.Pt(core.Points(p.panelH.Get()))}
 	s.Direction = core.Column
 	s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth)))
+	s.Background = p.panelTint() // 衬底压住透出的背景
 	if p.preview.Get() {
 		s.Direction = core.Row
 		s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt))
@@ -742,7 +758,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			p.footerMenuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
 				p.quitCleanup()
 				p.CloseStore()
-				desktop.RequestQuit(p.cx)
+				p.deps.RequestQuit(p.cx)
 			}),
 		}...),
 	}
@@ -993,7 +1009,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 func (p *PopupState) performPaste() {
 	if err := p.pasteFn(); err != nil {
 		p.queueReinsert() // 模拟按键失败：队列条目回插，下按触发键重试
-		go paste.EnsureAccessibility()
+		go p.deps.EnsureAccessibility()
 	}
 }
 
