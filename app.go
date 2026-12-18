@@ -16,6 +16,7 @@ import (
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/clipboard"
 	"github.com/thking/swallowpaste/internal/history"
+	"github.com/thking/swallowpaste/internal/logpath"
 	"github.com/thking/swallowpaste/internal/settings"
 	"github.com/thking/swallowpaste/internal/ui"
 	"github.com/thking/swallowpaste/internal/updater"
@@ -45,11 +46,14 @@ func main() {
 		ui.SetEmbeddedVersion(m.Version)
 	}
 	// 调试日志输出到文件（macOS GUI 应用 stderr 不到统一日志系统），退出时关闭句柄
+	// 跨平台日志路径见 logpath 包；0700 一步到位满足 XDG state 目录私有建议（macOS/Windows 无副作用）
 	var debugLogFile *os.File
-	if logDir := filepath.Join(os.Getenv("HOME"), "Library", "Logs"); logDir != "" {
-		if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			log.SetOutput(f)
-			debugLogFile = f
+	if logDir := logpath.LogDir(); logDir != "" {
+		if mkErr := os.MkdirAll(logDir, 0o700); mkErr == nil {
+			if f, err := os.OpenFile(filepath.Join(logDir, "swallowpaste-debug.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+				log.SetOutput(f)
+				debugLogFile = f
+			}
 		}
 	}
 	defer func() {

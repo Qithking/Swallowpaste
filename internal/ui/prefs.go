@@ -104,6 +104,9 @@ type prefsState struct {
 	// pastePermitted 辅助功能授权状态（仅 macOS 探测）：pastePermUnknown 探测中 / pastePermGranted 已授权 / pastePermDenied 未授权
 	pastePermitted *core.Signal[int]
 
+	// pasteHint 权限区补充提示（Linux「安装工具」点击后展示安装命令，避免按钮无实际动作）
+	pasteHint *core.Signal[string]
+
 	// pasteWatchRunning 权限轮询单飞标志：轮询进行中重复点击「去授权」不叠加 goroutine
 	pasteWatchRunning atomic.Bool
 
@@ -165,6 +168,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		copyAsPlainText: flag(s.CopyAsPlainText),
 		pasteQueue:      flag(s.PasteQueue),
 		pastePermitted:  core.NewSignal(cx, pastePermUnknown),
+		pasteHint:       core.NewSignal(cx, ""),
 
 		// 外观
 		theme:                    str(s.Theme),
@@ -284,9 +288,10 @@ func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Nod
 	}
 }
 
-// probePastePermission 后台探测辅助功能授权（仅 macOS，其他平台无需授权不显示指示），更新状态信号；探测带 2 秒超时不卡 UI。
+// probePastePermission 后台探测粘贴可用性（macOS 探测辅助功能授权；Linux 检查 xdotool/ydotool 安装），更新状态信号；探测带 2 秒超时不卡 UI。
 func (ps *prefsState) probePastePermission() {
-	if runtime.GOOS != "darwin" {
+	// Windows 无需权限也无需外部工具，不显示指示器
+	if runtime.GOOS == "windows" {
 		return
 	}
 	go func() {
@@ -352,7 +357,7 @@ func (ps *prefsState) watchPastePermission() {
 	})
 }
 
-// pastePermissionIndicator 授权状态指示：绿点=已授权；「去授权」按钮=未授权，点击打开系统设置面板并轮询刷新；探测中不显示。
+// pastePermissionIndicator 授权状态指示：绿点=已授权/工具已安装；「去授权」按钮=macOS 未授权；「安装工具」按钮=Linux 工具缺失；探测中不显示。
 func (ps *prefsState) pastePermissionIndicator() core.Node {
 	green := core.RGB(0x34C759) // macOS 系统绿
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -360,13 +365,38 @@ func (ps *prefsState) pastePermissionIndicator() core.Node {
 		case pastePermGranted:
 			return ui.Icon(pastePermDotSVG, 10, func() core.Color { return green })
 		case pastePermDenied:
-			return ui.Button{
-				Text:    "去授权",
-				Variant: ui.ButtonGhost,
-				TestID:  "prefs-paste-permission",
-				OnPress: func() {
-					go paste.EnsureAccessibility()
-					go ps.watchPastePermission()
+			// macOS 未授权显示「去授权」；Linux 工具缺失显示「安装工具」，点击后工具仍缺失则展示引导文案
+			isLinux := runtime.GOOS == "linux"
+			label := "去授权"
+			if isLinux {
+				label = "安装工具"
+			}
+			onPress := func() {
+				go func() {
+					if err := paste.EnsureAccessibility(); err != nil {
+						ps.cx.Post(func() {
+							if !ps.closed.Load() {
+								ps.pasteHint.Set("终端安装 xdotool 或 ydotool 后点击重试")
+							}
+						})
+					}
+				}()
+				go ps.watchPastePermission()
+			}
+			btn := ui.Button{Text: label, Variant: ui.ButtonGhost, TestID: "prefs-paste-permission", OnPress: onPress}
+			if !isLinux {
+				return btn
+			}
+			return core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{AlignItems: core.AlignCenter, Gap: 6}
+				},
+				Children: []core.Node{
+					btn,
+					core.Text{
+						ContentFunc: func() string { return ps.pasteHint.Get() },
+						Style:       core.Style{FontSize: 12, Color: core.RGB(0x888888)},
+					},
 				},
 			}
 		}

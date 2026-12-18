@@ -170,11 +170,12 @@ func (w *winWatcher) wndProc(hwnd uintptr, message uint32, wParam, lParam uintpt
 	return r
 }
 
-// Stop 停止监听：窗口已就绪则投递 WM_APP_STOP，未就绪则置 stopped 由 run 在创建前检查退出。
+// Stop 停止监听：清空 onChange 防止后续 WM_CLIPBOARDUPDATE 调用已失效的回调；窗口已就绪则投递 WM_APP_STOP，未就绪则置 stopped 由 run 在创建前检查退出。
 func (w *winWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		w.mu.Lock()
 		w.stopped = true
+		w.onChange = nil // 清空回调：Stop 后 wndProc 可能仍收到 WM_CLIPBOARDUPDATE，置 nil 使 fireOnChange 跳过
 		hwnd := w.hwnd
 		w.mu.Unlock()
 		if hwnd != 0 {
