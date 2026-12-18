@@ -5,6 +5,7 @@ package ui
 // 设置应用级外观，导致原生 UI 控件（Switch/Select/Input/标题栏等）不跟随主题变化。
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -21,9 +22,8 @@ import (
 // 修复前：reloadSettings 只更新 p.dark 变量，不调用 cx.SetAppearance()，
 // cx.Dark() 始终跟随系统外观而非主题设置，导致原生控件外观不变。
 func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
-	// 隔离 HOME 目录，避免写入真实用户配置
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	// 隔离配置目录，避免写入真实用户配置（跨平台兼容）
+	isolateUserConfigDir(t)
 
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -49,7 +49,7 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			update:        popupUpdateState{sig: core.NewSignal(cx, false)},
 			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: false}))
 	app.Settle()

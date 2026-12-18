@@ -256,7 +256,7 @@ func TestPrefsPanelOpacityInput(t *testing.T) {
 // TestPrefsIgnoreSourceList 验证：忽略应用清单在子 tab 列表展示，点「移除」从名单删除并立即保存（r132 ① / r139 统一列表）。
 func TestPrefsIgnoreSourceList(t *testing.T) {
 	// 移除会真实走 settings.Save + Load，HOME 隔离防污染用户配置
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
 		p.s.IgnoredSourceApps = []string{"com.example.editor"}
 	})
@@ -314,7 +314,7 @@ func TestPrefsIgnoreTabsSwitch(t *testing.T) {
 
 // TestPrefsIgnoreTypesAddRemove 验证：类型清单草稿行添加（成功关闭草稿行、重复拒绝提示、立即落盘）与行移除。
 func TestPrefsIgnoreTypesAddRemove(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t)
 
 	app.Press("id:prefs-tab-ignore")
@@ -379,7 +379,7 @@ func TestPrefsIgnoreTypesAddRemove(t *testing.T) {
 
 // TestPrefsIgnorePatternsValidate 验证：非法正则提交显示错误且不入清单，合法正则正常入库。
 func TestPrefsIgnorePatternsValidate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t)
 
 	app.Press("id:prefs-tab-ignore")
@@ -417,7 +417,7 @@ func TestPrefsIgnorePatternsValidate(t *testing.T) {
 
 // TestPrefsIgnoreTypesReset 验证：自定义清单点「重置」恢复默认瞬态类型（r138 三组都有重置）。
 func TestPrefsIgnoreTypesReset(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t, func(p *PopupState) {
 		p.s.IgnoredPasteboardTypes = []string{"custom.type"}
 	})
@@ -441,7 +441,7 @@ func TestPrefsIgnoreTypesReset(t *testing.T) {
 
 // TestPrefsIgnoreAppPicker 验证：选择应用对话框注入扫描结果后搜索过滤、点击候选行加入名单并关闭对话框。
 func TestPrefsIgnoreAppPicker(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, prefs, p := newPrefsTestApp(t)
 
 	// 不走 openAppPicker（避免真实全盘扫描）：直接注入打开态与扫描结果
@@ -554,7 +554,7 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 // p.cx.Child() 会把窗口 scope 挂到临时上下文，settingsSig 触发主面板重建时窗口被级联
 // 销毁（绕过 OnClosing）。测试在 Dynamic 构建上下文中等价模拟该非根执行场景。
 func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	opened := false
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -681,10 +681,11 @@ func TestPopupStateSensitiveDropPriority(t *testing.T) {
 
 // TestPrefsSensitiveSwitchesPersist 高级 tab 敏感开关点击后立即落盘（方案 L100）。
 func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
-		// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
-		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+	// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
+	p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+	t.Cleanup(func() { p.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
 	})
 	app.Press("id:prefs-tab-advanced")

@@ -5,6 +5,7 @@ package clipboard
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -385,6 +386,9 @@ func TestResolveInodeAlias(t *testing.T) {
 	}
 
 	// 内核调用链验证：realPathViaFGetpath 对真实文件返回真实路径（真实 inode 别名无法在单测构造）
+	if runtime.GOOS != "darwin" {
+		t.Skip("realPathViaFGetpath 基于 fcntl F_GETPATH，仅 darwin 可验证")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "真实文件.docx")
 	if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {

@@ -227,6 +227,8 @@ func TestUpdateDialogStartButton(t *testing.T) {
 
 	app.Press("id:updateStart")
 	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseReady })
+	// settleFor 达成条件即返回，phaseReady 的 UI 帧可能尚未重建（CI 时序），补一次 Settle
+	app.Settle()
 
 	dl.mu.Lock()
 	calls := dl.calls

@@ -5,6 +5,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -43,12 +44,20 @@ func TestDefault(t *testing.T) {
 	}
 }
 
-func TestSaveAndLoad(t *testing.T) {
+// isolateConfigDir 把 os.UserConfigDir 的目录来源重定向到临时路径：
+// darwin/linux 走 HOME，windows 走 %AppData%（Setenv HOME 对其无效，须同步重定向）。
+func isolateConfigDir(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
-	// 设置 HOME 重定向 configPath
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	if runtime.GOOS == "windows" {
+		t.Setenv("APPDATA", dir)
+		return
+	}
+	t.Setenv("HOME", dir)
+}
+
+func TestSaveAndLoad(t *testing.T) {
+	isolateConfigDir(t)
 
 	original := Default()
 	original.MaxItems = 50
@@ -80,10 +89,7 @@ func TestSaveAndLoad(t *testing.T) {
 }
 
 func TestLoadMissing(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
 	// 配置文件不存在：返回默认值
 	s := Load()
@@ -93,14 +99,11 @@ func TestLoadMissing(t *testing.T) {
 }
 
 func TestLoadMalformed(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
-	cfgDir := filepath.Join(dir, "Library", "Application Support", "swallowpaste")
+	cfgDir := filepath.Dir(configPath())
 	os.MkdirAll(cfgDir, 0o755)
-	os.WriteFile(filepath.Join(cfgDir, "settings.yaml"), []byte("invalid: yaml: ["), 0o644)
+	os.WriteFile(configPath(), []byte("invalid: yaml: ["), 0o644)
 
 	// 损坏时回退默认值不 panic
 	s := Load()
@@ -175,10 +178,7 @@ func TestDefaultAdvanced(t *testing.T) {
 
 // TestSaveLoadAdvanced 验证 §13 新增字段的持久化。
 func TestSaveLoadAdvanced(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
 	original := Default()
 	original.IgnoreEvents = true

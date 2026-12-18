@@ -4,6 +4,7 @@ package ui
 
 import (
 	"math"
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -196,12 +197,12 @@ func TestMouseEnterResetsAnchor(t *testing.T) {
 // TestRowViewsHaveMouseMoveHandler 验证：文本行、文件行与图片行都挂上鼠标移动回调，否则横向移动不会触发自动展开。
 func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	// 图片行会异步取图片二进制：需要真实 store（HOME 指向临时目录隔离）
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 

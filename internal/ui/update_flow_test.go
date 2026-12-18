@@ -6,6 +6,7 @@ package ui
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// releaseFixture 测试用发布信息（新版本 v0.1.3，macOS 资产）。
+// releaseFixture 测试用发布信息（新版本 v0.1.3，含三平台资产）。
 func releaseFixture() *updater.ReleaseInfo {
 	return &updater.ReleaseInfo{
 		TagName: "v0.1.3",
@@ -25,6 +26,8 @@ func releaseFixture() *updater.ReleaseInfo {
 		Body:    "Bug 修复与性能改进",
 		Assets: []updater.Asset{
 			{Name: "macos.dmg", URL: "https://example.com/macos.dmg", Size: 14000000, Platform: "macos_universal"},
+			{Name: "windows-setup.exe", URL: "https://example.com/windows-setup.exe", Size: 14000000, Platform: "windows_x64"},
+			{Name: "linux.AppImage", URL: "https://example.com/linux.AppImage", Size: 14000000, Platform: "linux_x64"},
 		},
 	}
 }
@@ -212,12 +215,12 @@ func TestFooterUpdateBadge(t *testing.T) {
 // 运行中改通道检查/下载仍走旧通道，需重启应用才生效（下载 URL 由检查结果携带通道前缀）。
 func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	// 隔离 HOME 目录，避免写入真实用户配置
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newUpdateTestPopupState(cx)
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
 		// 模拟 app.go 启动注入：Checker 按启动时刻的通道（github）创建
 		st.updater = &updater.Updater{Checker: updater.NewChecker("github", "stable"), Channel: "github"}
 		return core.View{Children: []core.Node{}}

@@ -17,18 +17,24 @@ import (
 )
 
 // FileURL 把本地绝对路径转为 file:// URL 字符串（百分号编码），即 public.file-url 表示的 UTF-8 字节内容。
+// Windows 路径含反斜杠，url.URL.String() 会将其百分号编码为 %5C 导致接收端无法解析；
+// 先统一转为正斜杠（RFC 8089 file URL 路径分隔符始终为正斜杠）。
 func FileURL(path string) string {
+	path = filepath.ToSlash(path)
 	u := url.URL{Scheme: "file", Path: path}
 	return u.String()
 }
 
 // parseFileURL 判断 text 是否为指向本地绝对路径的单行 file:// URL，返回解码后的本地路径。
+// 路径有效性检查用 strings.HasPrefix(path, "/") 而非 filepath.IsAbs：
+// file:// URL 路径始终以正斜杠开头（RFC 8089），但 filepath.IsAbs 在 Windows 上
+// 对 "/tmp/a.txt" 返回 false（需要盘符前缀），会导致 Unix 格式的 file:// URL 全部被误拒。
 func parseFileURL(text string) (string, bool) {
 	if !strings.HasPrefix(text, "file://") || strings.ContainsAny(text, "\n\r") {
 		return "", false
 	}
 	path, err := url.PathUnescape(strings.TrimPrefix(text, "file://"))
-	if err != nil || path == "" || !filepath.IsAbs(path) {
+	if err != nil || path == "" || !strings.HasPrefix(path, "/") {
 		return "", false
 	}
 	return path, true
