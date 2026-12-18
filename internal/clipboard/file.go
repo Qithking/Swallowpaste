@@ -3,6 +3,7 @@ package clipboard
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -195,6 +196,8 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 	}
 	stored, w, h, err := normalizeImage(data)
 	if err != nil {
+		// 超大图或解码失败不静默吞掉，记日志便于定位「截图未入库」类反馈
+		log.Printf("图像解码失败，跳过入库: %v", err)
 		return nil
 	}
 	return []history.Item{{
@@ -284,18 +287,29 @@ func textIsFileNames(text string, paths []string) bool {
 	return textIsConcatenatedNames(text, names)
 }
 
+// textIsConcatenatedNamesMax 文件名拼接判定的文本长度上限：超过此值直接返回 false，
+// 避免回溯匹配在极端场景（长文本 + 短文件名）下的指数级复杂度（P2-3.2 修复）。
+const textIsConcatenatedNamesMax = 200
+
 // textIsConcatenatedNames 判定文本能否由文件名无分隔符拼接而成（回溯匹配，长名优先）。
+// 长度超过 textIsConcatenatedNamesMax 直接返回 false，避免指数级最坏复杂度（P2-3.2 修复）。
 func textIsConcatenatedNames(text string, names []string) bool {
-	if text == "" {
+	if text == "" || len(text) > textIsConcatenatedNamesMax {
 		return false
 	}
 	sorted := append([]string(nil), names...)
 	sort.Slice(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
+	// 动态规划记忆化：已访问的 rem 子串不再重复展开
+	visited := make(map[string]bool)
 	var match func(rem string) bool
 	match = func(rem string) bool {
 		if rem == "" {
 			return true
 		}
+		if visited[rem] {
+			return false
+		}
+		visited[rem] = true
 		for _, n := range sorted {
 			if n != "" && strings.HasPrefix(rem, n) && match(rem[len(n):]) {
 				return true
@@ -318,22 +332,80 @@ func containsString(list []string, s string) bool {
 
 // ─── 内核文件引用 URL 解析 ───
 
+// fileRefCacheMax 文件引用路径缓存条目上限（P1-2.3 修复：防止无限增长）
+const fileRefCacheMax = 256
+
 // fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）。
-var fileRefCache sync.Map
+// LRU 缓存，上限 fileRefCacheMax 条，超限淘汰最久未访问（P1-2.3 修复：原 sync.Map 无上限无清理）。
+var fileRefCache = newFileRefLRU(fileRefCacheMax)
+
+// fileRefLRU 线程安全的字符串 LRU 缓存：order 维护访问序（尾部最近），超上限淘汰头部最旧条目。
+type fileRefLRU struct {
+	mu      sync.Mutex
+	max     int
+	entries map[string]string
+	order   []string
+}
+
+// newFileRefLRU 创建上限为 max 的文件引用路径 LRU 缓存。
+func newFileRefLRU(max int) *fileRefLRU {
+	return &fileRefLRU{
+		max:     max,
+		entries: make(map[string]string),
+	}
+}
+
+// load 查询缓存，命中时刷新访问序并返回值与 true。
+func (c *fileRefLRU) load(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v, ok := c.entries[key]
+	if !ok {
+		return "", false
+	}
+	c.touchLocked(key)
+	return v, true
+}
+
+// store 写入缓存，超上限时淘汰最久未访问的条目。
+func (c *fileRefLRU) store(key, val string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; !exists {
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = val
+	for len(c.entries) > c.max && len(c.order) > 0 {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, oldest)
+	}
+}
+
+// touchLocked 把 key 移到访问序尾部（调用方需持有 mu）。
+func (c *fileRefLRU) touchLocked(key string) {
+	for i, v := range c.order {
+		if v == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			c.order = append(c.order, key)
+			return
+		}
+	}
+}
 
 // resolveFileReferencePathCached 解析文件引用路径并缓存；普通路径直接返回。
 func resolveFileReferencePathCached(path string) string {
 	if !strings.Contains(path, "/.file/id=") {
 		return path
 	}
-	if v, ok := fileRefCache.Load(path); ok {
-		return v.(string)
+	if v, ok := fileRefCache.load(path); ok {
+		return v
 	}
 	real := resolveFileReferencePath(path)
 	if real == path || strings.Contains(real, "/.file/id=") {
 		real = "" // Foundation 未解析（或原样返回）视为失败
 	}
-	fileRefCache.Store(path, real)
+	fileRefCache.store(path, real)
 	return real
 }
 

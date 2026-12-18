@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,11 +78,16 @@ type githubRelease struct {
 	} `json:"assets"`
 }
 
+// ErrNotModified 表示 ETag 命中 304：发布内容未变化，调用方按「已是最新」处理。
+var ErrNotModified = errors.New("发布内容未变化")
+
 // githubChecker 直连 GitHub API 的检查器。
+// 缓存上次检查的 ETag，利用 GitHub 的 If-None-Match 机制减少 API 消耗（P3-4.6 修复）。
 type githubChecker struct {
 	apiURL string
 	track  string // stable / beta
 	client *http.Client
+	etag   string // 上次响应的 ETag，用于 If-None-Match 请求头
 }
 
 // NewChecker 创建默认 GitHub API 检查器。track 决定版本轨道：
@@ -107,13 +113,25 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	// ETag 缓存：携带上次响应的 ETag，GitHub 返回 304 Not Modified 时不消耗 API 配额（P3-4.6 修复）
+	if g.etag != "" {
+		req.Header.Set("If-None-Match", g.etag)
+	}
 	resp, err := g.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	// ETag 命中 304：无响应体可解析，按「已是最新」交调用方处理
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, ErrNotModified
+	}
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
+	}
+	// 保存 ETag 供下次检查使用
+	if etag := resp.Header.Get("ETag"); etag != "" {
+		g.etag = etag
 	}
 	// /releases 返回数组（按创建时间倒序），需按 track 过滤后取第一条
 	var rels []githubRelease
@@ -191,22 +209,27 @@ func (g *githubChecker) isProxy() bool {
 	return strings.Contains(g.apiURL, "gh-proxy.com")
 }
 
-// classifyAsset 根据文件名推断平台标识。
+// assetPlatforms 平台标识（位于文件名主段结尾，如 -macos-universal.dmg）与推断结果，按序匹配保确定性。
+var assetPlatforms = []struct{ sfx, id string }{
+	{"macos-universal", "macos_universal"}, {"macos_universal", "macos_universal"},
+	{"windows-x64", "windows_x64"}, {"windows_x64", "windows_x64"},
+	{"windows-arm64", "windows_arm64"}, {"windows_arm64", "windows_arm64"},
+	{"linux_x64", "linux_x64"}, {"linux_arm64", "linux_arm64"}, {"linux-arm64", "linux_arm64"},
+}
+
+// classifyAsset 根据文件名推断平台标识：截扩展名与 Windows 安装器 -setup 尾缀后按结尾锚定，避免子串误分类。
 func classifyAsset(name string) string {
-	switch {
-	case strings.Contains(name, "macos-universal"), strings.Contains(name, "macos_universal"):
-		return "macos_universal"
-	case strings.Contains(name, "windows-x64"), strings.Contains(name, "windows_x64"):
-		return "windows_x64"
-	case strings.Contains(name, "windows-arm64"), strings.Contains(name, "windows_arm64"):
-		return "windows_arm64"
-	case strings.Contains(name, "linux_x64"):
-		return "linux_x64"
-	case strings.Contains(name, "linux_arm64"):
-		return "linux_arm64"
-	default:
-		return ""
+	stem := name
+	if i := strings.LastIndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
 	}
+	lower := strings.ToLower(strings.TrimSuffix(stem, "-setup"))
+	for _, p := range assetPlatforms {
+		if strings.HasSuffix(lower, p.sfx) {
+			return p.id
+		}
+	}
+	return ""
 }
 
 // SelectAsset 从发布信息中选择当前平台的下载资产。

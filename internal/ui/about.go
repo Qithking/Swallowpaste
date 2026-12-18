@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"errors"
 	"log"
 	"os/exec"
 	"runtime"
@@ -144,7 +145,9 @@ func openURL(url string) {
 	default:
 		cmd = exec.Command("open", url)
 	}
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		log.Printf("打开链接失败 %s: %v", url, err)
+	}
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
@@ -228,7 +231,9 @@ func (p *PopupState) checkUpdate(silent bool) {
 			res = updateResult{Text: "检查失败（更新器未初始化）"}
 		} else {
 			info, err := checker.Check()
-			if err != nil {
+			if errors.Is(err, updater.ErrNotModified) {
+				res = updateResult{Text: "已是最新版本"}
+			} else if err != nil {
 				res = updateResult{Text: "检查失败：" + err.Error()}
 			} else if updater.NewerSemver(info.TagName, currentVersion()) {
 				res = updateResult{

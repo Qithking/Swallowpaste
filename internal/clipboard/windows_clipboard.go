@@ -93,6 +93,8 @@ func decodeUTF16LE(data []byte) string {
 }
 
 // decodeCFDib 把 CF_DIB（BITMAPINFO 结构）转换为 PNG 字节。CF_DIB 格式 = BITMAPINFOHEADER + 可选调色板 + 像素数据，不含 BITMAPFILEHEADER。
+//
+// 已知限制（P2-3.4 注释）：x/image/bmp 不支持 RLE4/RLE8 与 BI_BITFIELDS，此类 CF_DIB 解码失败不入库；多数截图工具为未压缩 BI_RGB，可接受。
 func decodeCFDib(data []byte) ([]byte, bool) {
 	if len(data) < 40 {
 		return nil, false

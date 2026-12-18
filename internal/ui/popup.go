@@ -222,7 +222,11 @@ type updateResult struct {
 // reloadSettings 重新加载设置文件并更新 UI 状态（设置保存后即时生效）。
 func (p *PopupState) reloadSettings() {
 	old := p.s
-	p.s = settings.Load()
+	newS := settings.Load()
+	// 持 ignoreMu 替换 p.s：poller 经 IgnoredSource 等并发读切片字段，无锁替换存在竞态（P1-2.1 修复）
+	p.ignoreMu.Lock()
+	p.s = newS
+	p.ignoreMu.Unlock()
 	p.intervalMS.Store(int64(p.s.CheckIntervalMS))
 	// 开机自启开关变更即时生效：同步系统登录项注册（文档第 13 项）。
 	if p.s.LaunchAtLogin != old.LaunchAtLogin {
@@ -1241,14 +1245,17 @@ func (p *PopupState) batchCopySelected(cx *core.Scope) {
 		return
 	}
 	newItem := clipboard.BuildItem(strings.Join(parts, "\n"))
-	// 先写板后入库：入库前 ID=0，performAction 的 markCopied 守卫跳过计数——Record 自带 try_count=1，避免双计数（逻辑审查 2.2）
-	p.performAction(cx, &newItem, actionCopy)
+	// 先入库再写板：Record 失败时不置 skipNextPoll，避免标记吞掉下一次外部复制（P0-1.2 时序竞态修复）
 	id, err := p.store.Record(&newItem)
 	if err != nil {
 		p.reportStoreErr("保存拼接条目", err)
 		return
 	}
 	newItem.ID = id
+	// 直接写剪贴板而非走 performAction：Record 已计 copy_count=1，performAction 的 markCopied 会再 +1 导致双计数
+	// skipNextPoll 置位让 poller 跳过自写变化
+	p.skipNextPoll.Store(time.Now().UnixMilli())
+	p.cx.SetClipboard(newItem.Text)
 	p.refresh()
 	p.search.Set("")
 	if skipped := len(items) - len(parts); skipped > 0 {

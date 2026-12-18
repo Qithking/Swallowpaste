@@ -243,6 +243,7 @@ func Save(s Settings) error {
 		return err
 	}
 	// os.CreateTemp 固定 0600 权限（不经 umask），无需额外 Chmod
+	// 临时文件与目标同目录创建，rename 不跨设备；失败由 defer os.Remove 清理（P2-3.6 注释）。
 	return os.Rename(tmpName, path)
 }
 

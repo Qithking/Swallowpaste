@@ -276,8 +276,27 @@ func (s *Store) encryptMigrate() {
 	}
 	// 旧明文页仍残留在主文件/WAL 中（UPDATE 只覆盖活页）：checkpoint 截断 WAL + VACUUM 重建文件清除残留。
 	s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	s.db.Exec(`VACUUM`)
-	s.metaSet("enc", "1")
+	// VACUUM 对大库可能阻塞数秒：大库异步执行避免启动卡顿，小库同步。enc 标记须在 VACUUM 完成后写：
+	// 秒退未标记则下次启动重跑迁移自愈（幂等），先标记会把明文残留页固化。
+	if s.dbSizeBytes() > 10*1024*1024 {
+		go func() {
+			s.mu.Lock()
+			s.db.Exec(`VACUUM`)
+			s.mu.Unlock()
+			s.metaSet("enc", "1")
+		}()
+	} else {
+		s.db.Exec(`VACUUM`)
+		s.metaSet("enc", "1")
+	}
+}
+
+// dbSizeBytes 通过 PRAGMA page_count * page_size 估算数据库文件大小（字节）。
+func (s *Store) dbSizeBytes() int64 {
+	var pageCount, pageSize int64
+	s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
+	s.db.QueryRow(`PRAGMA page_size`).Scan(&pageSize)
+	return pageCount * pageSize
 }
 
 // firstNonEmpty 返回第一个非空切片。

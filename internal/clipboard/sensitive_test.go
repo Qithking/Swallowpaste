@@ -1,6 +1,7 @@
 package clipboard
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/thking/swallowpaste/internal/history"
@@ -101,16 +102,23 @@ func TestSensitiveMatchFilePath(t *testing.T) {
 	}
 }
 
-// TestMaskText 掩码为固定 ••••••（不泄露任何字符），空串返回空。
+// TestMaskText 掩码按长度按比例生成（P3-4.2 修复后行为），空串返回空。
 func TestMaskText(t *testing.T) {
 	if got := MaskText(""); got != "" {
 		t.Errorf("空串应返回空，得到 %q", got)
 	}
-	if got := MaskText("ab"); got != "••••••" {
-		t.Errorf("短串应为固定掩码，得到 %q", got)
+	// 短串（2 rune）：下限 3 个圆点
+	if got := MaskText("ab"); got != "•••" {
+		t.Errorf("短串应为 3 个圆点（下限），得到 %q", got)
 	}
-	if got := MaskText("password"); got != "••••••" {
-		t.Errorf("期望固定掩码 ••••••，得到 %q", got)
+	// 8 字符：8/3 ≈ 2，下限 3 个圆点
+	if got := MaskText("password"); got != "•••" {
+		t.Errorf("8 字符应为 3 个圆点，得到 %q", got)
+	}
+	// 长串（60 rune）：60/3 = 20，上限 20 个圆点
+	long := strings.Repeat("a", 60)
+	if got := MaskText(long); len([]rune(got)) != 20 {
+		t.Errorf("60 字符应为 20 个圆点（上限），得到 %d 个", len([]rune(got)))
 	}
 }
 

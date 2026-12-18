@@ -307,15 +307,17 @@ func (ps *prefsState) probePastePermission() {
 	}()
 }
 
-// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出，不设固定轮数——
-// 系统设置里授权可能超过 50 秒，固定上限会漏掉晚完成授权的刷新（逻辑审查 2.9）。
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出。
+// 设 5 分钟超时上限（100 轮 × 3 秒），超时后停止轮询，用户需重新点击「去授权」（P1-2.6 修复）。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer ps.pasteWatchRunning.Store(false)
-	for {
+	// 超时上限：5 分钟（100 轮 × 3 秒），避免用户不授权也不关窗口时永久轮询
+	const maxRounds = 100
+	for i := 0; i < maxRounds; i++ {
 		// 窗口已关闭：退出轮询
 		if ps.closed.Load() {
 			return
@@ -334,6 +336,12 @@ func (ps *prefsState) watchPastePermission() {
 			return
 		}
 	}
+	// 超时：重置为未授权状态，提示用户重新点击「去授权」
+	ps.cx.Post(func() {
+		if !ps.closed.Load() {
+			ps.pastePermitted.Set(pastePermDenied)
+		}
+	})
 }
 
 // pastePermissionIndicator 授权状态指示：绿点=已授权；「去授权」按钮=未授权，点击打开系统设置面板并轮询刷新；探测中不显示。

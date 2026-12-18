@@ -104,10 +104,18 @@ func (c SensitiveConfig) ruleEnabled(id string) bool {
 	return RuleEnabled(c.EnabledRules, id)
 }
 
-// MaskText 把文本渲染为固定掩码 ••••••（不泄露任何字符），空串返回空。
+// MaskText 把文本渲染为按长度按比例的掩码圆点（不泄露任何字符），空串返回空。
+// 圆点数量 = rune 数 / 3，下限 3、上限 20（P3-4.2 修复：原固定 6 圆点无法区分短密码与长 token）。
 func MaskText(s string) string {
 	if s == "" {
 		return ""
 	}
-	return "••••••"
+	n := len([]rune(s)) / 3
+	if n < 3 {
+		n = 3
+	}
+	if n > 20 {
+		n = 20
+	}
+	return strings.Repeat("•", n)
 }

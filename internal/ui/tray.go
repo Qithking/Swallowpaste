@@ -57,8 +57,13 @@ func (p *PopupState) ConsumeIgnoreNext() bool {
 	}
 	if p.ignoreNext.Get() {
 		p.ignoreNext.Set(false)
-		p.s.IgnoreOnlyNextEvent = false
-		p.saveSettings()
+		// 设置保存转回主循环执行，避免跨 goroutine 写盘与主循环 saveSettingsBump 冲突（P1-2.2 修复）
+		p.cx.Post(func() {
+			p.ignoreMu.Lock()
+			p.s.IgnoreOnlyNextEvent = false
+			p.ignoreMu.Unlock()
+			p.saveSettings()
+		})
 		return true
 	}
 	return false

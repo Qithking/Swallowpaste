@@ -80,6 +80,8 @@ func TestClassifyAsset(t *testing.T) {
 		{"swallowpaste-v0.1.3-windows_arm64-setup.exe", "windows_arm64"},
 		{"swallowpaste-v0.1.3-linux_x64.zip", "linux_x64"},
 		{"swallowpaste-v0.1.3-linux_arm64.zip", "linux_arm64"},
+		{"swallowpaste-v0.1.4-macos-universal-to-windows-x64-converter.zip", ""},
+		{"SWALLOWPASTE-v0.1.3-MACOS-UNIVERSAL.DMG", "macos_universal"},
 		{"unknown-file.txt", ""},
 	} {
 		if got := classifyAsset(tc.name); got != tc.want {

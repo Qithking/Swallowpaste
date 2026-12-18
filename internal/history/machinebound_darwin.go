@@ -173,10 +173,13 @@ func loadOrCreatePlatformKey() []byte {
 	return master
 }
 
-// writeBoundKeyFile 写包裹密钥文件（0600 仅本用户可读；目录不存在则创建）。
+// writeBoundKeyFile 写包裹密钥文件（0600 仅本用户可读；目录 0700 仅本用户可访问，P3-4.4 修复：原 0755 允许其他用户列出目录内容）。
 func writeBoundKeyFile(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	// MkdirAll 不改既有目录权限：旧目录若残留 0755 强制收敛到 0700（Windows 上 Chmod 仅改只读位）
+	_ = os.Chmod(dir, 0o700)
 	return os.WriteFile(path, data, 0o600)
 }

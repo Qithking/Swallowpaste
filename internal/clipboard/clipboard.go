@@ -16,6 +16,8 @@ import (
 )
 
 // countGate 跟踪剪贴板序列号判断内容是否变化；-1（不可用）恒视为变化回退全量读取，首个有效序列号建立基线。
+//
+// 线程安全：无锁仅限单 goroutine 访问（watcher 与轮询均经 cx.Post 串行排队），并发化须加锁（P1-2.4 注释）。
 type countGate struct {
 	last int64
 	seen bool
