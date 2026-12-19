@@ -17,6 +17,12 @@ func TestLogDirDelegatesCurrentPlatform(t *testing.T) {
 }
 
 func TestLogDirDarwinHomeUndefined(t *testing.T) {
+	// 测试 darwin 分支在 HOME 未定义时返回空串。
+	// 注意：os.UserHomeDir() 在 Windows 上不读取 HOME 环境变量，
+	// 因此本测试仅在 Unix 类平台（macOS/Linux）上有意义；在 Windows 上跳过。
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir() 在 Windows 上不读取 HOME，跳过")
+	}
 	t.Setenv("HOME", "")
 	if got := logDir("darwin"); got != "" {
 		t.Fatalf("HOME 未定义时 darwin 分支应返回空串，got %q", got)
@@ -67,6 +73,12 @@ func TestLogDirLinuxXDGStateHome(t *testing.T) {
 }
 
 func TestLogDirLinuxHomeFallback(t *testing.T) {
+	// 测试 linux 分支回退 ~/.local/state 的路径构造。
+	// 注意：在 Windows CI 上，os.UserHomeDir() 不读 HOME 环境变量，
+	// 导致实际路径与 t.TempDir() 不一致，本测试在 Windows 上跳过。
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir() 在 Windows 上不读取 HOME，跳过")
+	}
 	t.Setenv("XDG_STATE_HOME", "")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -78,6 +90,12 @@ func TestLogDirLinuxHomeFallback(t *testing.T) {
 }
 
 func TestLogDirLinuxAllFail(t *testing.T) {
+	// 测试 linux 分支在所有基目录均不可用时返回空串。
+	// 注意：os.UserHomeDir() 在 Windows 上始终返回真实路径，
+	// t.Setenv("HOME", "") 无法触发"未定义"分支，在 Windows 上跳过。
+	if runtime.GOOS == "windows" {
+		t.Skip("os.UserHomeDir() 在 Windows 上不读取 HOME，跳过")
+	}
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("HOME", "")
 	if got := logDir("linux"); got != "" {
