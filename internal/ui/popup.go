@@ -386,14 +386,18 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	}
 
 	// Width/Height 是 FitContent 的尺寸上限：预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和否则预览开被钳回挤压主界面；Height 传 panelMaxH 宽松上限（不引用启动快照，运行时高度由内容根 MaxHeight/panelH 信号驱动）。
+	// Material 必须在面板创建时指定：Windows 的 DWM backdrop 需窗口创建即带材质，之后无法再变透明。
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width:       core.Points(s.PopupWidth + previewWidthPt),
 		Height:      core.Points(panelMaxH),
 		FitContent:  true,
 		Transparent: true,
 		HideOnBlur:  true,
-		// 不设窗口级材质：磨砂由内容根视图按圆角提供（窗口级材质是全矩形，会磨砂到卡片圆角之外）
+		Material:    panelWindowMaterial(),
 	}, content)
+
+	// 窗口外形修正（Windows：DWM 圆角裁剪 Acrylic 背景，避免面板四角露直角）。
+	applyPanelWindowShape(panel)
 
 	panel.Hide()
 	state.panel = panel
@@ -445,21 +449,30 @@ func (p *PopupState) emptyTextColor() core.Color {
 	return emptyTextLight
 }
 
-// panelOpacity 主界面透明度（外观设置 PanelOpacity，默认 0.92，范围 0.30-1.00）：越界值回退默认（UI 保存已钳制，此处兜底配置文件手改）。
+// panelOpacity 主界面透明度（外观设置 PanelOpacity，默认 0.35，范围 0.30-1.00）：越界值回退默认（UI 保存已钳制，此处兜底配置文件手改）。
 func (p *PopupState) panelOpacity() float32 {
 	v := p.s.PanelOpacity
 	if v < 0.3 || v > 1 {
-		v = 0.92
+		v = 0.35
 	}
 	return float32(v)
 }
 
-// panelTint 面板衬底色：叠加在毛玻璃上，让列表区域更接近参考图的实体感；alpha 来自外观设置「主界面透明度」（r90，默认 0.92），保存后 reloadSettings 触发重建即时生效。
+// panelTint 面板衬底色：叠加在毛玻璃上让列表区域更有实体感；
+// alpha 来自外观设置「主界面透明度」（默认 0.35）× 平台系数（无真毛玻璃能力的平台需更高不透明感保证文字对比度）；
+// 平台不支持透明窗口时（无合成器等）退化为不透明，浅底浅字会看不清。
 func (p *PopupState) panelTint() core.Color {
-	if p.cx.Dark() {
-		return core.RGBA(panelTintDarkHex, p.panelOpacity())
+	alpha := p.panelOpacity() * panelTintScale()
+	if alpha > 1 {
+		alpha = 1
 	}
-	return core.RGBA(panelTintLightHex, p.panelOpacity())
+	if panelTintOpaqueFallback(p.cx) {
+		alpha = 1
+	}
+	if p.cx.Dark() {
+		return core.RGBA(panelTintDarkHex, alpha)
+	}
+	return core.RGBA(panelTintLightHex, alpha)
 }
 
 // ─── 内容构建 ───
@@ -520,16 +533,21 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 		}
 
-		// IOS.BackdropMaterial：macOS 透明面板中按圆角磨砂显示背后桌面（官方标准写法，BackdropThin ≈ popover 材质），BackdropFilters 为其他平台回退；不用 GlassEffect（macOS 26+ 会替代背景模糊透出壁纸）。固定 Column + 最大宽给足两者之和（含 10pt 余量），真实方向由 rootStyleFunc 决定。
+		// 内层磨砂卡片：毛玻璃配置按平台分化（panel_glass_*.go）——
+		// macOS 走 NSVisualEffectView material（behindWindow 模糊桌面），Windows/Linux 走视图级 BackdropFilters 模糊窗口内内容。
+		// panelTint 叠在毛玻璃上压色，alpha 含平台系数，保证文字对比度。
+		glassMaterial, glassFilters := panelGlassStyle()
 		return core.View{
-			IOS: core.IOSViewProps{BackdropMaterial: core.BackdropRegular},
 			Style: core.Style{
-				Direction:    core.Column,
-				FlexGrow:     1,
-				CornerRadius: 12,
-				Overflow:     core.Hidden,
-				MinWidth:     core.Pt(320),
-				MaxWidth:     core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
+				Direction:        core.Column,
+				FlexGrow:         1,
+				CornerRadius:     12,
+				Overflow:         core.Hidden,
+				MinWidth:         core.Pt(320),
+				MaxWidth:         core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
+				Background:       p.panelTint(),
+				BackdropMaterial: glassMaterial,
+				BackdropFilters:  glassFilters,
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH/appearanceSig——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑，P7-8.1：外观变化只 restyle）
 			StyleFunc: p.rootStyleFunc,
@@ -548,7 +566,6 @@ func (p *PopupState) rootStyleFunc() core.Style {
 	s := core.Style{MaxHeight: core.Pt(core.Points(p.panelH.Get()))}
 	s.Direction = core.Column
 	s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth)))
-	s.Background = p.panelTint() // 衬底压住透出的背景
 	if p.preview.Get() {
 		s.Direction = core.Row
 		s.MaxWidth = core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt))

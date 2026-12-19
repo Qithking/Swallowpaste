@@ -68,7 +68,7 @@ type Settings struct {
 	Theme string `yaml:"theme"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
-	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.92）。
+	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.35）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
 	// ─── §13.3 Storage ───
@@ -142,7 +142,7 @@ func Default() Settings {
 		// §13.2 Appearance 默认值
 		Theme:        "system",
 		MenuIcon:     "app",
-		PanelOpacity: 0.92,
+		PanelOpacity: 0.35,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,
