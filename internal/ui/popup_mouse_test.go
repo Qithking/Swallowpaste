@@ -19,36 +19,37 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelOpacityMoreTransparent 验证默认透明度约 0.35：纯逻辑测试，不依赖 nsgotest 虚拟窗口透明能力。
-func TestPanelOpacityMoreTransparent(t *testing.T) {
+// TestPanelTintMoreTransparent 验证默认衬底不透明度约 0.35（外观设置默认值，RGBA 量化后 89/255≈0.349）。
+func TestPanelTintMoreTransparent(t *testing.T) {
 	st, _ := newMouseTestPopup(t)
-	if a := st.panelOpacity(); a < 0.33 || a > 0.37 {
-		t.Fatalf("默认透明度应约 0.35，got %.3f", a)
+	if a := colorAlpha(st.panelTint()); a < 0.33 || a > 0.37 {
+		t.Fatalf("亮色衬底透明度应约 0.35（默认），got %.3f", a)
+	}
+	st.cx.SetAppearance(core.AppearanceDark)
+	if a := colorAlpha(st.panelTint()); a < 0.33 || a > 0.37 {
+		t.Fatalf("暗色衬底透明度应约 0.35（默认），got %.3f", a)
 	}
 }
 
-// TestPanelOpacityAffectsTint 验证（r90）：外观「主界面透明度」设置驱动透明度，越界值回退默认 0.35。
+// TestPanelOpacityAffectsTint 验证（r90）：外观「主界面透明度」设置驱动衬底 alpha，越界值回退默认 0.35（UI 保存钳制 0.30-1.00，此处兜底配置文件手改）。
 func TestPanelOpacityAffectsTint(t *testing.T) {
 	st, _ := newMouseTestPopup(t)
 
 	st.s.PanelOpacity = 0.7
-	if math.Abs(float64(st.panelOpacity())-0.7) > 0.02 {
-		t.Fatalf("设置 0.7 后透明度应约 0.7，got %.3f", st.panelOpacity())
+	if a := colorAlpha(st.panelTint()); math.Abs(a-0.7) > 0.02 {
+		t.Fatalf("设置 0.7 后衬底 alpha 应约 0.7，got %.3f", a)
 	}
 
 	// 越界（<0.30）回退默认
 	st.s.PanelOpacity = 0.1
-	if st.panelOpacity() < 0.33 || st.panelOpacity() > 0.37 {
-		t.Fatalf("越界 0.1 应回退默认约 0.35，got %.3f", st.panelOpacity())
+	if a := colorAlpha(st.panelTint()); a < 0.33 || a > 0.37 {
+		t.Fatalf("越界 0.1 应回退默认约 0.35，got %.3f", a)
 	}
-}
 
-// TestPanelOpacityOutOfRange 验证越界上界（>1.0）也回退默认 0.35。
-func TestPanelOpacityOutOfRange(t *testing.T) {
-	st, _ := newMouseTestPopup(t)
+	// 越界（>1.0）也回退默认
 	st.s.PanelOpacity = 1.5
-	if st.panelOpacity() < 0.33 || st.panelOpacity() > 0.37 {
-		t.Fatalf("越界 1.5 应回退默认约 0.35，got %.3f", st.panelOpacity())
+	if a := colorAlpha(st.panelTint()); a < 0.33 || a > 0.37 {
+		t.Fatalf("越界 1.5 应回退默认约 0.35，got %.3f", a)
 	}
 }
 
