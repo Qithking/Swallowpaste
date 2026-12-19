@@ -20,7 +20,7 @@ type entry[K comparable, V any] struct {
 	val V
 }
 
-// New 创建上限为 max 的缓存。
+// New 创建上限为 max 的缓存；max<=0 时按零容量处理（Put 后立即淘汰，不留条目）。
 func New[K comparable, V any](max int) *Cache[K, V] {
 	return &Cache[K, V]{
 		max:     max,
@@ -52,7 +52,8 @@ func (c *Cache[K, V]) Put(key K, val V) {
 		return
 	}
 	c.entries[key] = c.order.PushBack(entry[K, V]{key, val})
-	for c.order.Len() > c.max {
+	// 下限保护：即使 max<=0 也至多淘汰到空链表即停止，避免对空链表 Front()/Remove(nil)。
+	for c.order.Len() > 0 && c.order.Len() > c.max {
 		oldest := c.order.Front()
 		c.order.Remove(oldest)
 		delete(c.entries, oldest.Value.(entry[K, V]).key)

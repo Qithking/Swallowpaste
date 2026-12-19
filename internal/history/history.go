@@ -82,7 +82,7 @@ func (s *Store) OpenWarning() string { return s.openWarning }
 
 // OpenStore 打开或创建历史库（用户配置目录下，失败降级内存库并记录原因）。
 func OpenStore(maxItems int) *Store {
-	dir, err := os.UserConfigDir()
+	dir, err := userConfigDir() // 经 var 注入，测试可隔离到临时目录
 	if err != nil {
 		dir = os.TempDir()
 	}
@@ -99,7 +99,7 @@ func OpenStoreAt(path string, maxItems int) *Store {
 }
 
 func openStoreAtWarn(path string, maxItems int, warning string) *Store {
-	key := loadOrCreateKey()
+	key := loadKeyFn()
 	if key == nil {
 		warning = addWarn(warning, "数据库密钥不可用，历史仅保存在内存")
 		path = ":memory:"

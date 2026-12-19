@@ -13,8 +13,11 @@ import (
 
 // LogDir 返回当前平台的日志目录路径，获取失败返回空串。
 // 调用方负责 MkdirAll 创建目录。
-func LogDir() string {
-	switch runtime.GOOS {
+func LogDir() string { return logDir(runtime.GOOS) }
+
+// logDir 是 LogDir 的可注入实现：按传入的 goos 选择平台分支，便于单测覆盖全部平台。
+func logDir(goos string) string {
+	switch goos {
 	case "darwin":
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
