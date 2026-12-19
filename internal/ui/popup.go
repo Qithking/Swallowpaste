@@ -112,6 +112,10 @@ type PopupState struct {
 	s        settings.Settings
 	panel    *core.Window
 	selector *base.Selection
+	// panelScope 面板自己的 scope（其 env 在窗口创建后才填 NativeWindow，用于取面板原生窗口句柄）
+	panelScope *core.Scope
+	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
+	nativeWindow panelWindowHandle
 
 	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 cx.Dark() 选择
 	trayIcons TrayIcons
@@ -382,6 +386,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	content := func(cx *core.Scope) core.Node {
 		// 快捷键注册在面板内容作用域：仅面板聚焦时生效（§12.2）
 		state.bindKeys(cx)
+		// 保存面板自己的 scope：其 env 在窗口创建后才填 NativeWindow，句柄需在显示时取
+		state.panelScope = cx
 		return state.buildContent(cx)
 	}
 
@@ -395,9 +401,6 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		HideOnBlur:  true,
 		Material:    panelWindowMaterial(),
 	}, content)
-
-	// 窗口外形修正（Windows：DWM 圆角裁剪 Acrylic 背景，避免面板四角露直角）。
-	applyPanelWindowShape(panel)
 
 	panel.Hide()
 	state.panel = panel

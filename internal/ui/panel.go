@@ -122,6 +122,23 @@ func (p *PopupState) showAligned() {
 	}
 	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
+	// 面板原生窗口句柄：面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取
+	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
+	// 窗口级材质的圆角补设：nsgo 首次渲染会重建 contentView 的 backing layer，
+	// 早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次。
+	p.ensurePanelWindowShape(0)
+}
+
+// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，
+// 早于该时刻设置的圆角会落在旧 layer 上被丢弃，故按帧连续补设若干次（AfterFunc(0) 为下一帧）。
+func (p *PopupState) ensurePanelWindowShape(attempt int) {
+	if p.nativeWindow == 0 {
+		return
+	}
+	applyPanelWindowShape(p.nativeWindow)
+	if attempt < 12 {
+		p.cx.AfterFunc(0, func() { p.ensurePanelWindowShape(attempt + 1) })
+	}
 }
 
 // scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，

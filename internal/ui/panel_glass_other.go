@@ -17,8 +17,14 @@ func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 // 面板窗口级材质：Linux 无窗口级材质支持。
 func panelWindowMaterial() core.WindowMaterial { return core.WindowMaterialNone }
 
+// panelWindowHandle 是面板原生窗口句柄（Linux 无需使用）。
+type panelWindowHandle = uintptr
+
+// capturePanelWindowHandle：Linux 不需要原生句柄。
+func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle { return 0 }
+
 // 面板窗口外形修正：Linux 无需处理。
-func applyPanelWindowShape(w *core.Window) {}
+func applyPanelWindowShape(h panelWindowHandle) {}
 
 // 衬底 alpha 平台系数：无真毛玻璃能力时，衬底需独自承担不透明感。
 func panelTintScale() float32 { return 2.2 }
