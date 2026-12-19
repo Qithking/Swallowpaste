@@ -5,9 +5,11 @@ package ui
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/history"
@@ -502,23 +504,23 @@ func TestPrefsIgnoreAppPicker(t *testing.T) {
 	}
 }
 
-// TestPrefsStatusBarUpdates 验证：状态提示响应 status signal 变化。
-func TestPrefsStatusBarUpdates(t *testing.T) {
+// TestPrefsSaveToast 验证：保存提示以右下角 toast 呈现（成功 3 秒自动关闭由框架计时器保证，此处验证 Show 后渲染）。
+func TestPrefsSaveToast(t *testing.T) {
 	app, prefs, _ := newPrefsTestApp(t)
 
-	// 初始状态提示为空
-	if app.Exists("text:已保存") {
+	// 初始无保存提示
+	if app.Exists("text:保存成功") {
 		t.Fatal("初始不应显示保存提示")
 	}
 
-	// 设置状态提示（模拟保存成功）
+	// 弹出保存成功 toast（模拟 save 成功路径）
 	app.Post(func() {
-		prefs.status.Set("已保存")
+		prefs.toaster.Show(nsgoui.ToastContent{Type: nsgoui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
 	})
 	app.Settle()
 
-	if !app.Exists("text:已保存") {
-		t.Fatal("状态提示应响应 status signal 变化（ContentFunc）")
+	if !app.Exists("text:保存成功") {
+		t.Fatal("保存成功 toast 应显示")
 	}
 }
 

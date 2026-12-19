@@ -120,8 +120,8 @@ type prefsState struct {
 	previewCtl hotkeyRecorder
 	queueCtl   hotkeyRecorder
 
-	// 保存结果提示
-	status *core.Signal[string]
+	// 保存提示：右下角 toast 栈（成功 3 秒自动关闭，失败持续显示）
+	toaster *ui.Toaster
 
 	// 立即生效回调：控件变更时触发写盘+刷新；content(p) 装配为 save(p)，测试注入空操作。
 	onApply func()
@@ -194,11 +194,11 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		previewHotkey:    str(s.PreviewHotkey),
 		pasteQueueHotkey: str(s.PasteQueueHotkey),
 
-		status:    str(""),
 		onApply:   func() {},
 		ensureAcc: paste.EnsureAccessibility,
 	}
 	st.cx = cx
+	st.toaster = ui.NewToaster(cx)
 	// 录制控件在字面量外构造：需要引用 st 自身
 	st.hotkeyCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.hotkey, "prefs-hotkey")
 	st.pinCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pinHotkey, "prefs-pin-hotkey")
@@ -380,10 +380,16 @@ func (ps *prefsState) pastePermissionIndicator() core.Node {
 				}()
 				go ps.watchPastePermission()
 			}
-			btn := ui.Button{Text: label, Variant: ui.ButtonGhost, TestID: "prefs-paste-permission", OnPress: onPress}
+			// macOS 未授权：tag 胶囊样式（warn 橙色），点击仍触发授权引导
 			if !isLinux {
-				return btn
+				return base.Button{
+					TestID:  "prefs-paste-permission",
+					OnPress: func(core.PressEvent) { onPress() },
+					Style:   core.Style{Cursor: core.CursorPointer},
+					Children: []core.Node{ui.Badge{Text: label, Variant: ui.BadgeWarn}},
+				}
 			}
+			btn := ui.Button{Text: label, Variant: ui.ButtonGhost, TestID: "prefs-paste-permission", OnPress: onPress}
 			return core.View{
 				StyleFunc: func() core.Style {
 					return core.Style{AlignItems: core.AlignCenter, Gap: 6}
@@ -944,11 +950,18 @@ func (ps *prefsState) appPickerIcon(p *PopupState, bundleID string) core.Node {
 	return core.Icon{SVG: lucide.AppWindow(), Label: "应用", Style: core.Style{FontSize: 24, Color: p.textSecondary()}}
 }
 
-// content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 底部状态条）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
+// content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 右下角保存 toast）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
-		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
+		StyleFunc: func() core.Style {
+			st := ui.FillRest.Merge(core.Style{Direction: core.Column})
+			if !ps.prefDark(p) {
+				// 亮色：整窗统一灰底，滚动区高度不足时 Windows 不再露出默认底色
+				st.Background = core.RGBA(0xECECEC, 1)
+			}
+			return st
+		},
 		Children: []core.Node{
 			ps.tabBar(p),
 			core.Scroll{
@@ -957,45 +970,18 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					// 页面包 Dynamic：读取 tab 信号与 settingsSig，tab 切换或忽略名单增删等设置保存后整页重建（r132 ①）
 					return core.View{
 						Children: ps.pageNodes(p, ps.tab.Get()),
+						// 底色由窗口根统一设置（亮色灰底/暗色默认），卡片白色由 FormSection.CardStyleFunc 提供
 						StyleFunc: func() core.Style {
 							// 顶部 10 为 tab 栏与首卡间距的一半（r155）：左右下保持 20
-							st := core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
-							if !ps.prefDark(p) {
-								// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
-								st.Background = core.RGBA(0xECECEC, 1)
-							}
-							return st
+							return core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
 						},
 					}
 				})},
 			},
-			// 底部状态条：保存成功/失败提示（右下小字，空提示时整条隐藏）
-			core.Show{
-				When: func() bool { return ps.status.Get() != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						StyleFunc: func() core.Style {
-							return core.Style{
-								Direction:      core.Row,
-								AlignItems:     core.AlignCenter,
-								JustifyContent: core.JustifyEnd,
-								FlexShrink:     core.NoShrink,
-								Padding:        core.Symmetric(6, 16),
-								Borders:        core.Edges{Top: 1},
-								BorderColors:   core.EdgeColors{Top: p.borderColor()},
-							}
-						},
-						Children: []core.Node{
-							core.Text{
-								ContentFunc: ps.status.Get,
-								Style:       core.Style{FontSize: 12, Color: p.textSecondary()},
-							},
-						},
-					}
-				},
-			},
 			// 选择应用对话框（r139 忽略应用）：模态 overlay 挂在设置窗口根
 			ps.appPickerDialog(p),
+			// 保存提示 toast：右下角堆叠（overlay 不占布局空间）
+			ui.Toasts{Toaster: ps.toaster, Placement: ui.ToastBottomEnd},
 		},
 	}
 }
@@ -1003,13 +989,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 // tabBar 顶部 tab 栏：分类即 tab（Segmented 等宽），切换仅改 tab 信号，内容区随之过滤重建。
 func (ps *prefsState) tabBar(p *PopupState) core.Node {
 	return core.View{
-		StyleFunc: func() core.Style {
-			st := core.Style{FlexShrink: core.NoShrink, Padding: core.Symmetric(12, 16)}
-			if !ps.prefDark(p) {
-				st.Background = core.RGBA(0xECECEC, 1) // 亮色：与内容区同底色
-			}
-			return st
-		},
+		Style: core.Style{FlexShrink: core.NoShrink, Padding: core.Symmetric(12, 16)},
 		Children: []core.Node{
 			ui.Tabs[string]{
 				Variant:  ui.TabsSegmented,
@@ -1572,10 +1552,11 @@ func (ps *prefsState) save(p *PopupState) {
 	s.SensitiveMaskOnCopy = ps.sensitiveMaskOnCopy.Get()
 
 	if err := settings.Save(s); err != nil {
-		ps.status.Set("保存失败：" + err.Error())
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastError, Title: "保存失败", Description: err.Error(), Duration: -1})
 		return
 	}
 	// 保存后即时生效：重新加载设置并刷新 UI
 	p.reloadSettings()
-	ps.status.Set("已保存")
+	// 成功提示：右下角 toast，3 秒自动关闭
+	ps.toaster.Show(ui.ToastContent{Type: ui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
 }
