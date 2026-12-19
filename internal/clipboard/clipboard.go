@@ -176,8 +176,11 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 			if !gate.changed(count) {
 				return
 			}
-			// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，延迟到读剪贴板回调再取会多错记一拍。
-			src := cx.FrontmostApp()
+			// 来源优先取剪贴板写入者（owner，修复 RDP 等远程同步场景记成上次前台应用），不可用回退 r93 前台快照
+			src := clipboardOwnerApp()
+			if src.ID == "" {
+				src = cx.FrontmostApp()
+			}
 			reader.ReadItems(func(items []core.ClipboardItem, err error) {
 				if err != nil {
 					return // 读取器内部已处理回退（autoReader）
