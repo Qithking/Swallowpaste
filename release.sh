@@ -371,9 +371,14 @@ create_beta_release() {
 
     echo_success "已创建测试版 $new_tag 并推送!"
     echo ""
-    # 显示本次发布包含的提交变化（上一个版本 tag → 当前 beta tag）
-    local prev_tag
-    prev_tag=$(git tag --sort=-version:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+    # 显示本次发布包含的提交变化（上一个版本 tag → 当前 beta tag）：
+    # 同一 beta 系列取上一个 beta（如 v0.1.16-beta.5 → beta.6），系列首个回退上一个正式版
+    local prev_tag base
+    base="${new_tag%-beta.*}"; base="${base//./\\.}"
+    prev_tag=$(git tag --sort=-version:refname --merged "$new_tag" 2>/dev/null | grep -E "^${base}-beta\.[0-9]+$" | grep -v "^${new_tag}$" | head -1)
+    if [ -z "$prev_tag" ]; then
+        prev_tag=$(git tag --sort=-version:refname --merged "$new_tag" 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${new_tag}$" | head -1)
+    fi
     if [ -n "$prev_tag" ]; then
         echo "=== 本次测试版变化（$prev_tag → $new_tag）==="
         echo ""
