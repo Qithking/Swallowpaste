@@ -116,7 +116,8 @@ var restartWaitSteps = 30
 func restartCmd() string {
 	// 同 bundle id 进程存活期间 open -a 只会激活现有实例而不启动新的（r97 无法重启根因）：
 	// 先等 Swallowpaste.app 的进程消失（0.3s 轮询，上限 restartWaitSteps 兜底防卡死），再 open。
-	return fmt.Sprintf(`i=0; while pgrep -f "Swallowpaste.app/Contents/MacOS" >/dev/null 2>&1 && [ $i -lt %d ]; do sleep 0.3; i=$((i+1)); done; open -a "Swallowpaste"`, restartWaitSteps)
+	// Mac[O]S 字符类防 pgrep 匹配接力 sh 自身命令行（自匹配使轮询空转满 9 秒）。
+	return fmt.Sprintf(`i=0; while pgrep -f "Swallowpaste.app/Contents/Mac[O]S" >/dev/null 2>&1 && [ $i -lt %d ]; do sleep 0.3; i=$((i+1)); done; open -a "Swallowpaste"`, restartWaitSteps)
 }
 
 // Restart 通过独立 sh 进程接力启动新版本：sh 立即返回，等待旧进程（即将退出）消失后
