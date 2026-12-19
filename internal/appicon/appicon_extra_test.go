@@ -256,7 +256,10 @@ func TestDesktopDirsDefaultFallback(t *testing.T) {
 	default:
 		t.Setenv("HOME", home)
 	}
-	want := []string{filepath.Join(home, ".local", "share"), "/usr/local/share", "/usr/share", "/var/lib/flatpak/exports/share"}
+	// 期望值用 filepath.SplitList 构造，与实现的平台分隔符语义一致（Windows 用 ';'，整串为一个元素）
+	want := []string{filepath.Join(home, ".local", "share")}
+	want = append(want, filepath.SplitList("/usr/local/share:/usr/share")...)
+	want = append(want, "/var/lib/flatpak/exports/share")
 	if got := desktopDirs(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("desktopDirs(缺省) = %v, want %v", got, want)
 	}
