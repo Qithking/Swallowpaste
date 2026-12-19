@@ -4,6 +4,7 @@ package ui
 
 import (
 	"sync"
+	"time"
 
 	"github.com/thking/swallowpaste/internal/lru"
 )
@@ -104,10 +105,36 @@ func (c *imageCache) size() int {
 }
 
 // Clear 清空全部条目与失败标记并递增代数（面板隐藏时调用，图片不再驻留内存，下次显示按需重载）。
+// 同时关闭所有 inflight channel：残留等待者 goroutine 被唤醒后不会永久阻塞（D8）。
 func (c *imageCache) Clear() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.cache.Reset()
 	c.failed = make(map[int64]struct{})
+	// 关闭所有 inflight channel：leader 异常退出或 Clear 在 leader goroutine 中途触发时，
+	// 等待者不能永远卡在 <-done
+	for id, ch := range c.inflight {
+		close(ch)
+		delete(c.inflight, id)
+	}
 	c.gen++
+	c.mu.Unlock()
+}
+
+// waitFor 阻塞等指定 id 的 inflight load 完成或超时；超时返回 false，调用方可选择放弃等待。
+// 不改 inflight map，仅给等待者侧加兜底（D8）。
+func (c *imageCache) waitFor(id int64, timeout time.Duration) bool {
+	c.mu.Lock()
+	ch, ok := c.inflight[id]
+	c.mu.Unlock()
+	if !ok {
+		return true // 无 inflight：leader 已完成或不存在
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-t.C:
+		return false
+	}
 }

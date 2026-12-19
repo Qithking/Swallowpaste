@@ -74,6 +74,8 @@ type prefsState struct {
 	sensitiveDrop       *core.Signal[bool]
 	sensitiveMask       *core.Signal[bool]
 	sensitiveMaskOnCopy *core.Signal[bool]
+	// 5 条内置规则各自的 Signal：避免 sensitiveRulesSection 每次 Dynamic 重建时新建（D6）
+	sensitiveRules map[string]*core.Signal[bool]
 
 	// ─── 外观 ───
 	theme                    *core.Signal[string]
@@ -166,6 +168,13 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		sensitiveDrop:       flag(s.SensitiveDrop),
 		sensitiveMask:       flag(s.SensitiveMask),
 		sensitiveMaskOnCopy: flag(s.SensitiveMaskOnCopy),
+		sensitiveRules: map[string]*core.Signal[bool]{
+			clipboard.SensitiveRuleDigits8:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleDigits8)),
+			clipboard.SensitiveRuleHex32:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleHex32)),
+			clipboard.SensitiveRuleBase64_20: flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleBase64_20)),
+			clipboard.SensitiveRuleKeyword:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleKeyword)),
+			clipboard.SensitiveRuleOTP6:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleOTP6)),
+		},
 
 		pasteAuto:       flag(s.PasteAutomatically),
 		copyAsPlainText: flag(s.CopyAsPlainText),
@@ -1458,8 +1467,10 @@ func (ps *prefsState) sensitiveRulesSection(p *PopupState) core.Node {
 	rows := make([]core.Node, 0, len(ids))
 	for _, id := range ids {
 		rid := id
-		// 每条规则一个可写信号：初值取当前配置，OnChange 写回信号并持久化规则 map
-		sig := core.NewSignal(ps.cx, p.sensitiveRuleEnabled(rid))
+		sig, _ := ps.sensitiveRules[rid]
+		if sig == nil {
+			continue
+		}
 		sw := ui.Switch{
 			Checked: sig.Get,
 			OnChange: func(v bool) {

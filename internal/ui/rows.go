@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -460,7 +461,11 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	done, leader := p.image.cache.beginLoad(it.ID)
 	if !leader {
 		go func() {
-			<-done
+			// 等待 inflight 结果，5 秒超时兜底（D8）：leader 异常退出时不永久阻塞
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
 			p.cx.Post(p.scheduleImageBump)
 		}()
 		return nil
