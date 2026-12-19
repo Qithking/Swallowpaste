@@ -4,8 +4,10 @@
 package paste
 
 import (
+	"context"
 	"errors"
 	"os/exec"
+	"time"
 )
 
 // errNoTool 未找到任何模拟按键工具。
@@ -23,14 +25,15 @@ func hasPasteTool() bool {
 }
 
 // Paste 向当前前台应用发送 Ctrl+V；调用前需确保目标内容已写入系统剪贴板。
+// 3 秒超时防 xdotool/ydotool 阻塞主循环。
 func Paste() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
 	if _, err := exec.LookPath("xdotool"); err == nil {
-		// --clearmodifiers 清除物理按键干扰，避免宿主修饰键混入
-		return exec.Command("xdotool", "key", "--clearmodifiers", "ctrl+v").Run()
+		return exec.CommandContext(ctx, "xdotool", "key", "--clearmodifiers", "ctrl+v").Run()
 	}
 	if _, err := exec.LookPath("ydotool"); err == nil {
-		// ydotool 原生键码：Ctrl=29、V=47（键位:1 按下 /:0 抬起）
-		return exec.Command("ydotool", "key", "29:1", "47:1", "47:0", "29:0").Run()
+		return exec.CommandContext(ctx, "ydotool", "key", "29:1", "47:1", "47:0", "29:0").Run()
 	}
 	return errNoTool
 }

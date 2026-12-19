@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -263,7 +264,9 @@ func (p *PopupState) installAndRestart() {
 			ud.tmpFile = ""
 			// 重启
 			if p.updater.Restarter != nil {
-				_ = p.updater.Restarter.Restart()
+				if err := p.updater.Restarter.Restart(); err != nil {
+					log.Printf("[updater] 重启接力失败（磁盘可能已是新版，用户需手动打开）: %v", err)
+				}
 			}
 			p.quitCleanup()
 			p.CloseStore()

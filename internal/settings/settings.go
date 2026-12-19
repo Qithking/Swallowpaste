@@ -204,7 +204,22 @@ func Load() Settings {
 		}
 		return Default() // 返回默认值，但不覆盖磁盘上的坏文件
 	}
+	clamp(&s)
 	return s
+}
+
+// clamp 对 Load 入口的关键字段做取值范围校正，防御手工编辑或旧版本迁移引入的非法值。
+func clamp(s *Settings) {
+	def := Default()
+	if s.MaxItems <= 0 {
+		s.MaxItems = def.MaxItems
+	}
+	if s.CheckIntervalMS < 200 {
+		s.CheckIntervalMS = 200
+	}
+	if s.ClearHistoryDays < 0 {
+		s.ClearHistoryDays = 0
+	}
 }
 
 // Save 将设置原子写入磁盘：先写临时文件，再 rename 替换，避免进程被杀/断电留下半截文件。

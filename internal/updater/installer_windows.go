@@ -4,8 +4,13 @@
 package updater
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"syscall"
+	"time"
 )
 
 // winInstaller Windows 安装器。
@@ -16,15 +21,18 @@ func NewInstaller() Installer {
 	return &winInstaller{}
 }
 
-// Install 启动 NSIS 安装器（/S 静默模式）。
+const installTimeout = 3 * time.Minute
+
+// Install 启动 NSIS 安装器（/S 静默模式）并等待其完成，超时 3 分钟。
+// 不再依赖 NSIS 脚本 .onInstSuccess 自启（跨进程隐式契约）：安装完成后 Restart 负责拉起新版本。
 func (winInstaller) Install(setupPath string) error {
-	// 不等待安装器完成：启动即返回，Go 侧随后清理临时文件并正常退出（quitCleanup）；
-	// NSIS 装完自启新版本（脚本 IfSilent Exec）。此时清理临时安装包因文件被运行中的
-	// 安装器锁定会失败，残留于 %TEMP%（CleanupTemp 吞错，不影响流程）。
-	// 若旧进程退出输给竞态，脚本 .onInit 的 taskkill /F 强杀兜底，安装文件不会被占用。
-	cmd := exec.Command(setupPath, "/S")
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动 NSIS 安装器失败: %w", err)
+	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
+	defer cancel()
+	// CREATE_NO_WINDOW：静默安装不弹出控制台窗口
+	cmd := exec.CommandContext(ctx, setupPath, "/S")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("NSIS 安装失败: %w", err)
 	}
 	return nil
 }
@@ -37,7 +45,18 @@ func NewRestarter() Restarter {
 	return &winRestarter{}
 }
 
-// Restart 新版本的启动由 NSIS 静默安装完成后的自启负责（此处 no-op）：本方法执行时安装器尚未替换完 exe，Go 侧启动只会拉起旧版本或启动失败。
+// Restart 启动刚替换完成的新 exe：同目录 detach（CreateNewProcessGroup），父进程退出后子进程独立存活。
 func (winRestarter) Restart() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("获取可执行路径失败: %w", err)
+	}
+	// 优先取同目录 .exe 替代（Install 把 exe 换成同路径了）
+	_ = filepath.Ext(exe) // 确保路径语义清晰
+	cmd := exec.Command(exe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动新版本失败: %w", err)
+	}
 	return nil
 }

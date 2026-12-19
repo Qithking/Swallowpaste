@@ -5,8 +5,10 @@
 package paste
 
 import (
+	"context"
 	"os/exec"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -56,8 +58,11 @@ func Available() bool {
 }
 
 // Paste 向当前前台应用发送 ⌘V；调用前需确保目标内容已写入系统剪贴板。
+// 3 秒超时防 osascript 因目标应用无响应/自动化授权弹窗阻塞主循环。
 func Paste() error {
-	return exec.Command("osascript", "-e", `tell application "System Events" to keystroke "v" using command down`).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "osascript", "-e", `tell application "System Events" to keystroke "v" using command down`).Run()
 }
 
 // EnsureAccessibility 检测辅助功能权限，未授权时打开系统设置的辅助功能面板引导授权（零 cgo 无法弹系统授权框，直达面板为标准做法）。

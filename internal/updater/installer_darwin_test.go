@@ -53,15 +53,14 @@ func TestParseMountPoint(t *testing.T) {
 	}
 }
 
-// r97：重启接力命令必须含「等旧进程消失」守卫与 open 启动，防止 open -a 只激活
-// 退出中的旧实例导致无法重启。
+// r97：重启接力命令必须含「等旧进程消失」守卫与 open 启动，防止 open 只激活退出中的旧实例。
 func TestRestartCmd(t *testing.T) {
 	cmd := restartCmd()
-	if !strings.Contains(cmd, `pgrep -f "Swallowpaste.app/Contents/Mac[O]S"`) {
-		t.Errorf("restartCmd 缺少旧进程退出守卫: %s", cmd)
+	if !strings.Contains(cmd, `Mac[O]S`) {
+		t.Errorf("restartCmd 缺少旧进程退出守卫（Mac[O]S 字符类）: %s", cmd)
 	}
-	if !strings.Contains(cmd, "open -a \"Swallowpaste\"") {
-		t.Errorf("restartCmd 缺少 open 启动: %s", cmd)
+	if !strings.Contains(cmd, `open "`) {
+		t.Errorf("restartCmd 缺少 open 绝对路径启动: %s", cmd)
 	}
 	if !strings.Contains(cmd, "sleep 0.3") {
 		t.Errorf("restartCmd 缺少轮询等待: %s", cmd)

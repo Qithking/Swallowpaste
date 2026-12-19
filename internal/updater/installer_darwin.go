@@ -1,6 +1,6 @@
 //go:build darwin
 
-// Package updater 的 macOS 平台安装器：dmg 挂载→替换 /Applications→重启。
+// Package updater 的 macOS 平台安装器：dmg 挂载→替换当前运行中的 .app bundle→重启。
 package updater
 
 import (
@@ -12,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego/objc"
 )
 
 // macInstaller macOS 安装器。
@@ -25,11 +28,19 @@ func NewInstaller() Installer {
 // installTimeout 安装操作总超时（挂载+复制+替换），防止子进程挂起导致「正在安装…」永久卡住。
 const installTimeout = 5 * time.Minute
 
-// Install 挂载 dmg → ditto 复制到临时路径 → 备份旧应用后原子替换 /Applications/Swallowpaste.app（失败回滚）→ 卸载。
+// Install 挂载 dmg → ditto 复制到临时路径 → 备份旧应用后原子替换运行中的 .app bundle → 卸载。
+// 运行时取 NSBundle mainBundle.bundlePath 替代硬编码 /Applications，支持 ~/Applications 等自定义位置。
+// go test 环境 bundlePath 为空（测试二进制非 .app），回退 "/Applications/Swallowpaste.app"。
 // 总超时防子进程挂起；不先 quit 自己（r97）：quit 异步可能中途死亡中断安装，macOS 允许替换运行中 bundle，新版本由 Restart 接力启动。
 func (macInstaller) Install(dmgPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	defer cancel()
+
+	// 运行时取当前 bundle 路径，兜底到默认位置
+	appDst := bundlePath()
+	if appDst == "" {
+		appDst = "/Applications/Swallowpaste.app"
+	}
 
 	// 挂载 dmg。不能用 -quiet：吞掉 stdout 导致无法解析挂载点（r81）
 	out, err := exec.CommandContext(ctx, "hdiutil", "attach", dmgPath, "-nobrowse").Output()
@@ -50,7 +61,6 @@ func (macInstaller) Install(dmgPath string) error {
 		return fmt.Errorf("dmg 内未找到 .app")
 	}
 	appSrc := entries[0]
-	appDst := "/Applications/Swallowpaste.app"
 
 	// 先复制到临时路径，成功后再原子替换（失败时旧应用不受影响）
 	tmpDst := appDst + ".updating"
@@ -93,8 +103,53 @@ func parseMountPoint(out string) string {
 					return f
 				}
 			}
-			// 无 tab 分列时回退到 /Volumes/ 起始到行尾
-			return strings.TrimSpace(line[i:])
+			// 无 tab 分列（或含 /Volumes/ 的字段不以它开头）时回退：
+			// 取 /Volumes/ 起始到该 tab 字段末尾，避免把后续字段拼进挂载点路径
+			rest := line[i:]
+			if j := strings.IndexByte(rest, '\t'); j >= 0 {
+				rest = rest[:j]
+			}
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+// bundlePath 返回当前运行中的 .app bundle 路径（如 "/Applications/Swallowpaste.app"）。
+// 走 purego + NSBundle mainBundle，零 cgo 依赖。
+// go test 环境下 bundlePath 为测试二进制（非 .app 后缀），此时回退默认值。
+func bundlePath() string {
+	classBundle := objc.ID(objc.GetClass("NSBundle"))
+	if classBundle == 0 {
+		return ""
+	}
+	mainBundle := classBundle.Send(sel("mainBundle"))
+	nsPath := mainBundle.Send(sel("bundlePath"))
+	if nsPath == 0 {
+		return ""
+	}
+	path := nsString(nsPath)
+	if filepath.Ext(path) != ".app" {
+		return "" // 非 .app bundle（如 go test 二进制），回退调用方默认值
+	}
+	return path
+}
+
+// sel 构造 Objective-C selector，供 purego 发送消息。
+func sel(name string) objc.SEL { return objc.RegisterName(name) }
+
+// nsString 将 NSString（objc.ID）转为 Go 字符串：UTF8String 是 malloc 堆上的 C 串，
+// 用 unsafe.Slice 一次性映射读取前 4096 字节找空终止，避免循环内 uintptr→unsafe.Pointer 转换。
+func nsString(ns objc.ID) string {
+	ptr := ns.Send(sel("UTF8String"))
+	if ptr == 0 {
+		return ""
+	}
+	// NSString 路径不会超过 4096 字节；超出则返回空由调用方兜底
+	slice := unsafe.Slice((*byte)(unsafe.Pointer(ptr)), 4096)
+	for i, b := range slice {
+		if b == 0 {
+			return string(slice[:i])
 		}
 	}
 	return ""
@@ -114,10 +169,15 @@ var restartWaitSteps = 30
 // restartCmd 构造重启接力命令串：等待旧进程完全退出后再启动新实例。
 // 独立 sh 进程在当前进程退出后仍存活，负责接力启动。
 func restartCmd() string {
-	// 同 bundle id 进程存活期间 open -a 只会激活现有实例而不启动新的（r97 无法重启根因）：
-	// 先等 Swallowpaste.app 的进程消失（0.3s 轮询，上限 restartWaitSteps 兜底防卡死），再 open。
-	// Mac[O]S 字符类防 pgrep 匹配接力 sh 自身命令行（自匹配使轮询空转满 9 秒）。
-	return fmt.Sprintf(`i=0; while pgrep -f "Swallowpaste.app/Contents/Mac[O]S" >/dev/null 2>&1 && [ $i -lt %d ]; do sleep 0.3; i=$((i+1)); done; open -a "Swallowpaste"`, restartWaitSteps)
+	bundle := bundlePath()
+	if bundle == "" {
+		bundle = "/Applications/Swallowpaste.app"
+	}
+	// pgrep 匹配进程命令行中的 bundle/Contents/MacOS，Mac[O]S 字符类防匹配接力 sh 自身命令行
+	pgrepPattern := filepath.Join(bundle, "Contents", "Mac[O]S")
+	// 用绝对路径 open 替代 open -a：精确启动刚替换的 bundle，不受 LS 名字查找漂移影响
+	return fmt.Sprintf(`i=0; while pgrep -f "%s" >/dev/null 2>&1 && [ $i -lt %d ]; do sleep 0.3; i=$((i+1)); done; open "%s"`,
+		pgrepPattern, restartWaitSteps, bundle)
 }
 
 // Restart 通过独立 sh 进程接力启动新版本：sh 立即返回，等待旧进程（即将退出）消失后

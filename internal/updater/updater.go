@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -251,17 +252,20 @@ func SelectAsset(info *ReleaseInfo) (Asset, bool) {
 }
 
 // currentPlatformAsset 返回当前运行时对应的平台标识。
-func currentPlatformAsset() string {
-	switch runtime.GOOS {
+func currentPlatformAsset() string { return platformAsset(runtime.GOOS, runtime.GOARCH) }
+
+// platformAsset 是 currentPlatformAsset 的可注入实现：按 GOOS/GOARCH 选择平台标识，便于单测覆盖全部分支。
+func platformAsset(goos, goarch string) string {
+	switch goos {
 	case "darwin":
 		return "macos_universal"
 	case "windows":
-		if runtime.GOARCH == "arm64" {
+		if goarch == "arm64" {
 			return "windows_arm64"
 		}
 		return "windows_x64"
 	case "linux":
-		if runtime.GOARCH == "arm64" {
+		if goarch == "arm64" {
 			return "linux_arm64"
 		}
 		return "linux_x64"
@@ -296,8 +300,12 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 		return "", fmt.Errorf("下载返回 %d", resp.StatusCode)
 	}
 	total := resp.ContentLength
-	// 临时路径加随机后缀，避免并发下载同文件名互相截断
-	dst := filepath.Join(os.TempDir(), fmt.Sprintf("%s.%d", filename, time.Now().UnixNano()))
+	// 临时路径加随机后缀，避免并发下载同文件名互相截断；filepath.Base 防目录穿越
+	name := filepath.Base(filename)
+	if name == "." || name == "" {
+		return "", fmt.Errorf("非法文件名: %q", filename)
+	}
+	dst := filepath.Join(os.TempDir(), fmt.Sprintf("%s.%d", name, time.Now().UnixNano()))
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", err
@@ -351,23 +359,34 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 	return dst, nil
 }
 
-// verifySHA256 下载 url 同名 .sha256 文件并比对哈希；校验文件不存在时跳过（不阻塞更新）。
+// verifySHA256 下载 url 同名 .sha256 文件并比对哈希。
+// 返回 nil 代表「通过或无法校验」（后者会打 log，便于运维追溯）。
+// 返回 error 代表「哈希不匹配」（必须阻断安装）。
 func verifySHA256(ctx context.Context, client *http.Client, downloadURL string, actualHash []byte) error {
 	checkURL := downloadURL + ".sha256"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
 	if err != nil {
-		return nil // URL 构造失败时跳过校验
+		log.Printf("[updater] 校验 URL 构造失败，跳过完整性校验: %v", err)
+		return nil
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil // 网络错误时跳过校验（不阻塞更新）
+		log.Printf("[updater] 校验文件网络错误，跳过完整性校验: %v", err)
+		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil // 校验文件不存在时跳过
+		// 404 为发布流水线未上传 .sha256，属可接受情形；其他非 200 打 warning
+		if resp.StatusCode == http.StatusNotFound {
+			log.Printf("[updater] 发布流水线未上传 .sha256 校验文件，跳过完整性校验")
+		} else {
+			log.Printf("[updater] 校验文件状态 %d，跳过完整性校验", resp.StatusCode)
+		}
+		return nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
 	if err != nil {
+		log.Printf("[updater] 校验文件读取失败，跳过完整性校验: %v", err)
 		return nil
 	}
 	expected := strings.TrimSpace(strings.SplitN(string(body), " ", 2)[0])
