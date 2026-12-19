@@ -53,7 +53,7 @@ func TestCheckStableSkipsPrerelease(t *testing.T) {
 	}
 }
 
-// TestCheckBetaIncludesPrerelease beta 通道取列表第一条（含 prerelease）。
+// TestCheckBetaIncludesPrerelease beta 通道取版本号最大的（含 prerelease）。
 func TestCheckBetaIncludesPrerelease(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("[" + releaseJSON("v0.2.0-beta.1", true) + "," + releaseJSON("v0.1.3", false) + "]"))
@@ -66,6 +66,39 @@ func TestCheckBetaIncludesPrerelease(t *testing.T) {
 	}
 	if info.TagName != "v0.2.0-beta.1" {
 		t.Fatalf("beta 应取最新预发布，got %q", info.TagName)
+	}
+}
+
+// TestCheckPicksHighestVersionNotFirst 列表顺序不可靠（gh-proxy 会重排），
+// 应取版本号最大的一条而非第一条。
+func TestCheckPicksHighestVersionNotFirst(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("[" + releaseJSON("v0.1.16-beta.7", true) + "," + releaseJSON("v0.1.16-beta.11", true) + "," + releaseJSON("v0.1.16-beta.6", true) + "]"))
+	}))
+	defer srv.Close()
+
+	info, err := newTestChecker(srv, "beta").Check()
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if info.TagName != "v0.1.16-beta.11" {
+		t.Fatalf("应取版本号最大的 v0.1.16-beta.11，got %q", info.TagName)
+	}
+}
+
+// TestCheckStablePicksHighestStable stable 通道在乱序列表中取版本号最大的非 prerelease。
+func TestCheckStablePicksHighestStable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("[" + releaseJSON("v0.1.2", false) + "," + releaseJSON("v0.2.0-beta.9", true) + "," + releaseJSON("v0.1.15", false) + "]"))
+	}))
+	defer srv.Close()
+
+	info, err := newTestChecker(srv, "stable").Check()
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if info.TagName != "v0.1.15" {
+		t.Fatalf("stable 应取版本号最大的稳定版 v0.1.15，got %q", info.TagName)
 	}
 }
 

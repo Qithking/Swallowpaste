@@ -146,12 +146,21 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
 		return nil, err
 	}
-	// 按 track 过滤：stable 跳过 prerelease，beta 取第一条（最新，含 prerelease）
-	for _, r := range rels {
+	// 按 track 过滤：stable 跳过 prerelease，beta 含 prerelease。
+	// 取版本号最大的那条，而非列表第一条：/releases 顺序不可靠——gh-proxy 代理
+	// 会重排返回顺序（实测 beta.7 排在 beta.11 之前），取第一条会永远停在旧版本。
+	var best *githubRelease
+	for i := range rels {
+		r := &rels[i]
 		if g.track == "stable" && r.Prerelease {
 			continue
 		}
-		return g.buildReleaseInfo(r)
+		if best == nil || NewerSemver(r.TagName, best.TagName) {
+			best = r
+		}
+	}
+	if best != nil {
+		return g.buildReleaseInfo(*best)
 	}
 	// stable 通道在列表中未找到非 prerelease（分页限制内全为 beta）：
 	// 回退到 /releases/latest 端点，由 GitHub 服务端保证返回最新稳定版
