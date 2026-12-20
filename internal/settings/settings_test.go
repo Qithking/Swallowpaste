@@ -242,6 +242,32 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 }
 
+// T8：LaunchAtLogin 开机自启字段持久化回归——默认关，true/false 双向均能落盘并回读。
+func TestLaunchAtLoginPersistence(t *testing.T) {
+	isolateConfigDir(t)
+
+	if Default().LaunchAtLogin {
+		t.Fatal("默认 LaunchAtLogin 应为关")
+	}
+
+	s := Default()
+	s.LaunchAtLogin = true
+	if err := Save(s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if !Load().LaunchAtLogin {
+		t.Error("LaunchAtLogin=true 应持久化回读为 true")
+	}
+
+	s.LaunchAtLogin = false
+	if err := Save(s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if Load().LaunchAtLogin {
+		t.Error("LaunchAtLogin=false 应持久化回读为 false")
+	}
+}
+
 // L11 修复联动回归：PanelOpacity/ImageHeight 越界值 Load 即校正回默认，防设置页误报。
 func TestClampOpacityImageHeight(t *testing.T) {
 	def := Default()

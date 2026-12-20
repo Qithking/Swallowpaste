@@ -268,7 +268,7 @@ func (p *PopupState) reloadSettings() {
 	p.intervalMS.Store(int64(p.s.CheckIntervalMS))
 	// 开机自启开关变更即时生效：同步系统登录项注册（文档第 13 项）。
 	if p.s.LaunchAtLogin != old.LaunchAtLogin {
-		desktop.SetLaunchAtLogin(p.cx, p.s.LaunchAtLogin)
+		p.deps.SetLaunchAtLogin(p.cx, p.s.LaunchAtLogin)
 	}
 	// 更新通道/版本轨道保存后即时生效：按新配置重建检查器（下载 URL 由检查结果携带通道前缀）。
 	// 修复 r80：此前 Checker 仅在应用启动时创建，运行中改通道需重启才生效。

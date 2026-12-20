@@ -229,6 +229,8 @@ func (p *PopupState) openPreferences() {
 	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
 	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
+	// P1：打开偏好页时回读系统真实开机自启状态校正开关，避免用户在系统里手动关掉后偏好页仍显示「开」。
+	prefs.syncLaunchAtLoginFromSystem(p)
 	p.prefs.openWithScope(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
@@ -1520,6 +1522,7 @@ func (p *PopupState) sensitiveRuleEnabled(id string) bool {
 func (ps *prefsState) save(p *PopupState) {
 	// 窗口外的字段以当前文件为准，避免误改
 	s := settings.Load()
+	prevLaunch := s.LaunchAtLogin // P2：记录本次保存前的落盘值，判断开机自启是否变更
 
 	// 通用
 	s.LaunchAtLogin = ps.launchAtLogin.Get()
@@ -1587,10 +1590,32 @@ func (ps *prefsState) save(p *PopupState) {
 	}
 	// 保存后即时生效：重新加载设置并刷新 UI
 	p.reloadSettings()
+	// P2：开机自启有变更时回读系统真值确认，未生效则补充失败提示（底层 SetLaunchAtLogin 无返回值）。
+	if s.LaunchAtLogin != prevLaunch {
+		ps.verifyLaunchAtLogin(p, s.LaunchAtLogin)
+	}
 	// 成功提示：右下角 toast；有非法数值字段时改用 warning 明示哪些值被忽略（L11）
 	if len(bad) > 0 {
 		ps.toaster.Show(ui.ToastContent{Type: ui.ToastWarning, Title: "已保存（部分数值无效）", Description: "保留原值：" + strings.Join(bad, "、"), Duration: 5 * time.Second})
 	} else {
 		ps.toaster.Show(ui.ToastContent{Type: ui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
 	}
+}
+
+// verifyLaunchAtLogin 回读系统真实开机自启状态，与期望不符时提示未生效（P2：底层 SetLaunchAtLogin 无返回值）。
+func (ps *prefsState) verifyLaunchAtLogin(p *PopupState, want bool) {
+	p.deps.LaunchAtLogin(ps.cx, func(actual bool) {
+		if !ps.closed.Load() && actual != want {
+			ps.toaster.Show(ui.ToastContent{Type: ui.ToastWarning, Title: "开机自启未生效", Description: "系统可能要求以 App 包运行或被安全策略拦截，请在系统登录项中确认", Duration: 6 * time.Second})
+		}
+	})
+}
+
+// syncLaunchAtLoginFromSystem 打开偏好页时回读系统真值校正开关显示（P1，仅刷新显示不写盘：Set 信号不触发 onApply）。
+func (ps *prefsState) syncLaunchAtLoginFromSystem(p *PopupState) {
+	p.deps.LaunchAtLogin(ps.cx, func(on bool) {
+		if !ps.closed.Load() && ps.launchAtLogin.Get() != on {
+			ps.launchAtLogin.Set(on)
+		}
+	})
 }
