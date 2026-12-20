@@ -15,6 +15,19 @@ import (
 
 var procExtractIconExW = shell32.NewProc("ExtractIconExW")
 
+// TestPNGFromExeRejectsNonExe 验证非 exe 标识（UWP AUMID、错误扩展名、空串）被扩展名守卫直接拒掉，不进入系统调用
+func TestPNGFromExeRejectsNonExe(t *testing.T) {
+	for _, id := range []string{
+		"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+		filepath.Join(os.Getenv("WINDIR"), "System32", "shell32.dll"),
+		"",
+	} {
+		if got := pngFromExe(id); got != nil {
+			t.Errorf("%q 应返回 nil，实际产出 %d 字节", id, len(got))
+		}
+	}
+}
+
 // TestWindowsIconExtractDiag 逐环节复现提取链，并断言产出为可解码的非空图标
 func TestWindowsIconExtractDiag(t *testing.T) {
 	windir := os.Getenv("WINDIR")

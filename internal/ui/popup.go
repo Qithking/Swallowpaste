@@ -461,14 +461,13 @@ func (p *PopupState) panelOpacity() float32 {
 	return float32(v)
 }
 
-// panelEdgeShadow 报告面板是否需自绘四边外阴影：无磨砂材质平台（Win10 系）衬底与桌面难区分边界；
-// 窗口不可透明时阴影无边距可画（外层留白反而露底），故仅在支持透明时启用。
+// panelEdgeShadow 报告面板是否需自绘四边外阴影：仅无磨砂材质平台且窗口支持透明时启用（不可透明则留白无意义）。
 func (p *PopupState) panelEdgeShadow() bool {
 	return panelHasEdgeShadow() && !panelTintOpaqueFallback(p.cx)
 }
 
 // panelTint 面板衬底色：叠加在毛玻璃上让列表区域更有实体感；
-// alpha 来自外观设置「主界面透明度」（默认 0.35）× 平台系数（无真毛玻璃能力的平台需更高不透明感保证文字对比度）；
+// alpha 来自外观设置「主界面透明度」（默认 0.35）× 平台系数（仅 Linux 视图级模糊较弱需提高不透明感，macOS/Windows 为 1.0 完全跟随设置）；
 // 平台不支持透明窗口时（无合成器等）退化为不透明，浅底浅字会看不清。
 func (p *PopupState) panelTint() core.Color {
 	alpha := p.panelOpacity() * panelTintScale()

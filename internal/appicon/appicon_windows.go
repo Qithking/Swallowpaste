@@ -36,14 +36,6 @@ const iconSize = 32
 
 const dibRGBColors = 0 // DIB_RGB_COLORS
 
-// abs32 取绝对值，兼容 top-down 位图的负高度
-func abs32(v int32) int {
-	if v < 0 {
-		return -int(v)
-	}
-	return int(v)
-}
-
 // iconInfo 对应 Windows ICONINFO 结构（BOOL + 两个 DWORD 热点 + 掩码/彩色位图句柄）。
 type iconInfo struct {
 	fIcon    int32
@@ -126,10 +118,12 @@ func extractIconPNG(exe string, size int) []byte {
 	if err != nil {
 		return nil
 	}
-	// SHDefExtractIconW：nIconSize 低字=大图标请求尺寸；调用后 hIcon 非 0 即拿到图标
+	// SHDefExtractIconW：nIconSize 低字=大图标请求尺寸；S_OK/S_FALSE 才可能产出可用 HICON
 	var hIcon uintptr
-	shDefExtractIconW.Call(uintptr(unsafe.Pointer(wpath)), 0, 0,
-		uintptr(unsafe.Pointer(&hIcon)), 0, uintptr(uint32(size)))
+	if hr, _, _ := shDefExtractIconW.Call(uintptr(unsafe.Pointer(wpath)), 0, 0,
+		uintptr(unsafe.Pointer(&hIcon)), 0, uintptr(uint32(size))); hr != 0 && hr != 1 {
+		return nil
+	}
 	if hIcon == 0 {
 		return nil
 	}
@@ -152,12 +146,15 @@ func extractIconPNG(exe string, size int) []byte {
 	}
 	defer deleteDC.Call(hdc)
 
-	// 位图需先选入 DC，否则 GetDIBits 一律失败；尺寸以 GetObject 为准（header 探测不可靠）
+	// 实机验证需先把位图选入 DC 否则 GetDIBits 一律失败（与 MSDN「不得选入」相反，勿按文档改回）；尺寸以 GetObject 为准（header 探测不可靠）
 	var bm winBitmap
 	if r, _, _ := getObjectW.Call(ii.hbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
 		return nil
 	}
-	w, h := int(bm.Width), abs32(bm.Height)
+	w, h := int(bm.Width), int(bm.Height)
+	if h < 0 {
+		h = -h // top-down 位图负高归一化
+	}
 	if w <= 0 || h <= 0 {
 		return nil
 	}

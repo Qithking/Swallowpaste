@@ -173,27 +173,22 @@ func TestTruncatePathMiddle(t *testing.T) {
 	})
 }
 
-// TestShadowAnchorAdjust 验证阴影锚点补偿：PlaceBottom 上移锚点、PlaceTop 下移顶边、右对齐扩右缘、左对齐左推。
+// TestShadowAnchorAdjust 验证阴影锚点纵向补偿：下展开锚点上移、上展开锚点顶边下移，X 与尺寸不动（横向居中自抵消）。
 func TestShadowAnchorAdjust(t *testing.T) {
 	base := core.Bounds{Origin: core.Point{X: 100, Y: 50}, Size: core.Size{Width: 240, Height: 30}}
 	pad := float64(core.Points(panelShadowPad))
 	cases := []struct {
-		name       string
-		place      core.Placement
-		alignRight bool
-		wantX      float64
-		wantY      float64
-		wantW      float64
+		name  string
+		place core.Placement
+		wantY float64
 	}{
-		{"下展开左对齐", core.PlaceBottom, false, 100 - pad, 50 - pad, 240},
-		{"下展开右对齐", core.PlaceBottom, true, 100, 50 - pad, 240 + pad},
-		{"上展开左对齐", core.PlaceTop, false, 100 - pad, 50 + pad, 240},
-		{"上展开右对齐", core.PlaceTop, true, 100, 50 + pad, 240 + pad},
+		{"下展开", core.PlaceBottom, 50 - pad},
+		{"上展开", core.PlaceTop, 50 + pad},
 	}
 	for _, c := range cases {
-		got := shadowAnchorAdjust(base, c.place, c.alignRight)
-		if float64(got.Origin.X) != c.wantX || float64(got.Origin.Y) != c.wantY || float64(got.Size.Width) != c.wantW {
-			t.Errorf("%s: got %+v want X=%.0f Y=%.0f W=%.0f", c.name, got, c.wantX, c.wantY, c.wantW)
+		got := shadowAnchorAdjust(base, c.place)
+		if float64(got.Origin.X) != 100 || float64(got.Origin.Y) != c.wantY || got.Size != base.Size {
+			t.Errorf("%s: got %+v want X=100 Y=%.0f Size %+v", c.name, got, c.wantY, base.Size)
 		}
 	}
 }

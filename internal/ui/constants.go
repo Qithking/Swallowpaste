@@ -8,12 +8,11 @@ import "time"
 // panelMinH 面板最小高度（pt）：保证搜索框 + 至少 3 行列表可用，低于此值交互不可用。
 const panelMinH = 240
 
-// panelMaxH 面板最大高度（pt）：与 OpenPanel 的 Height 宽松上限一致，超出时由内容区滚动。
+// panelMaxH 面板最大高度（pt）：宽松上限，超出时由内容区滚动；OpenPanel 高度上限在其基础上另加阴影留白。
 const panelMaxH = 1000
 
-// panelShadowPad 无材质面板的四周阴影留白（pt）：透明窗口阴影只能画在 bounds 内，
-// 卡片外需让出≥远层阴影扩散范围（offset 5 + blur/2 6 = 11）的边距，取 12。
-const panelShadowPad = 12
+// panelShadowPad 无材质面板卡片外的透明阴影留白（pt）：需覆盖远层阴影扩散尾部（offset 5 + blur 12）。
+const panelShadowPad = 20
 
 // ─── 剪贴板轮询 ───
 
