@@ -1,0 +1,24 @@
+name: icon-diag
+
+# 临时取证工作流：在真实 Windows 上复现来源图标提取链，定位断点后删除
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - diag/win-icon
+
+jobs:
+  windows:
+    name: Windows 提取链取证
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run extraction chain diagnostics
+        shell: bash
+        run: go test -v -count=1 -run "TestWindowsIconExtractDiag|TestWindowsIDShapeHypothesis" ./internal/appicon/
