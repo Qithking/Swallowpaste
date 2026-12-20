@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,7 @@ type Store struct {
 	max         int
 	key         []byte // 数据库密钥（32B）：内容字段加解密用
 	openWarning string // 降级内存库原因（空表示正常打开）
+	migrateWarn string // 迁移收尾 VACUUM 失败告警（后台 goroutine 写，加锁）
 	// ListMeta 结果缓存（P5-6.1）：写方法用 defer 置 metaDirty 失效，新增写方法须同样置位；初始为脏（缓存未建立）
 	metaCache     []Item
 	metaCachedLim int  // 缓存对应的 limit
@@ -79,6 +81,13 @@ type Store struct {
 
 // OpenWarning 返回打开失败降级内存库的原因（空串表示正常打开）。
 func (s *Store) OpenWarning() string { return s.openWarning }
+
+// MigrateWarning 返回加密迁移收尾 VACUUM 失败的告警（空串表示无告警），供关于页展示。
+func (s *Store) MigrateWarning() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.migrateWarn
+}
 
 // OpenStore 打开或创建历史库（用户配置目录下，失败降级内存库并记录原因）。
 func OpenStore(maxItems int) *Store {
@@ -209,8 +218,9 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)`); err != nil {
 		return err
 	}
-	if s.metaGet("enc") != "1" {
-		s.encryptMigrate()
+	// D7 拆分标记：旧 enc=1 视为已完成；否则按需执行行迁移与 VACUUM 清理
+	if s.metaGet("enc") != "1" && s.metaGet("enc_vac") != "1" {
+		s.maintainEncryption()
 	}
 	return nil
 }
@@ -248,17 +258,19 @@ func (s *Store) metaGet(k string) string {
 	return v
 }
 
-func (s *Store) metaSet(k, v string) {
+func (s *Store) metaSet(k, v string) error {
 	// VACUUM goroutine 内调用时与主 goroutine 写操作并发，可能 SQLITE_BUSY：短暂重试兜底
+	var lastErr error
 	for i := 0; i < 3; i++ {
-		if _, err := s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v); err == nil {
-			return
+		if _, lastErr = s.db.Exec(`INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, v); lastErr == nil {
+			return nil
 		}
 		if i < 2 {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	log.Printf("[history] metaSet(%s) 重试 3 次仍失败", k)
+	log.Printf("[history] metaSet(%s) 重试 3 次仍失败: %v", k, lastErr)
+	return lastErr
 }
 
 // encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。
@@ -297,21 +309,64 @@ func (s *Store) encryptMigrate() {
 			s.encBytes(r.text), s.encBytes(r.image), s.encBytes(r.path), s.encBytes(r.paths),
 			s.encBytes(r.preview), s.encBytes(r.app), s.encBytes(r.name), r.id)
 	}
-	// 旧明文页仍残留在主文件/WAL 中（UPDATE 只覆盖活页）：checkpoint 截断 WAL + VACUUM 重建文件清除残留。
+	// 旧明文页仍残留在主文件/WAL 中（UPDATE 只覆盖活页）：checkpoint 截断 WAL；VACUUM 清残留交由 encryptVacuum（D7 拆分标记）。
 	s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	// VACUUM 对大库可能阻塞数秒：大库异步执行避免启动卡顿，小库同步。enc 标记须在 VACUUM 完成后写：
-	// 秒退未标记则下次启动重跑迁移自愈（幂等），先标记会把明文残留页固化。
+	if err := s.metaSet("enc_rows", "1"); err != nil {
+		log.Printf("[history] enc_rows 标记写入失败，下次启动将重跑迁移: %v", err)
+	}
+}
+
+// maintainEncryption 维护加密状态（D7）：enc_rows 未完成才整表扫描迁移；VACUUM 清理独立执行、失败退避，消除「标记写失败→每次启动重复全表扫描+VACUUM」。
+func (s *Store) maintainEncryption() {
+	if s.metaGet("enc_rows") != "1" {
+		s.encryptMigrate()
+		if s.metaGet("enc_rows") != "1" {
+			return // 扫描失败或标记未写：下次启动整体重试（幂等）
+		}
+	}
+	s.encryptVacuum()
+}
+
+// encryptVacuum 用 VACUUM 重建文件清除明文残留页；大库可能阻塞数秒故异步避免卡启动，vac_next 退避窗口内跳过。
+// enc_vac 须在 VACUUM 完成后写：先标记会把明文残留页固化。
+func (s *Store) encryptVacuum() {
+	if next, _ := strconv.ParseInt(s.metaGet("vac_next"), 10, 64); next > time.Now().Unix() {
+		return
+	}
 	if s.dbSizeBytes() > 10*1024*1024 {
 		go func() {
 			s.mu.Lock()
-			s.db.Exec(`VACUUM`)
+			_, err := s.db.Exec(`VACUUM`)
 			s.mu.Unlock()
-			s.metaSet("enc", "1")
+			s.finishEncryptVacuum(err)
 		}()
-	} else {
-		s.db.Exec(`VACUUM`)
-		s.metaSet("enc", "1")
+		return
 	}
+	_, err := s.db.Exec(`VACUUM`)
+	s.finishEncryptVacuum(err)
+}
+
+// finishEncryptVacuum 成功写 enc_vac 并复位退避；失败按指数退避（1h 起翻倍、封顶 168h）安排重试并置关于页告警。
+func (s *Store) finishEncryptVacuum(vacErr error) {
+	if vacErr == nil {
+		vacErr = s.metaSet("enc_vac", "1")
+	}
+	if vacErr == nil {
+		s.metaSet("vac_try", "0")
+		s.metaSet("vac_next", "0")
+		return
+	}
+	log.Printf("[history] 加密迁移收尾 VACUUM 失败: %v", vacErr)
+	try, _ := strconv.Atoi(s.metaGet("vac_try"))
+	hours := int64(1) << try
+	if hours > 168 {
+		hours = 168
+	}
+	s.metaSet("vac_try", strconv.FormatInt(int64(try)+1, 10))
+	s.metaSet("vac_next", strconv.FormatInt(time.Now().Add(time.Duration(hours)*time.Hour).Unix(), 10))
+	s.mu.Lock()
+	s.migrateWarn = fmt.Sprintf("历史库明文残留清理失败（%d 小时后自动重试）: %v", hours, vacErr)
+	s.mu.Unlock()
 }
 
 // dbSizeBytes 通过 PRAGMA page_count * page_size 估算数据库文件大小（字节）。

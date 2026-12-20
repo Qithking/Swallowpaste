@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -503,7 +504,7 @@ func TestClosedDBErrorPaths(t *testing.T) {
 	}
 }
 
-// TestEncryptMigrateLargeDBAAsyncVacuum 库大于 10MB 时迁移走异步 VACUUM 分支，完成后补写 enc 标记。
+// TestEncryptMigrateLargeDBAAsyncVacuum 库大于 10MB 时 VACUUM 清理走异步分支，完成后写 enc_vac 标记。
 func TestEncryptMigrateLargeDBAAsyncVacuum(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "big.db")
 	s := openStoreWithKey(path, 100, testKey())
@@ -512,17 +513,44 @@ func TestEncryptMigrateLargeDBAAsyncVacuum(t *testing.T) {
 		s.Close()
 		t.Fatalf("Record: %v", err)
 	}
-	s.db.Exec(`DELETE FROM meta WHERE k = 'enc'`)
+	s.db.Exec(`DELETE FROM meta`)
 	s.Close()
 
 	s2 := openStoreWithKey(path, 100, testKey())
 	defer s2.Close()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		if s2.metaGet("enc") == "1" {
+		if s2.metaGet("enc_vac") == "1" {
 			return // 异步分支完成
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("异步 VACUUM 分支未在期限内写入 enc 标记")
+	t.Fatal("异步 VACUUM 分支未在期限内写入 enc_vac 标记")
+}
+
+// TestFinishEncryptVacuumBackoff D7：VACUUM 失败记录指数退避与告警，退避窗口内跳过重试，成功后复位。
+func TestFinishEncryptVacuumBackoff(t *testing.T) {
+	s := openStoreWithKey(filepath.Join(t.TempDir(), "vac.db"), 10, testKey())
+	defer s.Close()
+
+	s.finishEncryptVacuum(errors.New("模拟 VACUUM 失败"))
+	if s.metaGet("vac_try") != "1" {
+		t.Fatalf("首次失败 vac_try 应为 1，got %q", s.metaGet("vac_try"))
+	}
+	if next, _ := strconv.ParseInt(s.metaGet("vac_next"), 10, 64); next <= time.Now().Unix() {
+		t.Fatalf("vac_next 应为未来时间，got %d", next)
+	}
+	if s.MigrateWarning() == "" {
+		t.Fatal("失败后 MigrateWarning 应非空")
+	}
+	// 退避窗口内：不再执行 VACUUM（小库同步路径若执行会重写 enc_vac）
+	s.metaSet("enc_vac", "0")
+	s.maintainEncryption()
+	if s.metaGet("enc_vac") == "1" {
+		t.Fatal("退避窗口内不应执行 VACUUM")
+	}
+	s.finishEncryptVacuum(nil)
+	if s.metaGet("enc_vac") != "1" || s.metaGet("vac_next") != "0" {
+		t.Fatal("成功后应写 enc_vac 并复位退避")
+	}
 }

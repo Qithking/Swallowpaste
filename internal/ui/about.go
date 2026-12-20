@@ -100,6 +100,13 @@ func (p *PopupState) aboutWarningRow() core.Node {
 		}
 		warn += "历史库降级：" + w
 	}
+	// D7：迁移收尾 VACUUM 失败的后台告警，与热键/降级告警同区展示
+	if w := p.store.MigrateWarning(); w != "" {
+		if warn != "" {
+			warn += "\n"
+		}
+		warn += w
+	}
 	if warn == "" {
 		return core.View{}
 	}
