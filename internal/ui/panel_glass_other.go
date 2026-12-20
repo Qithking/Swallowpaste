@@ -1,0 +1,38 @@
+//go:build !darwin && !windows
+
+package ui
+
+import (
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+)
+
+// 面板毛玻璃：GTK 的 backdrop 只快照 widget 树内内容（snapshotBehind），
+// 无法模糊窗口外的桌面，因此视图级 Blur 只对窗口内内容生效；
+// 桌面透出依赖面板透明（需合成器，desktop.Capabilities.Transparent 报告）。
+func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
+	return core.BackdropUltraThin, []core.Filter{core.Blur(20)}
+}
+
+// 面板窗口级材质：Linux 无窗口级材质支持。
+func panelWindowMaterial() core.WindowMaterial { return core.WindowMaterialNone }
+
+// panelWindowHandle 是面板原生窗口句柄（Linux 无需使用）。
+type panelWindowHandle = uintptr
+
+// capturePanelWindowHandle：Linux 不需要原生句柄。
+func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle { return 0 }
+
+// 面板窗口外形修正：Linux 无需处理。
+func applyPanelWindowShape(h panelWindowHandle) {}
+
+// 衬底 alpha 平台系数：无真毛玻璃能力时，衬底需独自承担不透明感。
+func panelTintScale() float32 { return 2.2 }
+
+// panelTintOpaqueFallback：无合成器时面板不可透明（nsgo 保留窗口背景），衬底需退化为不透明以保证文字对比度。
+func panelTintOpaqueFallback(cx *core.Scope) bool {
+	return !desktop.Capabilities(cx).Transparent
+}
+
+// panelHasEdgeShadow：Linux 视图级 backdrop 模糊已具磨砂观感，不加四边阴影。
+func panelHasEdgeShadow() bool { return false }

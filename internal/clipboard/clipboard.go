@@ -4,7 +4,9 @@ package clipboard
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -16,6 +18,8 @@ import (
 )
 
 // countGate 跟踪剪贴板序列号判断内容是否变化；-1（不可用）恒视为变化回退全量读取，首个有效序列号建立基线。
+//
+// 线程安全：无锁仅限单 goroutine 访问（watcher 与轮询均经 cx.Post 串行排队），并发化须加锁（P1-2.4 注释）。
 type countGate struct {
 	last int64
 	seen bool
@@ -35,7 +39,17 @@ func (g *countGate) changed(count int64) bool {
 
 // StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource / ignoreTypes / ignoreContent 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」、r132 ①忽略来源应用与 r139 忽略生成器类型/内容正则，回调读最新名单避免快照过期）。
 // 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
+// P7-8.2：通过 ClipboardReader 接口抽象剪贴板读取，默认使用 autoReader（nsgo 原生 API 出错时自动回退分离 API），测试可注入 mock。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
+	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
+	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
+	sensitive func(it history.Item) (hit bool, drop bool),
+	intervalMS func() int) {
+	StartPollerWithReader(cx, s, store, NewAutoReader(cx), onRecord, paused, consumeIgnoreNext, ignoreSource, ignoreTypes, ignoreContent, sensitive, intervalMS)
+}
+
+// StartPollerWithReader 使用指定的 ClipboardReader 启动轮询器（P7-8.2：测试可注入 mock reader）。
+func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.Store, reader ClipboardReader,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
 	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
 	sensitive func(it history.Item) (hit bool, drop bool),
@@ -140,7 +154,9 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 
 		// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
 		for i := range got {
-			store.Record(&got[i])
+			if _, err := store.Record(&got[i]); err != nil {
+				log.Printf("[clipboard] 记录条目 %d/%d 失败: %v", i+1, len(got), err)
+			}
 		}
 		if onRecord != nil {
 			onRecord()
@@ -148,25 +164,26 @@ func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	}
 
 	// checkAndProcess 执行一次剪贴板检查（序列号门控 → 读取 → processItems）。
-	// watcher 事件和轮询超时都调用此函数；序列号门控去重避免重复读取。
+	// watcher 事件和轮询超时都调用此函数；序列号门控去重避免重复读取（P7-8.2：通过 reader 接口抽象）。
 	checkAndProcess := func() {
 		if cx.Disposed() {
 			return
 		}
-		cx.ClipboardChangeCount(func(count int64) {
+		reader.ChangeCount(func(count int64) {
 			if cx.Disposed() {
 				return
 			}
 			if !gate.changed(count) {
 				return
 			}
-			// r93：变化确认后立即抓前台快照——前台归属此 tick 内的复制事件，延迟到读剪贴板回调再取会多错记一拍。
-			src := cx.FrontmostApp()
-			cx.ReadClipboardItems(func(items []core.ClipboardItem, err error) {
+			// 来源优先取剪贴板写入者（owner，修复 RDP 等远程同步场景记成上次前台应用），不可用回退 r93 前台快照
+			src := clipboardOwnerApp()
+			if src.ID == "" {
+				src = cx.FrontmostApp()
+			}
+			reader.ReadItems(func(items []core.ClipboardItem, err error) {
 				if err != nil {
-					// Linux 等不支持 ReadClipboardItems 的平台：回退分离 API
-					readClipboardFallback(cx, processItems, src)
-					return
+					return // 读取器内部已处理回退（autoReader）
 				}
 				processItems(items, src)
 			})
@@ -336,9 +353,16 @@ func foldEqualRune(a, b rune) bool {
 
 // foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感），滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）。
 // 按 rune 而非字节窗口切片：EqualFold 两侧 UTF-8 字节长度可能不同（如 KELVIN SIGN 与 'k' 折叠相等），截断窗口会漏匹配。
+//
+// 优化：对纯 ASCII 文本走快速路径 strings.Contains + strings.ToLower（内部用 SIMD 优化），
+// 非文本包含非 ASCII 字符时回退到逐 rune foldEqualRune 滑动窗口。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
+	}
+	// 快速路径：s 和 sub 均为纯 ASCII 时，ToLower + Contains 足够（ASCII fold = ToLower）
+	if isASCII(s) && isASCII(sub) {
+		return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 	}
 	subRunes := []rune(sub)
 	nr := len(subRunes)
@@ -359,4 +383,14 @@ func foldContains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// isASCII 报告 s 是否全部为 ASCII 字符（字节值 < 128）。
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
 }

@@ -151,14 +151,20 @@ func cachePath(bundleID string) (string, error) {
 }
 
 // memIcons 进程内图标字节缓存（r100 M1）：图标应用启动后不变、条目数有限（几十个，驻留 <1MB），
-// 行重建的高频 PNG() 调用避免重复读盘/资源提取分配。键为入参 id（bundle id / exe 路径 / AUMID），失败不缓存。
+// 行重建的高频 PNG() 调用避免重复读盘/资源提取分配。键为入参 id（bundle id / exe 路径 / AUMID）。
 var memIcons sync.Map // id string -> []byte
+
+// pngFailed 解析失败负缓存：无图标应用每次行重渲染都会重派 locateApp/sips 子进程，失败后进程内永久跳过（图标不会中途出现）。
+var pngFailed sync.Map // id string -> struct{}
 
 // PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1）。
 // 渲染路径安全：磁盘缓存未命中时返回 nil（不执行子进程），由 WarmPNG 异步加载后回调刷新。
 func PNG(id string) ([]byte, error) {
 	if v, ok := memIcons.Load(id); ok {
 		return v.([]byte), nil
+	}
+	if _, failed := pngFailed.Load(id); failed {
+		return nil, nil
 	}
 	// 渲染路径只读磁盘缓存，绝不执行 locateApp/sips 子进程
 	if b := pngFromCache(id); b != nil {
@@ -196,6 +202,9 @@ func WarmPNG(id string) {
 	if _, ok := memIcons.Load(id); ok {
 		return
 	}
+	if _, failed := pngFailed.Load(id); failed {
+		return
+	}
 	if pngFromCache(id) != nil {
 		return
 	}
@@ -213,7 +222,9 @@ func WarmPNG(id string) {
 			if cb != nil {
 				cb(id)
 			}
+			return
 		}
+		pngFailed.Store(id, struct{}{})
 	}()
 }
 

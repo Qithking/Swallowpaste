@@ -5,6 +5,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -22,8 +23,8 @@ func TestDefault(t *testing.T) {
 	if s.ImageHeight != 50 {
 		t.Errorf("expected ImageHeight=50, got %f", s.ImageHeight)
 	}
-	if s.PanelOpacity != 0.92 {
-		t.Errorf("expected PanelOpacity=0.92, got %f", s.PanelOpacity)
+	if s.PanelOpacity != 0.35 {
+		t.Errorf("expected PanelOpacity=0.35, got %f", s.PanelOpacity)
 	}
 	if s.ShowTitle {
 		t.Error("expected ShowTitle=false (用户要求默认不显示应用名称)")
@@ -43,12 +44,25 @@ func TestDefault(t *testing.T) {
 	}
 }
 
-func TestSaveAndLoad(t *testing.T) {
+// isolateConfigDir 把 os.UserConfigDir 的目录来源重定向到临时路径：
+// darwin 走 HOME；windows 走 %AppData%；linux 的 UserConfigDir 优先读 XDG_CONFIG_HOME，
+// 仅重定向 HOME 会被 runner 预设的 XDG_CONFIG_HOME 旁路，须一并覆盖。
+func isolateConfigDir(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
-	// 设置 HOME 重定向 configPath
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("APPDATA", dir)
+	case "darwin":
+		t.Setenv("HOME", dir)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+		t.Setenv("HOME", dir)
+	}
+}
+
+func TestSaveAndLoad(t *testing.T) {
+	isolateConfigDir(t)
 
 	original := Default()
 	original.MaxItems = 50
@@ -80,10 +94,7 @@ func TestSaveAndLoad(t *testing.T) {
 }
 
 func TestLoadMissing(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
 	// 配置文件不存在：返回默认值
 	s := Load()
@@ -93,14 +104,11 @@ func TestLoadMissing(t *testing.T) {
 }
 
 func TestLoadMalformed(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
-	cfgDir := filepath.Join(dir, "Library", "Application Support", "swallowpaste")
+	cfgDir := filepath.Dir(configPath())
 	os.MkdirAll(cfgDir, 0o755)
-	os.WriteFile(filepath.Join(cfgDir, "settings.yaml"), []byte("invalid: yaml: ["), 0o644)
+	os.WriteFile(configPath(), []byte("invalid: yaml: ["), 0o644)
 
 	// 损坏时回退默认值不 panic
 	s := Load()
@@ -126,6 +134,9 @@ func TestDefaultAdvanced(t *testing.T) {
 	}
 	if s.UpdateChannel != "github" {
 		t.Errorf("expected UpdateChannel=github, got %q", s.UpdateChannel)
+	}
+	if s.UpdateTrack != "stable" {
+		t.Errorf("expected UpdateTrack=stable, got %q", s.UpdateTrack)
 	}
 	if s.PinHotkey != "alt+p" {
 		t.Errorf("expected PinHotkey=alt+p, got %q", s.PinHotkey)
@@ -172,16 +183,14 @@ func TestDefaultAdvanced(t *testing.T) {
 
 // TestSaveLoadAdvanced 验证 §13 新增字段的持久化。
 func TestSaveLoadAdvanced(t *testing.T) {
-	dir := t.TempDir()
-	oldHome := os.Getenv("HOME")
-	os.Setenv("HOME", dir)
-	defer os.Setenv("HOME", oldHome)
+	isolateConfigDir(t)
 
 	original := Default()
 	original.IgnoreEvents = true
 	original.SortBy = "copy_count"
 	original.PinHotkey = "alt+x"
 	original.UpdateChannel = "proxy"
+	original.UpdateTrack = "beta"
 	original.Theme = "dark"
 	original.MenuIcon = "scissors"
 	original.ClearHistoryDays = 7
@@ -208,6 +217,9 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	if loaded.UpdateChannel != "proxy" {
 		t.Errorf("expected UpdateChannel=proxy, got %q", loaded.UpdateChannel)
 	}
+	if loaded.UpdateTrack != "beta" {
+		t.Errorf("expected UpdateTrack=beta, got %q", loaded.UpdateTrack)
+	}
 	if loaded.Theme != "dark" {
 		t.Errorf("expected Theme=dark, got %q", loaded.Theme)
 	}
@@ -227,5 +239,50 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	}
 	if loaded.ClearHistoryDays != 7 {
 		t.Errorf("expected ClearHistoryDays=7, got %d", loaded.ClearHistoryDays)
+	}
+}
+
+// T8：LaunchAtLogin 开机自启字段持久化回归——默认关，true/false 双向均能落盘并回读。
+func TestLaunchAtLoginPersistence(t *testing.T) {
+	isolateConfigDir(t)
+
+	if Default().LaunchAtLogin {
+		t.Fatal("默认 LaunchAtLogin 应为关")
+	}
+
+	s := Default()
+	s.LaunchAtLogin = true
+	if err := Save(s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if !Load().LaunchAtLogin {
+		t.Error("LaunchAtLogin=true 应持久化回读为 true")
+	}
+
+	s.LaunchAtLogin = false
+	if err := Save(s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if Load().LaunchAtLogin {
+		t.Error("LaunchAtLogin=false 应持久化回读为 false")
+	}
+}
+
+// L11 修复联动回归：PanelOpacity/ImageHeight 越界值 Load 即校正回默认，防设置页误报。
+func TestClampOpacityImageHeight(t *testing.T) {
+	def := Default()
+	s := Settings{MaxItems: def.MaxItems, CheckIntervalMS: def.CheckIntervalMS, PanelOpacity: 1.5, ImageHeight: 0}
+	clamp(&s)
+	if s.PanelOpacity != def.PanelOpacity {
+		t.Errorf("PanelOpacity=1.5 应校正为 %v, got %v", def.PanelOpacity, s.PanelOpacity)
+	}
+	if s.ImageHeight != def.ImageHeight {
+		t.Errorf("ImageHeight=0 应校正为 %v, got %v", def.ImageHeight, s.ImageHeight)
+	}
+	if s2 := (Settings{PanelOpacity: 0.3, ImageHeight: 1}); true {
+		clamp(&s2)
+		if s2.PanelOpacity != 0.3 || s2.ImageHeight != 1 {
+			t.Errorf("合法边界值不应被改写: %+v", s2)
+		}
 	}
 }

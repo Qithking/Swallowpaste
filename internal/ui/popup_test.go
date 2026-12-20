@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // TestImageDisplaySize 验证图片显示尺寸计算：等比缩放适配 maxH×maxW，不放大小图，异常尺寸回退为正方形。
@@ -169,6 +171,26 @@ func TestTruncatePathMiddle(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})
+}
+
+// TestShadowAnchorAdjust 验证阴影锚点纵向补偿：下展开锚点上移、上展开锚点顶边下移，X 与尺寸不动（横向居中自抵消）。
+func TestShadowAnchorAdjust(t *testing.T) {
+	base := core.Bounds{Origin: core.Point{X: 100, Y: 50}, Size: core.Size{Width: 240, Height: 30}}
+	pad := float64(core.Points(panelShadowPad))
+	cases := []struct {
+		name  string
+		place core.Placement
+		wantY float64
+	}{
+		{"下展开", core.PlaceBottom, 50 - pad},
+		{"上展开", core.PlaceTop, 50 + pad},
+	}
+	for _, c := range cases {
+		got := shadowAnchorAdjust(base, c.place)
+		if float64(got.Origin.X) != 100 || float64(got.Origin.Y) != c.wantY || got.Size != base.Size {
+			t.Errorf("%s: got %+v want X=100 Y=%.0f Size %+v", c.name, got, c.wantY, base.Size)
+		}
+	}
 }
 
 // TestClampPanelH 验证面板高度钳制：拖动把手与启动初始化都经 clampPanelH 把高度限制在 panelMinH..panelMaxH 区间内。

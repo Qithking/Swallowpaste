@@ -5,9 +5,11 @@ package ui
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/appicon"
 	"github.com/thking/swallowpaste/internal/history"
@@ -20,18 +22,22 @@ func newPrefsTestApp(t *testing.T, cfg ...func(*PopupState)) (*nsgotest.App, *pr
 	var p *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		p = &PopupState{
-			cx:              cx,
-			s:               settings.Default(),
-			settingsSig:     core.NewSignal(cx, 1),
-			search:          core.NewSignal(cx, ""),
-			hint:            core.NewSignal(cx, ""),
-			updResult:       core.NewSignal(cx, updateResult{}),
-			updateDialogSig: core.NewSignal(cx, false),
+			cx:            cx,
+			s:             settings.Default(),
+			settingsSig:   core.NewSignal(cx, 1),
+			prefsSig:      core.NewSignal(cx, 1), // P7-8.1
+			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
+			search:        core.NewSignal(cx, ""),
+			hint:          core.NewSignal(cx, ""),
+			updResult:     core.NewSignal(cx, updateResult{}),
+			update:        popupUpdateState{sig: core.NewSignal(cx, false)},
+			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
 		for _, f := range cfg {
 			f(p)
 		}
 		prefs = newPrefsState(cx, settings.Load())
+		prefs.ensureAcc = p.deps.EnsureAccessibility // P7-8.4：授权引导走 mock，避免真实 osascript
 		return prefs.content(p)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	return app, prefs, p
@@ -252,7 +258,7 @@ func TestPrefsPanelOpacityInput(t *testing.T) {
 // TestPrefsIgnoreSourceList 验证：忽略应用清单在子 tab 列表展示，点「移除」从名单删除并立即保存（r132 ① / r139 统一列表）。
 func TestPrefsIgnoreSourceList(t *testing.T) {
 	// 移除会真实走 settings.Save + Load，HOME 隔离防污染用户配置
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
 		p.s.IgnoredSourceApps = []string{"com.example.editor"}
 	})
@@ -310,7 +316,7 @@ func TestPrefsIgnoreTabsSwitch(t *testing.T) {
 
 // TestPrefsIgnoreTypesAddRemove 验证：类型清单草稿行添加（成功关闭草稿行、重复拒绝提示、立即落盘）与行移除。
 func TestPrefsIgnoreTypesAddRemove(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t)
 
 	app.Press("id:prefs-tab-ignore")
@@ -375,7 +381,7 @@ func TestPrefsIgnoreTypesAddRemove(t *testing.T) {
 
 // TestPrefsIgnorePatternsValidate 验证：非法正则提交显示错误且不入清单，合法正则正常入库。
 func TestPrefsIgnorePatternsValidate(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t)
 
 	app.Press("id:prefs-tab-ignore")
@@ -413,7 +419,7 @@ func TestPrefsIgnorePatternsValidate(t *testing.T) {
 
 // TestPrefsIgnoreTypesReset 验证：自定义清单点「重置」恢复默认瞬态类型（r138 三组都有重置）。
 func TestPrefsIgnoreTypesReset(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, p := newPrefsTestApp(t, func(p *PopupState) {
 		p.s.IgnoredPasteboardTypes = []string{"custom.type"}
 	})
@@ -437,7 +443,7 @@ func TestPrefsIgnoreTypesReset(t *testing.T) {
 
 // TestPrefsIgnoreAppPicker 验证：选择应用对话框注入扫描结果后搜索过滤、点击候选行加入名单并关闭对话框。
 func TestPrefsIgnoreAppPicker(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, prefs, p := newPrefsTestApp(t)
 
 	// 不走 openAppPicker（避免真实全盘扫描）：直接注入打开态与扫描结果
@@ -498,23 +504,23 @@ func TestPrefsIgnoreAppPicker(t *testing.T) {
 	}
 }
 
-// TestPrefsStatusBarUpdates 验证：状态提示响应 status signal 变化。
-func TestPrefsStatusBarUpdates(t *testing.T) {
+// TestPrefsSaveToast 验证：保存提示以右下角 toast 呈现（成功 3 秒自动关闭由框架计时器保证，此处验证 Show 后渲染）。
+func TestPrefsSaveToast(t *testing.T) {
 	app, prefs, _ := newPrefsTestApp(t)
 
-	// 初始状态提示为空
-	if app.Exists("text:已保存") {
+	// 初始无保存提示
+	if app.Exists("text:保存成功") {
 		t.Fatal("初始不应显示保存提示")
 	}
 
-	// 设置状态提示（模拟保存成功）
+	// 弹出保存成功 toast（模拟 save 成功路径）
 	app.Post(func() {
-		prefs.status.Set("已保存")
+		prefs.toaster.Show(nsgoui.ToastContent{Type: nsgoui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
 	})
 	app.Settle()
 
-	if !app.Exists("text:已保存") {
-		t.Fatal("状态提示应响应 status signal 变化（ContentFunc）")
+	if !app.Exists("text:保存成功") {
+		t.Fatal("保存成功 toast 应显示")
 	}
 }
 
@@ -550,7 +556,7 @@ func TestSettingsChangeRebuildsUI(t *testing.T) {
 // p.cx.Child() 会把窗口 scope 挂到临时上下文，settingsSig 触发主面板重建时窗口被级联
 // 销毁（绕过 OnClosing）。测试在 Dynamic 构建上下文中等价模拟该非根执行场景。
 func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	opened := false
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -569,10 +575,10 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Settle()
 
-	if st.prefsWin == nil {
+	if st.prefs.win == nil {
 		t.Fatal("前置：设置窗口应已打开")
 	}
-	if st.prefsWin.Closed() {
+	if st.prefs.win.Closed() {
 		t.Fatal("前置：设置窗口打开后不应立即关闭")
 	}
 
@@ -580,7 +586,7 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 	app.Post(func() { st.settingsSig.Set(st.settingsSig.Get() + 1) })
 	app.Settle()
 
-	if st.prefsWin.Closed() {
+	if st.prefs.win.Closed() {
 		t.Fatal("主面板重建后设置窗口必须存活（窗口 scope 应挂应用根而非事件上下文）")
 	}
 }
@@ -589,7 +595,7 @@ func TestPrefsWindowSurvivesSettingsRebuild(t *testing.T) {
 
 // newSensitiveTestState 构造带敏感配置的 PopupState（不启动 UI），供 Sensitive 回调单测。
 func newSensitiveTestState(s settings.Settings) *PopupState {
-	return &PopupState{s: s}
+	return &PopupState{s: s, deps: &mockPlatformDeps{}}
 }
 
 // TestPopupStateSensitiveDrop 命中敏感且 SensitiveDrop 开启时返回丢弃。
@@ -677,10 +683,11 @@ func TestPopupStateSensitiveDropPriority(t *testing.T) {
 
 // TestPrefsSensitiveSwitchesPersist 高级 tab 敏感开关点击后立即落盘（方案 L100）。
 func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
-		// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
-		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+	// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
+	p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+	t.Cleanup(func() { p.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
 	})
 	app.Press("id:prefs-tab-advanced")
@@ -696,5 +703,30 @@ func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
 		t.Fatalf("敏感开关点击后应逐项翻转落盘：before(enabled=%v drop=%v mask=%v maskOnCopy=%v) after(%v %v %v %v)",
 			before.SensitiveEnabled, before.SensitiveDrop, before.SensitiveMask, before.SensitiveMaskOnCopy,
 			got.SensitiveEnabled, got.SensitiveDrop, got.SensitiveMask, got.SensitiveMaskOnCopy)
+	}
+}
+
+// L7 修复回归：closed 置位后 watchSleep 应在一个分片（≤200ms）内返回 false，不睡满整段。
+func TestWatchSleepEarlyExit(t *testing.T) {
+	ps := &prefsState{}
+	ps.closed.Store(true)
+	start := time.Now()
+	if ps.watchSleep(3 * time.Second) {
+		t.Fatal("closed 后 watchSleep 应返回 false")
+	}
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("退出过慢: %v", d)
+	}
+}
+
+// L7 修复回归：未关闭时应完整等待并返回 true。
+func TestWatchSleepFullWait(t *testing.T) {
+	ps := &prefsState{}
+	start := time.Now()
+	if !ps.watchSleep(250 * time.Millisecond) {
+		t.Fatal("未关闭时 watchSleep 应返回 true")
+	}
+	if time.Since(start) < 200*time.Millisecond {
+		t.Fatal("等待时间不足")
 	}
 }

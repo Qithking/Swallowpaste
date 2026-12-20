@@ -36,8 +36,6 @@ func InstallOpenPerf(cx *core.Scope, panel *PopupPanel) {
 		time.Sleep(time.Duration(delayMS) * time.Millisecond)
 		log.Printf("[DEBUG-openperf] target=%s delay=%dms", target, delayMS)
 		switch target {
-		case "prefs":
-			cx.Post(p.openPreferences)
 		case "about":
 			cx.Post(p.openAbout)
 		case "update":

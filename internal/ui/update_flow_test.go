@@ -6,6 +6,7 @@ package ui
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// releaseFixture 测试用发布信息（新版本 v0.1.3，macOS 资产）。
+// releaseFixture 测试用发布信息（新版本 v0.1.3，含三平台资产）。
 func releaseFixture() *updater.ReleaseInfo {
 	return &updater.ReleaseInfo{
 		TagName: "v0.1.3",
@@ -25,6 +26,8 @@ func releaseFixture() *updater.ReleaseInfo {
 		Body:    "Bug 修复与性能改进",
 		Assets: []updater.Asset{
 			{Name: "macos.dmg", URL: "https://example.com/macos.dmg", Size: 14000000, Platform: "macos_universal"},
+			{Name: "windows-setup.exe", URL: "https://example.com/windows-setup.exe", Size: 14000000, Platform: "windows_x64"},
+			{Name: "linux.AppImage", URL: "https://example.com/linux.AppImage", Size: 14000000, Platform: "linux_x64"},
 		},
 	}
 }
@@ -83,7 +86,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
-	settleFor(app, func() bool { return st.updateDialog != nil })
+	settleFor(app, func() bool { return st.update.dialog != nil })
 
 	// 检查更新发现新版本会自动弹对话框（现有行为）——先关掉，再专门验证结果行点击
 	app.Post(func() { st.closeUpdateDialog() })
@@ -92,7 +95,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	app.Press("id:updateResult")
 	app.Settle()
 
-	if st.updateDialog == nil {
+	if st.update.dialog == nil {
 		t.Fatal("点击结果行应重新打开更新窗口")
 	}
 }
@@ -130,7 +133,7 @@ func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
 	app.Press("id:checkUpdate")
-	settleFor(app, func() bool { return st.updateDialog != nil })
+	settleFor(app, func() bool { return st.update.dialog != nil })
 
 	if st.updResult.Get().Version != "v0.1.3" {
 		t.Fatalf("内嵌版本后检查更新应发现新版本, got %+v", st.updResult.Get())
@@ -157,7 +160,7 @@ func TestAutoCheckOnPanelShown(t *testing.T) {
 	if st.updResult.Get().Version != "v0.1.3" {
 		t.Fatalf("自动检查应记录新版本号, got %+v", st.updResult.Get())
 	}
-	if st.updateDialog != nil {
+	if st.update.dialog != nil {
 		t.Fatal("自动检查发现新版本不应直接弹独立更新窗口（会收起主面板）")
 	}
 	if app.Exists("text:检查中…") {
@@ -202,7 +205,7 @@ func TestFooterUpdateBadge(t *testing.T) {
 	app.Press("id:footerUpdateBadge")
 	app.Settle()
 
-	if st.updateDialog == nil {
+	if st.update.dialog == nil {
 		t.Fatal("点击版本号 badge 应打开更新窗口")
 	}
 }
@@ -212,14 +215,15 @@ func TestFooterUpdateBadge(t *testing.T) {
 // 运行中改通道检查/下载仍走旧通道，需重启应用才生效（下载 URL 由检查结果携带通道前缀）。
 func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	// 隔离 HOME 目录，避免写入真实用户配置
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newUpdateTestPopupState(cx)
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		// 模拟 app.go 启动注入：Checker 按启动时刻的通道（github）创建
-		st.updater = &updater.Updater{Checker: updater.NewChecker("github"), Channel: "github"}
+		st.updater = &updater.Updater{Checker: updater.NewChecker("github", "stable"), Channel: "github"}
 		return core.View{Children: []core.Node{}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Settle()

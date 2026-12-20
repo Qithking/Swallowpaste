@@ -35,8 +35,7 @@ var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 func pastePermDotSVG() *core.SVG { return pastePermDot }
 
 // prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
-// debugPrefs 最近一次创建的偏好设置状态，供 openperf 取证钩子访问（生产无读方）
-var debugPrefs *prefsState
+// 注：debugPrefs 全局变量已移至 openperf_debug.go（仅 -tags openperf 构建编译），避免生产包泄漏状态。
 
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
@@ -46,11 +45,12 @@ type prefsState struct {
 	tab *core.Signal[string]
 
 	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
-	ignoreTab      *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
-	ignoreErr      *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
-	ignoreAddOpen  *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
-	ignoreAddDraft string               // 草稿行编辑缓冲（普通字段，OnChange 不触发重建避免焦点丢失）
-	ignoreDrafts   map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
+	ignoreTab          *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
+	ignoreErr          *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
+	ignoreAddOpen      *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
+	ignoreAddDraft     string               // 草稿行编辑缓冲（普通字段，OnChange 不触发重建避免焦点丢失）
+	ignoreAddCommitted bool                 // 草稿行提交标志（跨 Dynamic 重建共享，防止旧闭包 OnBlur 重复提交）
+	ignoreDrafts       map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
 
 	// ─── 选择应用对话框（r139）───
 	appPickerOpen   *core.Signal[bool]               // 对话框开关
@@ -63,6 +63,7 @@ type prefsState struct {
 	// ─── 通用 ───
 	launchAtLogin        *core.Signal[bool]
 	checkForUpdatesAuto  *core.Signal[bool]
+	updateTrack          *core.Signal[string]
 	updateChannel        *core.Signal[string]
 	clearHistoryOnQuit   *core.Signal[bool]
 	clearHistoryDays     *core.Signal[string]
@@ -73,6 +74,8 @@ type prefsState struct {
 	sensitiveDrop       *core.Signal[bool]
 	sensitiveMask       *core.Signal[bool]
 	sensitiveMaskOnCopy *core.Signal[bool]
+	// 5 条内置规则各自的 Signal：避免 sensitiveRulesSection 每次 Dynamic 重建时新建（D6）
+	sensitiveRules map[string]*core.Signal[bool]
 
 	// ─── 外观 ───
 	theme                    *core.Signal[string]
@@ -103,6 +106,9 @@ type prefsState struct {
 	// pastePermitted 辅助功能授权状态（仅 macOS 探测）：pastePermUnknown 探测中 / pastePermGranted 已授权 / pastePermDenied 未授权
 	pastePermitted *core.Signal[int]
 
+	// pasteHint 权限区补充提示（Linux「安装工具」点击后展示安装命令，避免按钮无实际动作）
+	pasteHint *core.Signal[string]
+
 	// pasteWatchRunning 权限轮询单飞标志：轮询进行中重复点击「去授权」不叠加 goroutine
 	pasteWatchRunning atomic.Bool
 
@@ -116,11 +122,14 @@ type prefsState struct {
 	previewCtl hotkeyRecorder
 	queueCtl   hotkeyRecorder
 
-	// 保存结果提示
-	status *core.Signal[string]
+	// 保存提示：右下角 toast 栈（成功 3 秒自动关闭，失败持续显示）
+	toaster *ui.Toaster
 
 	// 立即生效回调：控件变更时触发写盘+刷新；content(p) 装配为 save(p)，测试注入空操作。
 	onApply func()
+
+	// ensureAcc 辅助功能授权引导函数（P7-8.4：默认 paste.EnsureAccessibility，测试注入空操作）
+	ensureAcc func() error
 }
 
 // newPrefsState 从当前配置初始化编辑状态。
@@ -148,6 +157,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		// 通用
 		launchAtLogin:        flag(s.LaunchAtLogin),
 		checkForUpdatesAuto:  flag(s.CheckForUpdatesAuto),
+		updateTrack:          str(s.UpdateTrack),
 		updateChannel:        str(s.UpdateChannel),
 		clearHistoryOnQuit:   flag(s.ClearHistoryOnQuit),
 		clearHistoryDays:     str(strconv.Itoa(s.ClearHistoryDays)),
@@ -158,11 +168,19 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		sensitiveDrop:       flag(s.SensitiveDrop),
 		sensitiveMask:       flag(s.SensitiveMask),
 		sensitiveMaskOnCopy: flag(s.SensitiveMaskOnCopy),
+		sensitiveRules: map[string]*core.Signal[bool]{
+			clipboard.SensitiveRuleDigits8:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleDigits8)),
+			clipboard.SensitiveRuleHex32:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleHex32)),
+			clipboard.SensitiveRuleBase64_20: flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleBase64_20)),
+			clipboard.SensitiveRuleKeyword:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleKeyword)),
+			clipboard.SensitiveRuleOTP6:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleOTP6)),
+		},
 
 		pasteAuto:       flag(s.PasteAutomatically),
 		copyAsPlainText: flag(s.CopyAsPlainText),
 		pasteQueue:      flag(s.PasteQueue),
 		pastePermitted:  core.NewSignal(cx, pastePermUnknown),
+		pasteHint:       core.NewSignal(cx, ""),
 
 		// 外观
 		theme:                    str(s.Theme),
@@ -185,10 +203,11 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		previewHotkey:    str(s.PreviewHotkey),
 		pasteQueueHotkey: str(s.PasteQueueHotkey),
 
-		status:  str(""),
-		onApply: func() {},
+		onApply:   func() {},
+		ensureAcc: paste.EnsureAccessibility,
 	}
 	st.cx = cx
+	st.toaster = ui.NewToaster(cx)
 	// 录制控件在字面量外构造：需要引用 st 自身
 	st.hotkeyCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.hotkey, "prefs-hotkey")
 	st.pinCtl = newHotkeyRecorder(st.cx, func() { st.onApply() }, st.pinHotkey, "prefs-pin-hotkey")
@@ -198,33 +217,28 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 	return st
 }
 
-// openPreferences 打开「偏好设置」窗口。
+// openPreferences 打开「偏好设置」窗口（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）。
 func (p *PopupState) openPreferences() {
-	if showFront(p.prefsWin) {
+	if p.prefs.showFront() {
 		return
-	}
-	if p.prefsScope != nil {
-		p.prefsScope.Dispose()
 	}
 	var scope *core.Scope
 	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
-	p.prefsScope = scope
 	prefs := newPrefsState(scope, settings.Load())
-	debugPrefs = prefs // 供 openperf 取证钩子访问（包级状态，避免侵入生产结构）
+	setDebugPrefs(prefs) // openperf 构建中赋值给全局变量，生产构建为空操作（见 openperf_debug.go / openperf_noop.go）
 	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
 	// 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
-	p.prefsWin = desktop.OpenWindow(scope, desktop.WindowOptions{
+	// P1：打开偏好页时回读系统真实开机自启状态校正开关，避免用户在系统里手动关掉后偏好页仍显示「开」。
+	prefs.syncLaunchAtLoginFromSystem(p)
+	p.prefs.openWithScope(scope, desktop.WindowOptions{
 		Title:  "偏好设置",
 		Width:  640,
 		Height: 600,
 	}, func(cx *core.Scope) core.Node {
 		return prefs.content(p)
-	})
-	// 窗口关闭：置关闭标志通知后台探测退出，释放窗口作用域信号
-	p.prefsWin.OnClosing(scope, func(*core.WindowClosing) {
+	}, func() {
 		prefs.closed.Store(true)
-		scope.Dispose()
 	})
 }
 
@@ -248,7 +262,7 @@ func (ps *prefsState) pasteAutoControl() ui.Switch {
 	sw.OnChange = func(v bool) {
 		orig(v)
 		if v {
-			go paste.EnsureAccessibility()
+			go func() { _ = ps.ensureAcc() }()
 		}
 	}
 	return sw
@@ -282,9 +296,10 @@ func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Nod
 	}
 }
 
-// probePastePermission 后台探测辅助功能授权（仅 macOS，其他平台无需授权不显示指示），更新状态信号；探测带 2 秒超时不卡 UI。
+// probePastePermission 后台探测粘贴可用性（macOS 探测辅助功能授权；Linux 检查 xdotool/ydotool 安装），更新状态信号；探测为进程内查询不卡 UI（P3-4.5 后 macOS 无子进程）。
 func (ps *prefsState) probePastePermission() {
-	if runtime.GOOS != "darwin" {
+	// Windows 无需权限也无需外部工具，不显示指示器
+	if runtime.GOOS == "windows" {
 		return
 	}
 	go func() {
@@ -305,22 +320,34 @@ func (ps *prefsState) probePastePermission() {
 	}()
 }
 
-// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出，不设固定轮数——
-// 系统设置里授权可能超过 50 秒，固定上限会漏掉晚完成授权的刷新（逻辑审查 2.9）。
+// watchSleep 分段等待 d（100ms 片）：窗口关闭立即返回 false（L7 修复，替代整段 Sleep 阻塞）。
+func (ps *prefsState) watchSleep(d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		if ps.closed.Load() {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return !ps.closed.Load()
+}
+
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出。
+// 设 5 分钟超时上限（100 轮 × 3 秒），超时后停止轮询，用户需重新点击「去授权」（P1-2.6 修复）。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
 		return
 	}
 	defer ps.pasteWatchRunning.Store(false)
-	for {
+	// 超时上限：5 分钟（100 轮 × 3 秒），避免用户不授权也不关窗口时永久轮询
+	const maxRounds = 100
+	for i := 0; i < maxRounds; i++ {
 		// 窗口已关闭：退出轮询
 		if ps.closed.Load() {
 			return
 		}
-		time.Sleep(3 * time.Second)
-		// 再次检查窗口关闭（Sleep 期间可能已关闭）
-		if ps.closed.Load() {
+		// L7 修复：3 秒等待拆成 100ms 片，关窗后最多 100ms 退出而非睡满整段
+		if !ps.watchSleep(3 * time.Second) {
 			return
 		}
 		if paste.Available() {
@@ -332,9 +359,23 @@ func (ps *prefsState) watchPastePermission() {
 			return
 		}
 	}
+	// 超时：最后一轮探测可能恰逢用户刚完成授权（3 秒间隔内），再探测一次避免误报未授权
+	if paste.Available() {
+		ps.cx.Post(func() {
+			if !ps.closed.Load() {
+				ps.pastePermitted.Set(pastePermGranted)
+			}
+		})
+		return
+	}
+	ps.cx.Post(func() {
+		if !ps.closed.Load() {
+			ps.pastePermitted.Set(pastePermDenied)
+		}
+	})
 }
 
-// pastePermissionIndicator 授权状态指示：绿点=已授权；「去授权」按钮=未授权，点击打开系统设置面板并轮询刷新；探测中不显示。
+// pastePermissionIndicator 授权状态指示：绿点=已授权/工具已安装；「去授权」按钮=macOS 未授权；「安装工具」按钮=Linux 工具缺失；探测中不显示。
 func (ps *prefsState) pastePermissionIndicator() core.Node {
 	green := core.RGB(0x34C759) // macOS 系统绿
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -342,13 +383,44 @@ func (ps *prefsState) pastePermissionIndicator() core.Node {
 		case pastePermGranted:
 			return ui.Icon(pastePermDotSVG, 10, func() core.Color { return green })
 		case pastePermDenied:
-			return ui.Button{
-				Text:    "去授权",
-				Variant: ui.ButtonGhost,
-				TestID:  "prefs-paste-permission",
-				OnPress: func() {
-					go paste.EnsureAccessibility()
-					go ps.watchPastePermission()
+			// macOS 未授权显示「去授权」；Linux 工具缺失显示「安装工具」，点击后工具仍缺失则展示引导文案
+			isLinux := runtime.GOOS == "linux"
+			label := "去授权"
+			if isLinux {
+				label = "安装工具"
+			}
+			onPress := func() {
+				go func() {
+					if err := ps.ensureAcc(); err != nil {
+						ps.cx.Post(func() {
+							if !ps.closed.Load() {
+								ps.pasteHint.Set("终端安装 xdotool 或 ydotool 后点击重试")
+							}
+						})
+					}
+				}()
+				go ps.watchPastePermission()
+			}
+			// macOS 未授权：tag 胶囊样式（warn 橙色），点击仍触发授权引导
+			if !isLinux {
+				return base.Button{
+					TestID:  "prefs-paste-permission",
+					OnPress: func(core.PressEvent) { onPress() },
+					Style:   core.Style{Cursor: core.CursorPointer},
+					Children: []core.Node{ui.Badge{Text: label, Variant: ui.BadgeWarn}},
+				}
+			}
+			btn := ui.Button{Text: label, Variant: ui.ButtonGhost, TestID: "prefs-paste-permission", OnPress: onPress}
+			return core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{AlignItems: core.AlignCenter, Gap: 6}
+				},
+				Children: []core.Node{
+					btn,
+					core.Text{
+						ContentFunc: func() string { return ps.pasteHint.Get() },
+						Style:       core.Style{FontSize: 12, Color: core.RGB(0x888888)},
+					},
 				},
 			}
 		}
@@ -456,7 +528,7 @@ func (ps *prefsState) ignorePane(p *PopupState) core.Node {
 				Label:    "忽略规则小类",
 				TestID:   "prefs-ignore-tabs",
 			},
-			// 唯一列表区域：读 ignoreTab / settingsSig / ignoreErr / ignoreAddOpen，任一变化重建
+			// 唯一列表区域：读 ignoreTab / prefsSig / ignoreErr / ignoreAddOpen，任一变化重建
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				return ps.ignoreListCard(p, ps.ignoreTab.Get())
 			}),
@@ -466,7 +538,7 @@ func (ps *prefsState) ignorePane(p *PopupState) core.Node {
 
 // ignoreListCard 忽略清单卡片：统一列表行（已有条目=无边框 Input 行内编辑 + 行尾移除按钮；草稿行=带边框 Input）+ 底部按钮行（+ 添加 / 选择应用…；右 重置）+ 错误提示行。
 func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
-	p.settingsSig.Get() // 清单保存后重建
+	p.prefsSig.Get() // 清单保存后重建（P7-8.1：设置页专用信号）
 	subErr := ps.ignoreErr.Get()
 	addOpen := ps.ignoreAddOpen.Get() == sub
 	ops := ps.opsForSub(p, sub)
@@ -511,8 +583,13 @@ func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
 			},
 			Children: []core.Node{
 				ui.Button{Icon: lucide.Plus, Variant: ui.ButtonGhost, Label: "添加",
-					TestID:  "prefs-ignore-add",
-					OnPress: func() { ps.ignoreErr.Set(""); ps.ignoreAddDraft = ""; ps.ignoreAddOpen.Set(sub) }},
+					TestID: "prefs-ignore-add",
+					OnPress: func() {
+						ps.ignoreErr.Set("")
+						ps.ignoreAddDraft = ""
+						ps.ignoreAddCommitted = false
+						ps.ignoreAddOpen.Set(sub)
+					}},
 			},
 		}
 	}
@@ -609,26 +686,27 @@ func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int)
 	}
 }
 
-// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭草稿行、成功清草稿并保持开启支持连续添加、失败保留并提示。
+// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭、成功清草稿保持开启、失败保留并提示。
+// committed 存 prefsState 跨 Dynamic 重建共享防旧闭包重复提交（P4-5.4）；OnChange（新输入）时重置，OnSubmit 后的 OnBlur 不重复提交也不因空草稿关闭。
 func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
-	committed := false
 	commit := func() {
-		if committed {
+		if ps.ignoreAddCommitted {
 			return
 		}
-		committed = true
+		ps.ignoreAddCommitted = true
 		if strings.TrimSpace(ps.ignoreAddDraft) == "" {
 			ps.ignoreAddOpen.Set("") // 空草稿失焦：收起草稿行
 			return
 		}
 		if err := ops.add(ps.ignoreAddDraft); err != nil {
 			ps.ignoreErr.Set(err.Error()) // 保留草稿行供修正
-			committed = false
+			ps.ignoreAddCommitted = false
 			return
 		}
 		ps.ignoreAddDraft = ""
 		ps.ignoreErr.Set("")
-		// 保持草稿行开启，支持连续添加多条
+		// 不重置 ignoreAddCommitted：防止 OnSubmit 后的 OnBlur 再次触发 commit。
+		// 用户开始输入新内容时通过 OnChange 重置（见下）。
 	}
 	return core.View{
 		StyleFunc: func() core.Style {
@@ -637,7 +715,7 @@ func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
 		Children: []core.Node{
 			ui.Input{
 				Value:       func() string { return ps.ignoreAddDraft },
-				OnChange:    func(v string) { ps.ignoreAddDraft = v },
+				OnChange:    func(v string) { ps.ignoreAddDraft = v; ps.ignoreAddCommitted = false }, // 用户输入新内容时重置提交标志
 				OnSubmit:    func(string) { commit() },
 				OnBlur:      func() { commit() },
 				Placeholder: ops.placeholder,
@@ -893,11 +971,18 @@ func (ps *prefsState) appPickerIcon(p *PopupState, bundleID string) core.Node {
 	return core.Icon{SVG: lucide.AppWindow(), Label: "应用", Style: core.Style{FontSize: 24, Color: p.textSecondary()}}
 }
 
-// content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 底部状态条）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
+// content 构建偏好设置界面（顶部 tab 栏 + 按分类切换的分组卡片内容 + 右下角保存 toast）；亮色灰底白卡，暗色默认层级；控件变更立即保存生效，无保存按钮。
 func (ps *prefsState) content(p *PopupState) core.Node {
 	ps.onApply = func() { ps.save(p) }
 	return core.View{
-		Style: ui.FillRest.Merge(core.Style{Direction: core.Column}),
+		StyleFunc: func() core.Style {
+			st := ui.FillRest.Merge(core.Style{Direction: core.Column})
+			if !ps.prefDark(p) {
+				// 亮色：整窗统一灰底，滚动区高度不足时 Windows 不再露出默认底色
+				st.Background = core.RGBA(0xECECEC, 1)
+			}
+			return st
+		},
 		Children: []core.Node{
 			ps.tabBar(p),
 			core.Scroll{
@@ -906,45 +991,18 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 					// 页面包 Dynamic：读取 tab 信号与 settingsSig，tab 切换或忽略名单增删等设置保存后整页重建（r132 ①）
 					return core.View{
 						Children: ps.pageNodes(p, ps.tab.Get()),
+						// 底色由窗口根统一设置（亮色灰底/暗色默认），卡片白色由 FormSection.CardStyleFunc 提供
 						StyleFunc: func() core.Style {
 							// 顶部 10 为 tab 栏与首卡间距的一半（r155）：左右下保持 20
-							st := core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
-							if !ps.prefDark(p) {
-								// 亮色：页面灰底（卡片白色由 FormSection.CardStyleFunc 设置）
-								st.Background = core.RGBA(0xECECEC, 1)
-							}
-							return st
+							return core.Style{Direction: core.Column, Padding: core.Edges{Top: 0, Right: 20, Bottom: 10, Left: 20}, Gap: core.Points(20)}
 						},
 					}
 				})},
 			},
-			// 底部状态条：保存成功/失败提示（右下小字，空提示时整条隐藏）
-			core.Show{
-				When: func() bool { return ps.status.Get() != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return core.View{
-						StyleFunc: func() core.Style {
-							return core.Style{
-								Direction:      core.Row,
-								AlignItems:     core.AlignCenter,
-								JustifyContent: core.JustifyEnd,
-								FlexShrink:     core.NoShrink,
-								Padding:        core.Symmetric(6, 16),
-								Borders:        core.Edges{Top: 1},
-								BorderColors:   core.EdgeColors{Top: p.borderColor()},
-							}
-						},
-						Children: []core.Node{
-							core.Text{
-								ContentFunc: ps.status.Get,
-								Style:       core.Style{FontSize: 12, Color: p.textSecondary()},
-							},
-						},
-					}
-				},
-			},
 			// 选择应用对话框（r139 忽略应用）：模态 overlay 挂在设置窗口根
 			ps.appPickerDialog(p),
+			// 保存提示 toast：右下角堆叠（overlay 不占布局空间）
+			ui.Toasts{Toaster: ps.toaster, Placement: ui.ToastBottomEnd},
 		},
 	}
 }
@@ -952,13 +1010,7 @@ func (ps *prefsState) content(p *PopupState) core.Node {
 // tabBar 顶部 tab 栏：分类即 tab（Segmented 等宽），切换仅改 tab 信号，内容区随之过滤重建。
 func (ps *prefsState) tabBar(p *PopupState) core.Node {
 	return core.View{
-		StyleFunc: func() core.Style {
-			st := core.Style{FlexShrink: core.NoShrink, Padding: core.Symmetric(12, 16)}
-			if !ps.prefDark(p) {
-				st.Background = core.RGBA(0xECECEC, 1) // 亮色：与内容区同底色
-			}
-			return st
-		},
+		Style: core.Style{FlexShrink: core.NoShrink, Padding: core.Symmetric(12, 16)},
 		Children: []core.Node{
 			ui.Tabs[string]{
 				Variant:  ui.TabsSegmented,
@@ -1045,7 +1097,25 @@ func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
 }
 
 // categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
+// 各分类由独立的构建器方法提供（P4-5.2 可读性改进：从内联声明拆分为按分类方法）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
+	return []ui.SettingsCategory{
+		ps.generalCategory(p),
+		{
+			// 忽略分类（r139）：分组卡片由 pageNodes 特殊渲染（子 tab + 统一列表）
+			ID:    "ignore",
+			Title: "忽略",
+			Icon:  lucide.EyeOff,
+		},
+		ps.appearanceCategory(),
+		ps.storageCategory(),
+		ps.shortcutsCategory(),
+		ps.advancedCategory(),
+	}
+}
+
+// generalCategory 通用分类：启动/清除/粘贴增强设置 + 关于与更新（P4-5.2 拆分）。
+func (ps *prefsState) generalCategory(p *PopupState) ui.SettingsCategory {
 	verCtrl, updCtrl := p.aboutControls()
 	generalGroups := []ui.SettingsGroup{
 		{
@@ -1102,6 +1172,14 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 					Control: ps.switchControl(ps.checkForUpdatesAuto, "prefs-check-for-updates", "自动检查更新"),
 				},
 				{
+					ID:    "update-track",
+					Title: "更新版本",
+					Control: ps.selectControl(ps.updateTrack, []ui.Option[string]{
+						{Value: "stable", Label: "稳定版"},
+						{Value: "beta", Label: "测试版"},
+					}, "更新版本"),
+				},
+				{
 					ID:    "update-channel",
 					Title: "更新通道",
 					Control: ps.selectControl(ps.updateChannel, []ui.Option[string]{
@@ -1124,180 +1202,188 @@ func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 			},
 		},
 	}
-	return []ui.SettingsCategory{
-		{
-			ID:     "general",
-			Title:  "通用",
-			Icon:   lucide.Settings,
-			Groups: generalGroups,
-		},
-		{
-			// 忽略分类（r139）：分组卡片由 pageNodes 特殊渲染（子 tab + 统一列表）
-			ID:    "ignore",
-			Title: "忽略",
-			Icon:  lucide.EyeOff,
-		},
-		{
-			ID:    "appearance",
-			Title: "外观",
-			Icon:  lucide.Palette,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:    "theme",
-							Title: "主题",
-							Control: ps.selectControl(ps.theme, []ui.Option[string]{
-								{Value: "dark", Label: "深色"},
-								{Value: "light", Label: "浅色"},
-								{Value: "system", Label: "跟随系统"},
-							}, "主题"),
-						},
-						{
-							ID:          "menu-icon",
-							Title:       "显示菜单图标",
-							Description: "默认应用图标，支持系统剪切板与剪刀",
-							Control: ps.selectControl(ps.menuIcon, []ui.Option[string]{
-								{Value: "app", Label: "应用图标"},
-								{Value: "clipboard", Label: "系统剪切板图标"},
-								{Value: "scissors", Label: "剪刀图标"},
-							}, "显示菜单图标"),
-						},
-						{
-							ID:          "image-height",
-							Title:       "图片行高",
-							Description: "默认50",
-							Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
-						},
-						{
-							ID:          "panel-opacity",
-							Title:       "主界面透明度",
-							Description: "默认 0.92，范围 0.30-1.00",
-							Control:     ps.inputControl(ps.panelOpacity, "prefs-panel-opacity", "0.30-1.00", "主界面透明度"),
-						},
-						{
-							ID:          "auto-preview",
-							Title:       "开启自动预览",
-							Description: "开启后支持鼠标移动展开/关闭预览面板",
-							Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
-						},
+	return ui.SettingsCategory{
+		ID:     "general",
+		Title:  "通用",
+		Icon:   lucide.Settings,
+		Groups: generalGroups,
+	}
+}
+
+// appearanceCategory 外观分类：主题/菜单图标/图片行高/透明度/自动预览（P4-5.2 拆分）。
+func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "appearance",
+		Title: "外观",
+		Icon:  lucide.Palette,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:    "theme",
+						Title: "主题",
+						Control: ps.selectControl(ps.theme, []ui.Option[string]{
+							{Value: "dark", Label: "深色"},
+							{Value: "light", Label: "浅色"},
+							{Value: "system", Label: "跟随系统"},
+						}, "主题"),
+					},
+					{
+						ID:          "menu-icon",
+						Title:       "显示菜单图标",
+						Description: "默认应用图标，支持系统剪切板与剪刀",
+						Control: ps.selectControl(ps.menuIcon, []ui.Option[string]{
+							{Value: "app", Label: "应用图标"},
+							{Value: "clipboard", Label: "系统剪切板图标"},
+							{Value: "scissors", Label: "剪刀图标"},
+						}, "显示菜单图标"),
+					},
+					{
+						ID:          "image-height",
+						Title:       "图片行高",
+						Description: "默认50",
+						Control:     ps.inputControl(ps.imageHeight, "prefs-image-height", "1-200", "图片行高"),
+					},
+					{
+						ID:          "panel-opacity",
+						Title:       "主界面透明度",
+						Description: "默认 0.92，范围 0.30-1.00",
+						Control:     ps.inputControl(ps.panelOpacity, "prefs-panel-opacity", "0.30-1.00", "主界面透明度"),
+					},
+					{
+						ID:          "auto-preview",
+						Title:       "开启自动预览",
+						Description: "开启后支持鼠标移动展开/关闭预览面板",
+						Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
 					},
 				},
 			},
 		},
-		{
-			ID:    "storage",
-			Title: "存储",
-			Icon:  lucide.HardDrive,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:      "save-files",
-							Title:   "保存文件",
-							Control: ps.switchControl(ps.saveFiles, "prefs-save-files", "保存文件"),
-						},
-						{
-							ID:      "save-images",
-							Title:   "保存图片",
-							Control: ps.switchControl(ps.saveImages, "prefs-save-images", "保存图片"),
-						},
-						{
-							ID:      "save-text",
-							Title:   "保存文本",
-							Control: ps.switchControl(ps.saveText, "prefs-save-text", "保存文本"),
-						},
-						{
-							ID:          "max-items",
-							Title:       "数量",
-							Description: "默认100",
-							Control:     ps.inputControl(ps.maxItems, "prefs-max-items", "默认100", "数量"),
-						},
-						{
-							ID:    "sort-by",
-							Title: "排序方式",
-							Control: ps.selectControl(ps.sortBy, []ui.Option[string]{
-								{Value: "last_copy", Label: "上次复制时间"},
-								{Value: "first_copy", Label: "首次复制时间"},
-								{Value: "copy_count", Label: "复制次数"},
-							}, "排序方式"),
-						},
+	}
+}
+
+// storageCategory 存储分类：保存类型/数量/排序方式（P4-5.2 拆分）。
+func (ps *prefsState) storageCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "storage",
+		Title: "存储",
+		Icon:  lucide.HardDrive,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:      "save-files",
+						Title:   "保存文件",
+						Control: ps.switchControl(ps.saveFiles, "prefs-save-files", "保存文件"),
+					},
+					{
+						ID:      "save-images",
+						Title:   "保存图片",
+						Control: ps.switchControl(ps.saveImages, "prefs-save-images", "保存图片"),
+					},
+					{
+						ID:      "save-text",
+						Title:   "保存文本",
+						Control: ps.switchControl(ps.saveText, "prefs-save-text", "保存文本"),
+					},
+					{
+						ID:          "max-items",
+						Title:       "数量",
+						Description: "默认100",
+						Control:     ps.inputControl(ps.maxItems, "prefs-max-items", "默认100", "数量"),
+					},
+					{
+						ID:    "sort-by",
+						Title: "排序方式",
+						Control: ps.selectControl(ps.sortBy, []ui.Option[string]{
+							{Value: "last_copy", Label: "上次复制时间"},
+							{Value: "first_copy", Label: "首次复制时间"},
+							{Value: "copy_count", Label: "复制次数"},
+						}, "排序方式"),
 					},
 				},
 			},
 		},
-		{
-			ID:    "shortcuts",
-			Title: "快捷键设置",
-			Icon:  lucide.Keyboard,
-			Groups: []ui.SettingsGroup{
-				{
-					Items: []ui.SettingsItem{
-						{
-							ID:          "hotkey",
-							Title:       "打开窗口",
-							Description: "点击录制，修改后需重启应用生效",
-							Control:     &ps.hotkeyCtl,
-						},
-						{
-							ID:      "pin-hotkey",
-							Title:   "置顶",
-							Control: &ps.pinCtl,
-						},
-						{
-							ID:      "delete-hotkey",
-							Title:   "删除",
-							Control: &ps.deleteCtl,
-						},
-						{
-							ID:          "preview-hotkey",
-							Title:       "自动预览",
-							Description: "与外观下的开启自动预览同一功能",
-							Control:     &ps.previewCtl,
-						},
-						{
-							ID:          "queue-hotkey",
-							Title:       "序列粘贴",
-							Description: "队列非空时按此键粘贴下一条，空时唤起面板收集（重启生效）",
-							Control:     &ps.queueCtl,
-						},
+	}
+}
+
+// shortcutsCategory 快捷键分类：打开窗口/置顶/删除/预览/序列粘贴（P4-5.2 拆分）。
+func (ps *prefsState) shortcutsCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "shortcuts",
+		Title: "快捷键设置",
+		Icon:  lucide.Keyboard,
+		Groups: []ui.SettingsGroup{
+			{
+				Items: []ui.SettingsItem{
+					{
+						ID:          "hotkey",
+						Title:       "打开窗口",
+						Description: "点击录制，修改后需重启应用生效",
+						Control:     &ps.hotkeyCtl,
+					},
+					{
+						ID:      "pin-hotkey",
+						Title:   "置顶",
+						Control: &ps.pinCtl,
+					},
+					{
+						ID:      "delete-hotkey",
+						Title:   "删除",
+						Control: &ps.deleteCtl,
+					},
+					{
+						ID:          "preview-hotkey",
+						Title:       "自动预览",
+						Description: "与外观下的开启自动预览同一功能",
+						Control:     &ps.previewCtl,
+					},
+					{
+						ID:          "queue-hotkey",
+						Title:       "序列粘贴",
+						Description: "队列非空时按此键粘贴下一条，空时唤起面板收集（重启生效）",
+						Control:     &ps.queueCtl,
 					},
 				},
 			},
 		},
-		{
-			ID:    "advanced",
-			Title: "高级",
-			Icon:  lucide.SlidersHorizontal,
-			Groups: []ui.SettingsGroup{
-				{
-					Title: "敏感数据防护",
-					// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
-					Items: []ui.SettingsItem{
-						{
-							ID:          "sensitive-enabled",
-							Title:       "敏感数据防护",
-							Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
-							Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
-						},
-						{
-							ID:          "sensitive-drop",
-							Title:       "不记录敏感内容",
-							Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
-							Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
-						},
-						{
-							ID:          "sensitive-mask",
-							Title:       "打码展示",
-							Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
-							Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
-						},
-						{
-							ID:          "sensitive-mask-on-copy",
-							Title:       "复制也打码",
-							Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
-							Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
-						},
+	}
+}
+
+// advancedCategory 高级分类：敏感数据防护设置（P4-5.2 拆分）。
+func (ps *prefsState) advancedCategory() ui.SettingsCategory {
+	return ui.SettingsCategory{
+		ID:    "advanced",
+		Title: "高级",
+		Icon:  lucide.SlidersHorizontal,
+		Groups: []ui.SettingsGroup{
+			{
+				Title: "敏感数据防护",
+				// 敏感数据防护（能力扩展 15）：总开关 + 处置动作 + 来源名单 + 内置规则（r151 迁入高级 tab）
+				Items: []ui.SettingsItem{
+					{
+						ID:          "sensitive-enabled",
+						Title:       "敏感数据防护",
+						Description: "自动识别密码、验证码、密钥等敏感内容，按下方动作处置（默认关闭）",
+						Control:     ps.switchControl(ps.sensitiveEnabled, "prefs-sensitive-enabled", "敏感数据防护"),
+					},
+					{
+						ID:          "sensitive-drop",
+						Title:       "不记录敏感内容",
+						Description: "命中敏感规则的内容不进入历史记录（与「打码展示」同时开启时丢弃优先）",
+						Control:     ps.switchControl(ps.sensitiveDrop, "prefs-sensitive-drop", "不记录敏感内容"),
+					},
+					{
+						ID:          "sensitive-mask",
+						Title:       "打码展示",
+						Description: "命中敏感规则的内容仍入库，但列表与预览以掩码显示，复制默认仍写原文",
+						Control:     ps.switchControl(ps.sensitiveMask, "prefs-sensitive-mask", "打码展示"),
+					},
+					{
+						ID:          "sensitive-mask-on-copy",
+						Title:       "复制也打码",
+						Description: "打码展示模式下，复制敏感条目时写入掩码而非原文（默认关）",
+						Control:     ps.switchControl(ps.sensitiveMaskOnCopy, "prefs-sensitive-mask-on-copy", "复制也打码"),
 					},
 				},
 			},
@@ -1393,8 +1479,10 @@ func (ps *prefsState) sensitiveRulesSection(p *PopupState) core.Node {
 	rows := make([]core.Node, 0, len(ids))
 	for _, id := range ids {
 		rid := id
-		// 每条规则一个可写信号：初值取当前配置，OnChange 写回信号并持久化规则 map
-		sig := core.NewSignal(ps.cx, p.sensitiveRuleEnabled(rid))
+		sig, _ := ps.sensitiveRules[rid]
+		if sig == nil {
+			continue
+		}
 		sw := ui.Switch{
 			Checked: sig.Get,
 			OnChange: func(v bool) {
@@ -1434,15 +1522,20 @@ func (p *PopupState) sensitiveRuleEnabled(id string) bool {
 func (ps *prefsState) save(p *PopupState) {
 	// 窗口外的字段以当前文件为准，避免误改
 	s := settings.Load()
+	prevLaunch := s.LaunchAtLogin // P2：记录本次保存前的落盘值，判断开机自启是否变更
 
 	// 通用
 	s.LaunchAtLogin = ps.launchAtLogin.Get()
 	s.CheckForUpdatesAuto = ps.checkForUpdatesAuto.Get()
+	s.UpdateTrack = ps.updateTrack.Get()
 	s.UpdateChannel = ps.updateChannel.Get()
 	s.ClearHistoryOnQuit = ps.clearHistoryOnQuit.Get()
 	// 清除天数：非法或负数保留原值（0=全部清除）
+	var bad []string // L11 修复：记录被忽略的非法数值字段，保存后 toast 明示
 	if v, err := strconv.Atoi(ps.clearHistoryDays.Get()); err == nil && v >= 0 {
 		s.ClearHistoryDays = v
+	} else {
+		bad = append(bad, "清除天数")
 	}
 	s.ClearSystemClipboard = ps.clearSystemClipboard.Get()
 
@@ -1451,10 +1544,14 @@ func (ps *prefsState) save(p *PopupState) {
 	s.MenuIcon = ps.menuIcon.Get()
 	if v, err := strconv.ParseFloat(ps.imageHeight.Get(), 64); err == nil && v > 0 {
 		s.ImageHeight = v
+	} else {
+		bad = append(bad, "图片高度")
 	}
 	// 主界面透明度：0.30-1.00 之外保留原值
 	if v, err := strconv.ParseFloat(ps.panelOpacity.Get(), 64); err == nil && v >= 0.3 && v <= 1 {
 		s.PanelOpacity = v
+	} else {
+		bad = append(bad, "透明度(0.3-1)")
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
 
@@ -1464,6 +1561,8 @@ func (ps *prefsState) save(p *PopupState) {
 	s.SaveText = ps.saveText.Get()
 	if v, err := strconv.Atoi(ps.maxItems.Get()); err == nil && v > 0 {
 		s.MaxItems = v
+	} else {
+		bad = append(bad, "最大条数")
 	}
 	s.SortBy = ps.sortBy.Get()
 
@@ -1486,10 +1585,37 @@ func (ps *prefsState) save(p *PopupState) {
 	s.SensitiveMaskOnCopy = ps.sensitiveMaskOnCopy.Get()
 
 	if err := settings.Save(s); err != nil {
-		ps.status.Set("保存失败：" + err.Error())
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastError, Title: "保存失败", Description: err.Error(), Duration: -1})
 		return
 	}
 	// 保存后即时生效：重新加载设置并刷新 UI
 	p.reloadSettings()
-	ps.status.Set("已保存")
+	// P2：开机自启有变更时回读系统真值确认，未生效则补充失败提示（底层 SetLaunchAtLogin 无返回值）。
+	if s.LaunchAtLogin != prevLaunch {
+		ps.verifyLaunchAtLogin(p, s.LaunchAtLogin)
+	}
+	// 成功提示：右下角 toast；有非法数值字段时改用 warning 明示哪些值被忽略（L11）
+	if len(bad) > 0 {
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastWarning, Title: "已保存（部分数值无效）", Description: "保留原值：" + strings.Join(bad, "、"), Duration: 5 * time.Second})
+	} else {
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
+	}
+}
+
+// verifyLaunchAtLogin 回读系统真实开机自启状态，与期望不符时提示未生效（P2：底层 SetLaunchAtLogin 无返回值）。
+func (ps *prefsState) verifyLaunchAtLogin(p *PopupState, want bool) {
+	p.deps.LaunchAtLogin(ps.cx, func(actual bool) {
+		if !ps.closed.Load() && actual != want {
+			ps.toaster.Show(ui.ToastContent{Type: ui.ToastWarning, Title: "开机自启未生效", Description: "系统可能要求以 App 包运行或被安全策略拦截，请在系统登录项中确认", Duration: 6 * time.Second})
+		}
+	})
+}
+
+// syncLaunchAtLoginFromSystem 打开偏好页时回读系统真值校正开关显示（P1，仅刷新显示不写盘：Set 信号不触发 onApply）。
+func (ps *prefsState) syncLaunchAtLoginFromSystem(p *PopupState) {
+	p.deps.LaunchAtLogin(ps.cx, func(on bool) {
+		if !ps.closed.Load() && ps.launchAtLogin.Get() != on {
+			ps.launchAtLogin.Set(on)
+		}
+	})
 }

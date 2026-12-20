@@ -52,6 +52,8 @@ type Settings struct {
 	LaunchAtLogin bool `yaml:"launch_at_login"`
 	// CheckForUpdatesAuto 自动检查更新（默认开）。
 	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
+	// UpdateTrack 更新版本轨道：stable 稳定版（跳过 prerelease）/ beta 测试版（取最新 release，含 prerelease）。默认 stable。
+	UpdateTrack string `yaml:"update_track"`
 	// UpdateChannel 更新下载通道：github 直连 / proxy gh-proxy.com 代理（默认 github）。
 	UpdateChannel string `yaml:"update_channel"`
 	// PinHotkey 置顶快捷键（默认 ⌥P）。
@@ -66,7 +68,7 @@ type Settings struct {
 	Theme string `yaml:"theme"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
-	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.92）。
+	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.35）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
 	// ─── §13.3 Storage ───
@@ -130,6 +132,7 @@ func Default() Settings {
 
 		// §13.1 General 默认值
 		CheckForUpdatesAuto: true,
+		UpdateTrack:         "stable",
 		UpdateChannel:       "github",
 		PinHotkey:           "alt+p",
 		DeleteHotkey:        "alt+backspace",
@@ -139,7 +142,7 @@ func Default() Settings {
 		// §13.2 Appearance 默认值
 		Theme:        "system",
 		MenuIcon:     "app",
-		PanelOpacity: 0.92,
+		PanelOpacity: 0.35,
 
 		// §13.3 Storage 默认值
 		SaveFiles:  true,
@@ -201,7 +204,29 @@ func Load() Settings {
 		}
 		return Default() // 返回默认值，但不覆盖磁盘上的坏文件
 	}
+	clamp(&s)
 	return s
+}
+
+// clamp 对 Load 入口的关键字段做取值范围校正，防御手工编辑或旧版本迁移引入的非法值。
+func clamp(s *Settings) {
+	def := Default()
+	if s.MaxItems <= 0 {
+		s.MaxItems = def.MaxItems
+	}
+	if s.CheckIntervalMS < 200 {
+		s.CheckIntervalMS = 200
+	}
+	if s.ClearHistoryDays < 0 {
+		s.ClearHistoryDays = 0
+	}
+	// L11 修复联动：越界值 Load 即校正，防设置页回填后「用户未改动也误报数值无效」
+	if s.PanelOpacity < 0.3 || s.PanelOpacity > 1 {
+		s.PanelOpacity = def.PanelOpacity
+	}
+	if s.ImageHeight <= 0 {
+		s.ImageHeight = def.ImageHeight
+	}
 }
 
 // Save 将设置原子写入磁盘：先写临时文件，再 rename 替换，避免进程被杀/断电留下半截文件。
@@ -240,6 +265,7 @@ func Save(s Settings) error {
 		return err
 	}
 	// os.CreateTemp 固定 0600 权限（不经 umask），无需额外 Chmod
+	// 临时文件与目标同目录创建，rename 不跨设备；失败由 defer os.Remove 清理（P2-3.6 注释）。
 	return os.Rename(tmpName, path)
 }
 

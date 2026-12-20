@@ -6,11 +6,13 @@ import (
 )
 
 // TestNewerSemver 版本比较：有新版报新、相等或更旧不报、空基准任何已发布版本都算新。
+// beta 排序：0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.3 > 0.1.2
 func TestNewerSemver(t *testing.T) {
 	for _, tc := range []struct {
 		latest, cur string
 		want        bool
 	}{
+		// 基础比较
 		{"v0.1.2", "0.1.0", true},
 		{"v0.1.2", "0.1.2", false},
 		{"v0.1.2", "0.2.0", false},
@@ -19,6 +21,28 @@ func TestNewerSemver(t *testing.T) {
 		{"v0.1.3", "0.1.2", true},
 		{"v0.2.0", "0.1.9", true},
 		{"v1.0.0", "0.9.9", true},
+		// beta vs stable：stable 优先于 beta（beta 用户可升至正式版，消除停更死区）
+		{"v0.1.3-beta.1", "0.1.3", false},
+		{"v0.1.3", "0.1.3-beta.1", true},
+		{"v0.1.3-beta", "0.1.3", false},
+		// beta 数字比较
+		{"v0.1.3-beta.2", "0.1.3-beta.1", true},
+		{"v0.1.3-beta.1", "0.1.3-beta.2", false},
+		{"v0.1.3-beta.1", "0.1.3-beta.1", false},
+		{"v0.1.3-beta", "0.1.3-beta.0", false}, // -beta 等价 -beta.0
+		// beta 跨主版本号
+		{"v0.1.3-beta.1", "0.1.2", true},
+		{"v0.1.2", "0.1.3-beta.1", false},
+		// 非 beta 预发布后缀按 beta.0 兜底：主段定胜负不漏弹，不新于同号 stable
+		{"v0.1.4-rc.1", "0.1.3", true},
+		{"v0.1.4-rc.1", "0.1.4", false},
+		{"v0.1.4-alpha", "0.1.3", true},
+		// beta 序号带尾巴截断（beta.2-rc → beta.2）
+		{"v0.1.3-beta.2-rc", "0.1.3-beta.1", true},
+		// 完整排序验证：0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2
+		{"v0.1.3", "0.1.3-beta.2", true},
+		{"v0.1.3-beta.2", "0.1.3-beta.1", true},
+		{"v0.1.3-beta.1", "0.1.2", true},
 	} {
 		if got := NewerSemver(tc.latest, tc.cur); got != tc.want {
 			t.Errorf("NewerSemver(%q, %q) = %v，want %v", tc.latest, tc.cur, got, tc.want)
@@ -37,6 +61,9 @@ func TestSemverParts(t *testing.T) {
 	if got := semverParts("v0.1.0"); got != [3]int{0, 1, 0} {
 		t.Errorf("semverParts(v0.1.0) = %v，want [0 1 0]", got)
 	}
+	if got := semverParts("v0.1.3-beta.2"); got != [3]int{0, 1, 3} {
+		t.Errorf("semverParts(v0.1.3-beta.2) = %v，want [0 1 3]", got)
+	}
 }
 
 // TestClassifyAsset 文件名到平台标识的分类。
@@ -53,6 +80,8 @@ func TestClassifyAsset(t *testing.T) {
 		{"swallowpaste-v0.1.3-windows_arm64-setup.exe", "windows_arm64"},
 		{"swallowpaste-v0.1.3-linux_x64.zip", "linux_x64"},
 		{"swallowpaste-v0.1.3-linux_arm64.zip", "linux_arm64"},
+		{"swallowpaste-v0.1.4-macos-universal-to-windows-x64-converter.zip", ""},
+		{"SWALLOWPASTE-v0.1.3-MACOS-UNIVERSAL.DMG", "macos_universal"},
 		{"unknown-file.txt", ""},
 	} {
 		if got := classifyAsset(tc.name); got != tc.want {

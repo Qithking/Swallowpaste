@@ -29,7 +29,14 @@ func (p *PopupState) CheckIntervalMS() int {
 func (p *PopupState) saveSettings() {
 	if err := settings.Save(p.s); err != nil {
 		log.Printf("保存设置失败: %v", err)
+		p.saveFailed = true
+		if p.hint != nil {
+			p.hint.Set("保存设置失败，请查看日志") // L9 修复：面板可见时提示条显示
+		}
+	} else {
+		p.saveFailed = false
 	}
+	p.refreshTrayTooltip() // L9 修复：面板隐藏期也能经 tooltip 感知（hint 会被下次显示清空）
 }
 
 // TogglePause 切换暂停记录状态（规范 §3 ⌥单击语义），开启时不再记录任何复制内容。
@@ -57,8 +64,13 @@ func (p *PopupState) ConsumeIgnoreNext() bool {
 	}
 	if p.ignoreNext.Get() {
 		p.ignoreNext.Set(false)
-		p.s.IgnoreOnlyNextEvent = false
-		p.saveSettings()
+		// 设置保存转回主循环执行，避免跨 goroutine 写盘与主循环 saveSettingsBump 冲突（P1-2.2 修复）
+		p.cx.Post(func() {
+			p.ignoreMu.Lock()
+			p.s.IgnoreOnlyNextEvent = false
+			p.ignoreMu.Unlock()
+			p.saveSettings()
+		})
 		return true
 	}
 	return false
@@ -78,7 +90,7 @@ func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 			// 退出前按设置清理历史/系统剪贴板（与 ⌘Q / Footer「退出」一致）
 			st.quitCleanup()
 			st.CloseStore()
-			desktop.RequestQuit(cx)
+			st.deps.RequestQuit(cx)
 		}},
 	}
 }
@@ -104,6 +116,9 @@ func (p *PopupState) refreshTrayTooltip() {
 	}
 	if w := p.hotkeyWarning(); w != "" {
 		tooltip += "（" + w + "）"
+	}
+	if p.saveFailed {
+		tooltip += "（保存设置失败）"
 	}
 	p.tray.SetTooltip(tooltip)
 }

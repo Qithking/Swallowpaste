@@ -25,6 +25,8 @@ var (
 	gdi32              = syscall.NewLazyDLL("gdi32.dll")
 	createCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	deleteDC           = gdi32.NewProc("DeleteDC")
+	getObjectW         = gdi32.NewProc("GetObjectW")
+	selectObject       = gdi32.NewProc("SelectObject")
 	getDIBits          = gdi32.NewProc("GetDIBits")
 	deleteObject       = gdi32.NewProc("DeleteObject")
 )
@@ -41,6 +43,13 @@ type iconInfo struct {
 	yHotspot uint32
 	hbmMask  uintptr
 	hbmColor uintptr
+}
+
+// winBitmap 对应 Win32 BITMAP，取图标色位图的真实宽高与位深
+type winBitmap struct {
+	Type, Width, Height, WidthBytes int32
+	Planes, BitsPixel               uint16
+	Bits                            uintptr
 }
 
 // bitmapInfoHeader 对应 Windows BITMAPINFOHEADER（40 字节，字段均 4 字节无对齐问题）。
@@ -109,10 +118,12 @@ func extractIconPNG(exe string, size int) []byte {
 	if err != nil {
 		return nil
 	}
-	// SHDefExtractIconW：nIconSize 低字=大图标请求尺寸；调用后 hIcon 非 0 即拿到图标
+	// SHDefExtractIconW：nIconSize 低字=大图标请求尺寸；S_OK/S_FALSE 才可能产出可用 HICON
 	var hIcon uintptr
-	shDefExtractIconW.Call(uintptr(unsafe.Pointer(wpath)), 0, 0,
-		uintptr(unsafe.Pointer(&hIcon)), 0, uintptr(uint32(size)))
+	if hr, _, _ := shDefExtractIconW.Call(uintptr(unsafe.Pointer(wpath)), 0, 0,
+		uintptr(unsafe.Pointer(&hIcon)), 0, uintptr(uint32(size))); hr != 0 && hr != 1 {
+		return nil
+	}
 	if hIcon == 0 {
 		return nil
 	}
@@ -135,17 +146,26 @@ func extractIconPNG(exe string, size int) []byte {
 	}
 	defer deleteDC.Call(hdc)
 
-	// 首次调用 GetDIBits 只填 header，回填图标真实宽高（可能与请求尺寸不同）
-	var bmi bitmapInfoHeader
-	bmi.Size = uint32(unsafe.Sizeof(bmi))
-	bmi.Planes, bmi.BitCount = 1, 32
-	getDIBits.Call(hdc, ii.hbmColor, 0, 0, 0, uintptr(unsafe.Pointer(&bmi)), dibRGBColors)
-	w, h := int(bmi.Width), int(bmi.Height)
+	// 实机验证需先把位图选入 DC 否则 GetDIBits 一律失败（与 MSDN「不得选入」相反，勿按文档改回）；尺寸以 GetObject 为准（header 探测不可靠）
+	var bm winBitmap
+	if r, _, _ := getObjectW.Call(ii.hbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
+		return nil
+	}
+	w, h := int(bm.Width), int(bm.Height)
+	if h < 0 {
+		h = -h // top-down 位图负高归一化
+	}
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	// 第二次调用读 top-down BGRA 像素（负高表示从上到下）
-	bmi.Height = -bmi.Height
+	prev, _, _ := selectObject.Call(hdc, ii.hbmColor)
+	defer selectObject.Call(hdc, prev)
+
+	// 负高表示请求 top-down BGRA，与 image.NRGBA 行序一致
+	bmi := bitmapInfoHeader{
+		Size: uint32(unsafe.Sizeof(bitmapInfoHeader{})), Width: int32(w), Height: -int32(h),
+		Planes: 1, BitCount: 32,
+	}
 	pix := make([]byte, w*h*4)
 	if r, _, _ := getDIBits.Call(hdc, ii.hbmColor, 0, uintptr(h), uintptr(unsafe.Pointer(&pix[0])),
 		uintptr(unsafe.Pointer(&bmi)), dibRGBColors); r == 0 {

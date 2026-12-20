@@ -6,6 +6,7 @@
 package updater
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -52,17 +53,38 @@ func TestParseMountPoint(t *testing.T) {
 	}
 }
 
-// r97：重启接力命令必须含「等旧进程消失」守卫与 open 启动，防止 open -a 只激活
-// 退出中的旧实例导致无法重启。
+// r97：重启接力命令必须含「等旧进程消失」守卫与 open 启动，防止 open 只激活退出中的旧实例。
 func TestRestartCmd(t *testing.T) {
 	cmd := restartCmd()
-	if !strings.Contains(cmd, "pgrep -f \"Swallowpaste.app/Contents/MacOS\"") {
-		t.Errorf("restartCmd 缺少旧进程退出守卫: %s", cmd)
+	if !strings.Contains(cmd, `Mac[O]S`) {
+		t.Errorf("restartCmd 缺少旧进程退出守卫（Mac[O]S 字符类）: %s", cmd)
 	}
-	if !strings.Contains(cmd, "open -a \"Swallowpaste\"") {
-		t.Errorf("restartCmd 缺少 open 启动: %s", cmd)
+	if !strings.Contains(cmd, `open "`) {
+		t.Errorf("restartCmd 缺少 open 绝对路径启动: %s", cmd)
 	}
 	if !strings.Contains(cmd, "sleep 0.3") {
 		t.Errorf("restartCmd 缺少轮询等待: %s", cmd)
+	}
+}
+
+// 守卫模式不得匹配 sh 接力进程自身的命令行（sh -c 的整段脚本就是被扫描的命令行之一，
+// 自匹配使「等旧进程退出」轮询恒真空转满 9 秒，用户先手动打开导致自动重启失效）。
+func TestRestartCmdNotSelfMatch(t *testing.T) {
+	cmd := restartCmd()
+	i := strings.Index(cmd, `pgrep -f "`)
+	if i < 0 {
+		t.Fatal("restartCmd 缺少 pgrep 守卫")
+	}
+	start := i + len(`pgrep -f "`)
+	pattern := cmd[start:strings.IndexByte(cmd[start:], '"')+start]
+	selfMatched, err := regexp.MatchString(pattern, cmd)
+	if err != nil {
+		t.Fatalf("守卫模式非法正则: %v", err)
+	}
+	if selfMatched {
+		t.Fatalf("守卫模式 %q 匹配 sh 自身命令行，轮询将空转满上限", pattern)
+	}
+	if ok, _ := regexp.MatchString(pattern, "/Applications/Swallowpaste.app/Contents/MacOS/swallowpaste"); !ok {
+		t.Fatalf("守卫模式 %q 未匹配真实应用进程命令行", pattern)
 	}
 }

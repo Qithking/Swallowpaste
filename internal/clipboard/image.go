@@ -3,6 +3,7 @@ package clipboard
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	stdraw "image/draw"
@@ -13,11 +14,25 @@ import (
 	_ "golang.org/x/image/tiff"
 )
 
-// maxStoredDim 入库图片最长边上限：列表缩略图只需数百像素，降采样以控制内存与数据库体积。
+// maxStoredDim 入库图片最长边上限（px）：512 覆盖 Retina 列表缩略图与预览列的充分分辨率，
+// 降采样控制内存与库体积（512×512 PNG 约 100-300KB vs 原图数 MB）。
 const maxStoredDim = 512
 
+// maxDecodeDim 解码前尺寸检查的上限：超过此尺寸的图片直接拒绝入库，
+// 避免 image.Decode 分配超大 NRGBA 内存（如 10000×10000 ≈ 400MB）（P2-3.3 修复）。
+const maxDecodeDim = 8192
+
 // normalizeImage 把原始图片字节（PNG 或 TIFF）归一为入库 PNG：合成白色底并降采样超限长边，返回 PNG 字节与最终尺寸。
+// 超过 maxDecodeDim 的超大图片拒绝入库，避免全尺寸解码导致内存峰值（P2-3.3 修复）。
 func normalizeImage(data []byte) ([]byte, int, int, error) {
+	// 先用 DecodeConfig 获取尺寸，超大图直接拒绝（避免全尺寸解码分配数百 MB 内存）
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if config.Width > maxDecodeDim || config.Height > maxDecodeDim {
+		return nil, 0, 0, fmt.Errorf("图片尺寸 %dx%d 超过上限 %d，拒绝入库", config.Width, config.Height, maxDecodeDim)
+	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, 0, 0, err

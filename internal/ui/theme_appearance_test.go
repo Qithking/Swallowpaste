@@ -5,6 +5,7 @@ package ui
 // 设置应用级外观，导致原生 UI 控件（Switch/Select/Input/标题栏等）不跟随主题变化。
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -21,33 +22,35 @@ import (
 // 修复前：reloadSettings 只更新 p.dark 变量，不调用 cx.SetAppearance()，
 // cx.Dark() 始终跟随系统外观而非主题设置，导致原生控件外观不变。
 func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
-	// 隔离 HOME 目录，避免写入真实用户配置
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	// 隔离配置目录，避免写入真实用户配置（跨平台兼容）
+	isolateUserConfigDir(t)
 
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		s := settings.Default() // Theme=system
 		st = &PopupState{
-			cx:              cx,
-			selector:        base.NewSelection(cx, false),
-			s:               s,
-			settingsSig:     core.NewSignal(cx, 1),
-			panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-			panelNowH:       core.NewSignal[float64](cx, 0),
-			items:           core.NewSignalFunc(cx, []history.Item{}, nil),
-			search:          core.NewSignal(cx, ""),
-			hint:            core.NewSignal(cx, ""),
-			preview:         core.NewSignal(cx, false),
-			alignRight:      core.NewSignal(cx, false),
-			iconReady:       core.NewSignal(cx, false),
-			iconBump:        core.NewSignal(cx, 0),
-			imgBump:         core.NewSignal(cx, 0),
-			imgCache:        newImageCache(imageCacheMax),
-			updResult:       core.NewSignal(cx, updateResult{}),
-			updateDialogSig: core.NewSignal(cx, false),
+			cx:            cx,
+			selector:      base.NewSelection(cx, false),
+			s:             s,
+			settingsSig:   core.NewSignal(cx, 1),
+			prefsSig:      core.NewSignal(cx, 1), // P7-8.1
+			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
+			panelH:        core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+			panelNowH:     core.NewSignal[float64](cx, 0),
+			items:         core.NewSignalFunc(cx, []history.Item{}, nil),
+			search:        core.NewSignal(cx, ""),
+			hint:          core.NewSignal(cx, ""),
+			preview:       core.NewSignal(cx, false),
+			alignRight:    core.NewSignal(cx, false),
+			iconReady:     core.NewSignal(cx, false),
+			iconBump:      core.NewSignal(cx, 0),
+			image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)},
+			updResult:     core.NewSignal(cx, updateResult{}),
+			update:        popupUpdateState{sig: core.NewSignal(cx, false)},
+			deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock
 		}
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, Dark: false}))
 	app.Settle()

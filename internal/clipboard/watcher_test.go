@@ -273,3 +273,69 @@ func TestStartPollerSensitiveMask(t *testing.T) {
 		t.Fatal("入库条目应带 Sensitive 标记")
 	}
 }
+
+// mockReader 可注入假读取器（P7-8.2）：固定返回序列号与条目，验证 StartPollerWithReader 注入路径。
+type mockReader struct {
+	mu    sync.Mutex
+	count int64
+	items []core.ClipboardItem
+	err   error
+}
+
+func (r *mockReader) setCount(c int64) { r.mu.Lock(); r.count = c; r.mu.Unlock() }
+func (r *mockReader) setErr(e error)   { r.mu.Lock(); r.err = e; r.mu.Unlock() }
+
+func (r *mockReader) ChangeCount(callback func(count int64)) {
+	r.mu.Lock()
+	c := r.count
+	r.mu.Unlock()
+	callback(c)
+}
+
+func (r *mockReader) ReadItems(callback func(items []core.ClipboardItem, err error)) {
+	r.mu.Lock()
+	items, err := r.items, r.err
+	r.mu.Unlock()
+	callback(items, err)
+}
+
+// TestStartPollerWithReaderMock 注入 mock reader：入库内容完全由 mock 提供，err 时静默跳过（P7-8.2 统一测试入口）。
+func TestStartPollerWithReaderMock(t *testing.T) {
+	fw := &fakeWatcher{}
+	withHook(t, fw)
+	store := history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 50)
+	t.Cleanup(func() { store.Close() })
+	var recorded int32
+	reader := &mockReader{items: []core.ClipboardItem{{
+		Representations: []core.ClipboardRepresentation{{Type: "public.utf8-plain-text", Data: []byte("mock 注入文本")}},
+	}}}
+	reader.setCount(1)
+	var cx *core.Scope
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		cx = scope
+		StartPollerWithReader(cx, settings.Settings{}, store, reader,
+			func() { atomic.AddInt32(&recorded, 1) }, nil, nil, nil, nil, nil, nil, nil)
+		return nil
+	})
+
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("mock reader 内容应入库一次，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 1 || items[0].Text != "mock 注入文本" {
+		t.Fatalf("应入库 mock 提供的 1 条文本，got %+v", items)
+	}
+
+	// err 路径：序列号变化过门控后读取失败，静默返回不入库（回退由 autoReader 内部处理）
+	reader.setCount(2)
+	reader.setErr(errors.New("mock read error"))
+	fw.fire()
+	app.Settle()
+	if atomic.LoadInt32(&recorded) != 1 {
+		t.Fatalf("读取失败不应入库，recorded=%d", atomic.LoadInt32(&recorded))
+	}
+	if items := store.List(10); len(items) != 1 {
+		t.Fatalf("读取失败时 store 应保持 1 条，got %+v", items)
+	}
+}

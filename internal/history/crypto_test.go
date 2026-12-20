@@ -3,6 +3,7 @@ package history
 import (
 	"bytes"
 	"os"
+	"runtime"
 	"testing"
 )
 
@@ -90,8 +91,11 @@ func TestKeyFileFallback(t *testing.T) {
 	if got := readKeyFile(); !bytes.Equal(got, k1) {
 		t.Fatal("读回密钥与写入不一致")
 	}
-	if info, err := os.Stat(keyFilePath()); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("密钥文件权限应为 0600: %v %v", info, err)
+	// 0600 权限检查仅在支持 Unix 权限位的平台执行（Windows 不支持）
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(keyFilePath()); err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("密钥文件权限应为 0600: %v %v", info, err)
+		}
 	}
 	// 长度不符视为无效（不作为密钥使用）
 	_ = os.WriteFile(keyFilePath(), []byte("short"), 0o600)

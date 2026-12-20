@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/thking/swallowpaste/internal/history"
 )
@@ -233,7 +232,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	panelCx.OnKeyWith("mod+q", core.KeyOptions{}, func() {
 		p.quitCleanup()
 		p.CloseStore()
-		desktop.RequestQuit(cx)
+		p.deps.RequestQuit(cx)
 	})
 	// ⌘⌥⌫：清除未置顶条目（§12.4）
 	panelCx.OnKeyWith("mod+alt+backspace", core.KeyOptions{When: core.KeyAlways}, func() { p.clearUnpinned() })

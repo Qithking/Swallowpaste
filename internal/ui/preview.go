@@ -21,6 +21,8 @@ func (p *PopupState) preloadImages(items []history.Item) {
 	if p.preloadStop.Load() {
 		return
 	}
+	// 图片预载并发度：4 并发在 SSD 上足够（磁盘 IO 非瓶颈），同时限制 4 张图片同时解码
+	// 的内存峰值（单张 512×512 PNG 解码后约 1MB NRGBA，4 张约 4MB 可接受）。
 	sem := make(chan struct{}, 4)
 	for i := range items {
 		if p.preloadStop.Load() {
@@ -31,18 +33,18 @@ func (p *PopupState) preloadImages(items []history.Item) {
 			continue
 		}
 		id := it.ID
-		if _, ok := p.imgCache.get(id); ok {
+		if _, ok := p.image.cache.get(id); ok {
 			continue
 		}
 		// in-flight 去重（r100 M2）：懒加载/前次预载已在进行则跳过
-		_, leader := p.imgCache.beginLoad(id)
+		_, leader := p.image.cache.beginLoad(id)
 		if !leader {
 			continue
 		}
-		gen := p.imgCache.generation()
+		gen := p.image.cache.generation()
 		// 复查：Clear 可能发生在本轮迭代中，gen 若取到隐藏后的新代数则回滚登记退出
 		if p.preloadStop.Load() {
-			p.imgCache.endLoad(gen, id, false, nil)
+			p.image.cache.endLoad(gen, id, false, nil)
 			return
 		}
 		sem <- struct{}{}
@@ -54,25 +56,25 @@ func (p *PopupState) preloadImages(items []history.Item) {
 			}()
 			if b, ok := p.store.GetImage(id); ok {
 				// 代数校验：面板隐藏清空后完成的预载不入缓存（r100 H1 幽灵驻留）
-				p.imgCache.endLoad(gen, id, true, b)
+				p.image.cache.endLoad(gen, id, true, b)
 			} else {
-				p.imgCache.endLoad(gen, id, false, nil)
+				p.image.cache.endLoad(gen, id, false, nil)
 			}
 		}()
 	}
 }
 
 // scheduleImageBump 合并图片就绪信号（主循环内执行）：100ms 窗口内多张图完成只 bump 一次，
-// 避免逐张 bump 引发的全列表重建风暴（r100 H2）。pendingImageBump 与 imageBumpTimer 仅主循环访问，无需加锁。
+// 避免逐张 bump 引发的全列表重建风暴（r100 H2）。image.pendingBump 与 image.bumpTimer 仅主循环访问，无需加锁。
 func (p *PopupState) scheduleImageBump() {
-	p.pendingImageBump++
-	if p.imageBumpTimer != nil {
+	p.image.pendingBump++
+	if p.image.bumpTimer != nil {
 		return
 	}
-	gen := p.imageBumpGen
-	p.imageBumpTimer = time.AfterFunc(100*time.Millisecond, func() {
+	gen := p.image.bumpGen
+	p.image.bumpTimer = time.AfterFunc(100*time.Millisecond, func() {
 		p.cx.Post(func() {
-			if gen != p.imageBumpGen {
+			if gen != p.image.bumpGen {
 				return
 			}
 			p.fireImageBump()
@@ -82,12 +84,12 @@ func (p *PopupState) scheduleImageBump() {
 
 // fireImageBump 统一触发一次 imgBump 递增（主循环内执行）。
 func (p *PopupState) fireImageBump() {
-	if p.pendingImageBump == 0 {
+	if p.image.pendingBump == 0 {
 		return
 	}
-	p.pendingImageBump = 0
-	p.imageBumpTimer = nil
-	p.imgBump.Set(p.imgBump.Get() + 1)
+	p.image.pendingBump = 0
+	p.image.bumpTimer = nil
+	p.image.bump.Set(p.image.bump.Get() + 1)
 }
 
 // schedulePreviewAuto 光标变化后启动自动展开预览定时器（规范 §7）：开启「Open Preview automatically」时，高亮停留超过延迟即展开预览。
@@ -204,9 +206,6 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 		},
 	}
 }
-
-// previewChromeH 预览列固定占高估算（pt）：上下内边距 20 + 两处间距 16 + 工具栏一行 + 底部元数据 4 行。图片可用高 = 面板当前内容高 − 该值。
-const previewChromeH = 150
 
 // previewImageMaxH 预览图片高度上限（pt）：按面板当前内容高自适应，未实测回退 400；下限保底 60 避免极矮面板把图片压没。
 func (p *PopupState) previewImageMaxH() float64 {

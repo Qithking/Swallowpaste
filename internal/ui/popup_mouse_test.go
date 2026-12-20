@@ -1,9 +1,10 @@
 package ui
 
-// 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板衬底不透明度约 0.92。
+// 鼠标推动预览与面板透明度回归测试：鼠标在列表项上朝预览侧推动足够距离自动展开预览（净位移判定：以进入该行为锚点、阈值 60pt、纵向偏移超容差重新锚定、换行重新锚定），已展开时反方向推动关闭；面板「主界面透明度」默认值约 0.35。
 
 import (
 	"math"
+	"path/filepath"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -18,31 +19,51 @@ func colorAlpha(c core.Color) float64 {
 	return float64(uint32(c)&0xff) / 255
 }
 
-// TestPanelTintMoreTransparent 验证默认衬底不透明度约 0.92（外观设置默认值，RGBA 量化后 235/255≈0.922）。
-func TestPanelTintMoreTransparent(t *testing.T) {
+// TestPanelOpacityDefault 验证默认「主界面透明度」约 0.35（平台无关的设置值本身）。
+func TestPanelOpacityDefault(t *testing.T) {
 	st, _ := newMouseTestPopup(t)
-	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
-		t.Fatalf("亮色衬底透明度应约 0.92（默认），got %.3f", a)
-	}
-	st.cx.SetAppearance(core.AppearanceDark)
-	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
-		t.Fatalf("暗色衬底透明度应约 0.92（默认），got %.3f", a)
+	if a := st.panelOpacity(); a < 0.33 || a > 0.37 {
+		t.Fatalf("默认透明度应约 0.35，got %.3f", a)
 	}
 }
 
-// TestPanelOpacityAffectsTint 验证（r90）：外观「主界面透明度」设置驱动衬底 alpha，越界值回退默认 0.92（UI 保存钳制 0.30-1.00，此处兜底配置文件手改）。
-func TestPanelOpacityAffectsTint(t *testing.T) {
+// TestPanelOpacityOutOfRange 验证越界值（<0.30 或 >1.00）回退默认 0.35（UI 保存已钳制，此处兜底配置文件手改）。
+func TestPanelOpacityOutOfRange(t *testing.T) {
+	st, _ := newMouseTestPopup(t)
+	for _, v := range []float64{0.1, 1.5} {
+		st.s.PanelOpacity = v
+		if a := st.panelOpacity(); a < 0.33 || a > 0.37 {
+			t.Fatalf("越界 %.2f 应回退默认约 0.35，got %.3f", v, a)
+		}
+	}
+}
+
+// TestPanelTintFollowsOpacity 验证衬底 alpha 随「主界面透明度」设置单调不减、且不低于设置值。
+// 衬底 alpha 叠加平台系数（macOS 1.0 / Windows 1.0 / Linux 2.2），且无透明能力时强制不透明，
+// 故只断言区间与单调性，不写死具体值，保证三平台 CI 一致。
+func TestPanelTintFollowsOpacity(t *testing.T) {
 	st, _ := newMouseTestPopup(t)
 
+	st.s.PanelOpacity = 0.35
+	low := colorAlpha(st.panelTint())
 	st.s.PanelOpacity = 0.7
-	if a := colorAlpha(st.panelTint()); math.Abs(a-0.7) > 0.02 {
-		t.Fatalf("设置 0.7 后衬底 alpha 应约 0.7，got %.3f", a)
+	high := colorAlpha(st.panelTint())
+
+	if high < low {
+		t.Fatalf("透明度提高后衬底 alpha 不应下降: %.3f → %.3f", low, high)
+	}
+	for _, c := range []struct{ setting, alpha float64 }{{0.35, low}, {0.7, high}} {
+		if c.alpha < c.setting-0.02 {
+			t.Fatalf("设置 %.2f 时衬底 alpha 不应低于设置值，got %.3f", c.setting, c.alpha)
+		}
+		if c.alpha > 1 {
+			t.Fatalf("衬底 alpha 不得超过 1，got %.3f", c.alpha)
+		}
 	}
 
-	// 越界（<0.30）回退默认
-	st.s.PanelOpacity = 0.1
-	if a := colorAlpha(st.panelTint()); a < 0.91 || a > 0.93 {
-		t.Fatalf("越界 0.1 应回退默认约 0.92，got %.3f", a)
+	st.cx.SetAppearance(core.AppearanceDark)
+	if a := colorAlpha(st.panelTint()); math.Abs(a-high) > 0.02 {
+		t.Fatalf("暗色衬底 alpha 应与亮色一致，got %.3f want %.3f", a, high)
 	}
 }
 
@@ -196,12 +217,13 @@ func TestMouseEnterResetsAnchor(t *testing.T) {
 // TestRowViewsHaveMouseMoveHandler 验证：文本行、文件行与图片行都挂上鼠标移动回调，否则横向移动不会触发自动展开。
 func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	// 图片行会异步取图片二进制：需要真实 store（HOME 指向临时目录隔离）
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 

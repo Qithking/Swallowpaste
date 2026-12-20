@@ -3,31 +3,38 @@ package clipboard
 
 import (
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/thking/swallowpaste/internal/history"
+	"github.com/thking/swallowpaste/internal/lru"
 )
 
 // FileURL 把本地绝对路径转为 file:// URL 字符串（百分号编码），即 public.file-url 表示的 UTF-8 字节内容。
+// Windows 路径含反斜杠，url.URL.String() 会将其百分号编码为 %5C 导致接收端无法解析；
+// 先统一转为正斜杠（RFC 8089 file URL 路径分隔符始终为正斜杠）。
 func FileURL(path string) string {
+	path = filepath.ToSlash(path)
 	u := url.URL{Scheme: "file", Path: path}
 	return u.String()
 }
 
 // parseFileURL 判断 text 是否为指向本地绝对路径的单行 file:// URL，返回解码后的本地路径。
+// 路径有效性检查用 strings.HasPrefix(path, "/") 而非 filepath.IsAbs：
+// file:// URL 路径始终以正斜杠开头（RFC 8089），但 filepath.IsAbs 在 Windows 上
+// 对 "/tmp/a.txt" 返回 false（需要盘符前缀），会导致 Unix 格式的 file:// URL 全部被误拒。
 func parseFileURL(text string) (string, bool) {
 	if !strings.HasPrefix(text, "file://") || strings.ContainsAny(text, "\n\r") {
 		return "", false
 	}
 	path, err := url.PathUnescape(strings.TrimPrefix(text, "file://"))
-	if err != nil || path == "" || !filepath.IsAbs(path) {
+	if err != nil || path == "" || !strings.HasPrefix(path, "/") {
 		return "", false
 	}
 	return path, true
@@ -195,6 +202,8 @@ func extractItems(items []core.ClipboardItem) []history.Item {
 	}
 	stored, w, h, err := normalizeImage(data)
 	if err != nil {
+		// 超大图或解码失败不静默吞掉，记日志便于定位「截图未入库」类反馈
+		log.Printf("图像解码失败，跳过入库: %v", err)
 		return nil
 	}
 	return []history.Item{{
@@ -284,18 +293,29 @@ func textIsFileNames(text string, paths []string) bool {
 	return textIsConcatenatedNames(text, names)
 }
 
+// textIsConcatenatedNamesMax 文件名拼接判定的文本长度上限：超过此值直接返回 false，
+// 避免回溯匹配在极端场景（长文本 + 短文件名）下的指数级复杂度（P2-3.2 修复）。
+const textIsConcatenatedNamesMax = 200
+
 // textIsConcatenatedNames 判定文本能否由文件名无分隔符拼接而成（回溯匹配，长名优先）。
+// 长度超过 textIsConcatenatedNamesMax 直接返回 false，避免指数级最坏复杂度（P2-3.2 修复）。
 func textIsConcatenatedNames(text string, names []string) bool {
-	if text == "" {
+	if text == "" || len(text) > textIsConcatenatedNamesMax {
 		return false
 	}
 	sorted := append([]string(nil), names...)
 	sort.Slice(sorted, func(i, j int) bool { return len(sorted[i]) > len(sorted[j]) })
+	// 动态规划记忆化：已访问的 rem 子串不再重复展开
+	visited := make(map[string]bool)
 	var match func(rem string) bool
 	match = func(rem string) bool {
 		if rem == "" {
 			return true
 		}
+		if visited[rem] {
+			return false
+		}
+		visited[rem] = true
 		for _, n := range sorted {
 			if n != "" && strings.HasPrefix(rem, n) && match(rem[len(n):]) {
 				return true
@@ -318,22 +338,26 @@ func containsString(list []string, s string) bool {
 
 // ─── 内核文件引用 URL 解析 ───
 
+// fileRefCacheMax 文件引用路径缓存条目上限（P1-2.3 修复：防止无限增长）
+const fileRefCacheMax = 256
+
 // fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）。
-var fileRefCache sync.Map
+// LRU 缓存，上限 fileRefCacheMax 条，超限淘汰最久未访问（P1-2.3 修复：原 sync.Map 无上限无清理）。
+var fileRefCache = lru.New[string, string](fileRefCacheMax)
 
 // resolveFileReferencePathCached 解析文件引用路径并缓存；普通路径直接返回。
 func resolveFileReferencePathCached(path string) string {
 	if !strings.Contains(path, "/.file/id=") {
 		return path
 	}
-	if v, ok := fileRefCache.Load(path); ok {
-		return v.(string)
+	if v, ok := fileRefCache.Get(path); ok {
+		return v
 	}
 	real := resolveFileReferencePath(path)
 	if real == path || strings.Contains(real, "/.file/id=") {
 		real = "" // Foundation 未解析（或原样返回）视为失败
 	}
-	fileRefCache.Store(path, real)
+	fileRefCache.Put(path, real)
 	return real
 }
 

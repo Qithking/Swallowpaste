@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"errors"
 	"log"
 	"os/exec"
 	"runtime"
@@ -13,35 +14,17 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// showFront 已有未关闭窗口时显示并前置聚焦，返回 true 表示已复用。
-func showFront(w *core.Window) bool {
-	if w == nil || w.Closed() {
-		return false
-	}
-	if !w.Visible() {
-		w.Show()
-	}
-	w.Focus()
-	return true
-}
-
 // ─── 关于窗口 ───
 
 // openAbout 打开「关于」窗口（参考 Maccy 关于页：居中图标、名称、版本、检查更新、链接与版权）。
-// 窗口信号建立在独立子作用域，关闭时 Dispose 释放。
+// 窗口信号建立在独立子作用域，关闭时 Dispose 释放（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）。
 func (p *PopupState) openAbout() {
-	if showFront(p.aboutWin) {
+	if p.about.showFront() {
 		return
 	}
-	if p.aboutScope != nil {
-		p.aboutScope.Dispose()
-	}
-	var scope *core.Scope
-	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
-	p.aboutScope = scope
 	// 版本号取 nsgo build 注入的应用身份（nsgo.yaml 的 version）；开发构建显示「开发版」
 	version := currentVersionLabel()
-	p.aboutWin = desktop.OpenWindow(scope, desktop.WindowOptions{
+	p.about.open(p.cx, desktop.WindowOptions{
 		Title:       "关于 Swallowpaste",
 		Width:       280,
 		Height:      300,
@@ -102,14 +85,7 @@ func (p *PopupState) openAbout() {
 				},
 			},
 		}
-	})
-	// 窗口关闭：释放信号作用域
-	p.aboutWin.OnClosing(p.cx, func(*core.WindowClosing) {
-		if p.aboutScope != nil {
-			p.aboutScope.Dispose()
-			p.aboutScope = nil
-		}
-	})
+	}, nil)
 }
 
 // aboutWarningRow 关于页运行状态行：热键注册失败与历史库降级原因，均正常时隐藏。
@@ -123,6 +99,13 @@ func (p *PopupState) aboutWarningRow() core.Node {
 			warn += "\n"
 		}
 		warn += "历史库降级：" + w
+	}
+	// D7：迁移收尾 VACUUM 失败的后台告警，与热键/降级告警同区展示
+	if w := p.store.MigrateWarning(); w != "" {
+		if warn != "" {
+			warn += "\n"
+		}
+		warn += w
 	}
 	if warn == "" {
 		return core.View{}
@@ -144,7 +127,9 @@ func openURL(url string) {
 	default:
 		cmd = exec.Command("open", url)
 	}
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		log.Printf("打开链接失败 %s: %v", url, err)
+	}
 }
 
 // currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
@@ -228,7 +213,9 @@ func (p *PopupState) checkUpdate(silent bool) {
 			res = updateResult{Text: "检查失败（更新器未初始化）"}
 		} else {
 			info, err := checker.Check()
-			if err != nil {
+			if errors.Is(err, updater.ErrNotModified) {
+				res = updateResult{Text: "已是最新版本"}
+			} else if err != nil {
 				res = updateResult{Text: "检查失败：" + err.Error()}
 			} else if updater.NewerSemver(info.TagName, currentVersion()) {
 				res = updateResult{
@@ -266,6 +253,14 @@ func (p *PopupState) autoCheckUpdate() {
 	if p.s.CheckForUpdatesAuto {
 		p.checkUpdate(true)
 	}
+}
+
+// armAutoUpdateCheck 挂后台周期检查（L2 修复）：AfterFunc 主循环执行、触发后重挂，作用域销毁自动停，无需保存 stop。
+func (p *PopupState) armAutoUpdateCheck() {
+	p.cx.AfterFunc(updateCheckInterval, func() {
+		p.autoCheckUpdate()
+		p.armAutoUpdateCheck()
+	})
 }
 
 // embeddedVersion 应用内嵌的 nsgo.yaml version（main 包 embed 解析后注入），与 GitHub 发布 tag 同源。

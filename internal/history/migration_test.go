@@ -86,7 +86,7 @@ func TestStoreEncryptedRoundtrip(t *testing.T) {
 }
 
 // TestPlaintextMigration 旧明文库首启自动迁移：明文行逐行加密、字段解密正确、无明文残留、
-// enc 标记写入；且旧密文行在新一轮迁移中幂等跳过（崩溃续跑语义）。
+// enc_rows/enc_vac 标记写入；且旧密文行在新一轮迁移中幂等跳过（崩溃续跑语义）。
 func TestPlaintextMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "history.db")
 	img := bytes.Repeat([]byte{0x89}, 1024)
@@ -103,7 +103,7 @@ func TestPlaintextMigration(t *testing.T) {
 		s.Close()
 		t.Fatalf("插入 h2 失败: %v", err)
 	}
-	s.db.Exec(`DELETE FROM meta WHERE k = 'enc'`)
+	s.db.Exec(`DELETE FROM meta`) // 撤销全部加密标记（enc_rows/enc_vac），模拟旧明文库首启
 	s.Close()
 
 	// 2) 重开触发迁移，逐字段校验解密正确
@@ -123,9 +123,9 @@ func TestPlaintextMigration(t *testing.T) {
 		s2.Close()
 		t.Fatalf("迁移后字段解密不一致 textOK=%v imgOK=%v", textOK, imgOK)
 	}
-	if s2.metaGet("enc") != "1" {
+	if s2.metaGet("enc_rows") != "1" || s2.metaGet("enc_vac") != "1" {
 		s2.Close()
-		t.Fatal("迁移后 enc 标记缺失")
+		t.Fatal("迁移后 enc_rows/enc_vac 标记缺失")
 	}
 	assertNoPlainInDB(t, path, []byte("旧明文文本"), []byte("com.apple.notes"),
 		[]byte("/tmp/b.png"), img[:64])
@@ -141,7 +141,7 @@ func TestPlaintextMigration(t *testing.T) {
 	// 4) 续跑语义：迁移后再混入明文行并撤销标记 → 重开仅加密新行，旧密文行跳过
 	s3.db.Exec(`INSERT INTO items (kind, text, img_w, img_h, preview, hash, file_size, copy_count, created_at, updated_at)
 		VALUES (0, '迁移后再来的明文', 0, 0, '新明文', 'h3', 0, 1, 3, 3)`)
-	s3.db.Exec(`DELETE FROM meta WHERE k = 'enc'`)
+	s3.db.Exec(`DELETE FROM meta`)
 	s3.Close()
 
 	s4 := openStoreWithKey(path, 100, testKey())

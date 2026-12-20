@@ -30,26 +30,28 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		cx:       cx,
 		selector: base.NewSelection(cx, true), // 与生产一致开多选（r132 ③ 批量用例直接 Toggle 构造选择态）
 		// PopupWidth 取真实默认值 350：主列固定宽依赖它（settings.Load 的默认）
-		s:           s,
-		settingsSig: core.NewSignal(cx, 1),
+		s:             s,
+		settingsSig:   core.NewSignal(cx, 1),
+		prefsSig:      core.NewSignal(cx, 1), // P7-8.1：设置页专用信号
+		appearanceSig: core.NewSignal(cx, 1), // P7-8.1：外观信号
 		// 面板最大高度信号：buildContent 内容根 MaxHeight 跟踪读；测试未配 PopupHeight，钳到下限 240（不影响布局断言）
 		panelH: core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		// 面板当前内容高：预览列 MaxHeight 与预览图片高度自适应的数据源（真实路径由根容器 OnLayout 回填）
-		panelNowH:       core.NewSignal[float64](cx, 0),
-		items:           core.NewSignalFunc(cx, items, nil),
-		search:          core.NewSignal(cx, ""),
-		hint:            core.NewSignal(cx, ""),
-		preview:         core.NewSignal(cx, false),
-		previewReveal:   core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
-		alignRight:      core.NewSignal(cx, false),
-		iconReady:       core.NewSignal(cx, false), // sourceIcon 跟踪读取，缺省即未就绪
-		iconBump:        core.NewSignal(cx, 0),     // sourceIcon 跟踪读取（单应用图标异步加载）
-		imgBump:         core.NewSignal(cx, 0),     // imageData 跟踪读取（懒加载）
-		imgCache:        newImageCache(imageCacheMax),
-		updResult:       core.NewSignal(cx, updateResult{}), // 页脚「关于」badge Dynamic 跟踪读取
-		updateDialogSig: core.NewSignal(cx, false),          // 更新窗口状态建立/销毁信号
-		queueSig:        core.NewSignal(cx, 0),              // 序列粘贴队列徽标跟踪读取（r108 ⑧）
-		pasteFn:         func() error { return nil },        // 测试注入空操作：避免真实向前台发模拟粘贴键
+		panelNowH:     core.NewSignal[float64](cx, 0),
+		items:         core.NewSignalFunc(cx, items, nil),
+		search:        core.NewSignal(cx, ""),
+		hint:          core.NewSignal(cx, ""),
+		preview:       core.NewSignal(cx, false),
+		previewReveal: core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
+		alignRight:    core.NewSignal(cx, false),
+		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
+		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
+		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)}, // imageData 跟踪读取（懒加载）
+		updResult:     core.NewSignal(cx, updateResult{}),                                                // 页脚「关于」badge Dynamic 跟踪读取
+		update:        popupUpdateState{sig: core.NewSignal(cx, false)},                                  // 更新窗口状态建立/销毁信号
+		queue:         popupQueueState{sig: core.NewSignal(cx, 0)},                                       // 序列粘贴队列徽标跟踪读取（r108 ⑧）
+		pasteFn:       func() error { return nil },                                                       // 测试注入空操作：避免真实向前台发模拟粘贴键
+		deps:          &mockPlatformDeps{},                                                               // P7-8.4：测试注入 mock 平台依赖
 	}
 }
 
@@ -94,7 +96,7 @@ func TestPreloadStopSkipsLoads(t *testing.T) {
 		st := newTestPopupState(cx, []history.Item{testItem(1, "图片条目")})
 		st.preloadStop.Store(true) // 模拟面板隐藏时置位
 		st.preloadImages(st.items.Get())
-		if n := st.imgCache.size(); n != 0 {
+		if n := st.image.cache.size(); n != 0 {
 			t.Errorf("stop 置位后预载不应写缓存，got %d 条", n)
 		}
 		items := st.items
@@ -595,12 +597,13 @@ func TestPanelHeightChangeDoesNotRefireShow(t *testing.T) {
 
 // TestPreviewToggleNotClosedByWatchShown 验证：面板显示期间点击预览按钮预览必须保持展开（外层 Dynamic 不读 preview 信号，preview.Set 不会引发树重建而误触发 watchShown → onPanelShown 收起预览）。
 func TestPreviewToggleNotClosedByWatchShown(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
 		st.s.ShowFooter = false
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		// 真实面板窗口：watchShown 只读 Visible()，窗口类型无关
 		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
 			return st.buildContent(c)
@@ -884,7 +887,7 @@ func TestPreviewImageMaxHAdaptsToPanelHeight(t *testing.T) {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 		})
-		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	_ = app
@@ -924,7 +927,7 @@ func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
 			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
 			testItem(2, "第二条乙"),
 		})
-		st.imgCache.put(st.imgCache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		st.s.ShowFooter = false
 		return st.buildContent(c)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
@@ -1062,7 +1065,7 @@ func TestDragThrottleFiresOnInterval(t *testing.T) {
 // TestDragPanThrottlesUpdatesButEndsExactly 验证：把手 OnPan 用 PagePosition.Y 起点快照增量驱动高度（PlaceBottom 顶边固定、参照稳定）；GestureChanged 节流间隔内不 Set、间隔到达放行，GestureEnded 无条件 Set 最终值并存盘。
 func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	// GestureEnded 会 settings.Save，HOME 指向临时目录避免碰真实配置
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
@@ -1084,7 +1087,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 
 	// 间隔内的第二个 Changed：节流拦截，panelH 保持 300（显式拨 last 为当前时刻：Settle 真实耗时可能超过间隔，拨回保证本次断言只考察「间隔内拦截」）
-	st.drag.last = time.Now()
+	st.drag.throttle.last = time.Now()
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1092,7 +1095,7 @@ func TestDragPanThrottlesUpdatesButEndsExactly(t *testing.T) {
 	}
 
 	// 拨动节流时间到间隔之外放行：dragStartPage 仍为 0（起点快照），deltaY = 180-0 = 180，h = 240+180 = 420
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 180}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 420 {
@@ -1123,14 +1126,14 @@ func pngFixture(t *testing.T) []byte {
 
 // TestClickImageRowCopiesImageData 验证：点击图片条目（单击复制）应把图片数据写入剪贴板。
 func TestClickImageRowCopiesImageData(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	data := pngFixture(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{
 			{ID: 7, Kind: history.KindImage, Preview: "截图.png", ImageW: 2, ImageH: 2},
 		})
-		st.imgCache.put(st.imgCache.generation(), 7, data) // 预热缓存（测试环境无 store）
+		st.image.cache.put(st.image.cache.generation(), 7, data) // 预热缓存（测试环境无 store）
 		return st.buildList(c, core.NewMemoFunc(c, func() []history.Item { return st.items.Get() }, nil))
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
@@ -1145,7 +1148,7 @@ func TestClickImageRowCopiesImageData(t *testing.T) {
 
 // TestDragPagePositionDeltaNoOscillation 验证：模拟真实拖动序列（窗口高度增加使 Translation 因坐标系原点下移而补偿、PagePosition 不变），PagePosition 起点快照增量驱动 panelH 不振荡，Translation 绝对值驱动会振荡。
 func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
@@ -1170,7 +1173,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	}
 
 	// 窗口高度增加 60：Translation.Y 补偿为 0（坐标系原点下移抵消鼠标位移）、PagePosition.Y 不变；PagePosition 增量驱动 panelH 保持 300（不振荡）
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval) // 确保放行
 	pan(core.PanEvent{Phase: core.GestureChanged, Translation: core.Point{Y: 0}, PagePosition: core.Point{Y: 60}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1178,7 +1181,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 	}
 
 	// 鼠标再下移 60：PagePosition.Y=120 → panelH=360
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 120}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 360 {
@@ -1191,7 +1194,7 @@ func TestDragPagePositionDeltaNoOscillation(t *testing.T) {
 // 方向翻转经 expandTop.Set 触发 buildContent 重建。并验证 PlaceTop 拖拽稳定性：窗口顶边随高度上移使
 // PagePosition 原点漂移 +（H_cur−H_start），dragY 实时扣除后跟手重摆不再产生虚假增量（不振荡）。
 func TestResizeHandleFollowsExpandDirection(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(c *core.Scope) core.Node {
 		st = newTestPopupState(c, []history.Item{testItem(1, "甲")})
@@ -1248,7 +1251,7 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 	}
 
 	// 重摆后手指静止：窗口顶边上移 60 使 Page 原点漂移回读 0；dragY 扣除已应用增量后参照不变 → panelH 保持 300（不振荡）
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: 0}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 300 {
@@ -1256,7 +1259,7 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 	}
 
 	// 手指再上移 60（Page=-60 相对新顶边）→ dragY = -60-60 = -120 → h = 240+120 = 360
-	st.drag.last = time.Now().Add(-2 * dragThrottleInterval)
+	st.drag.throttle.last = time.Now().Add(-2 * dragThrottleInterval)
 	pan(core.PanEvent{Phase: core.GestureChanged, PagePosition: core.Point{Y: -60}})
 	app.Settle()
 	if got := st.panelH.Get(); got != 360 {
@@ -1440,8 +1443,10 @@ func TestClickMixedItemCopiesTextAndFile(t *testing.T) {
 				}
 				hasText = true
 			case "public.file-url":
-				if !strings.Contains(string(rep.Data), path) {
-					t.Fatalf("文件表示应含路径 %q，got %q", path, string(rep.Data))
+				// Windows 上 FileURL 把反斜杠转为正斜杠，断言时统一格式比较
+				wantPath := filepath.ToSlash(path)
+				if !strings.Contains(string(rep.Data), wantPath) {
+					t.Fatalf("文件表示应含路径 %q，got %q", wantPath, string(rep.Data))
 				}
 				hasFile = true
 			}
@@ -1484,13 +1489,14 @@ func TestSkipNextPollWindow(t *testing.T) {
 // clearTestApp 启动含页脚与内存历史库的测试面板，预置 count 条未置顶条目；suppress 控制 SuppressClearAlert。
 func clearTestApp(t *testing.T, suppress bool, count int) (*nsgotest.App, *PopupState) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, nil)
 		st.s.ShowFooter = true
 		st.s.SuppressClearAlert = suppress
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		for i := 0; i < count; i++ {
 			st.store.Record(&history.Item{Kind: history.KindText, Text: "条目", Preview: "条目", Hash: "h" + strconv.Itoa(i)})
 		}
@@ -1546,7 +1552,7 @@ func TestClearFooterSuppressedSkipsAlert(t *testing.T) {
 	}
 }
 
-// TestImageBumpDebounced r100 H2：100ms 窗口内多次图片就绪合并为一次 imgBump 递增，
+// TestImageBumpDebounced r100 H2：100ms 窗口内多次图片就绪合并为一次 image.bump 递增，
 // 避免逐张 bump 触发全列表重建风暴。
 func TestImageBumpDebounced(t *testing.T) {
 	var st *PopupState
@@ -1562,18 +1568,18 @@ func TestImageBumpDebounced(t *testing.T) {
 		st.scheduleImageBump()
 	})
 	app.Settle()
-	if st.pendingImageBump != 3 {
-		t.Fatalf("累计 pendingImageBump = %d, want 3", st.pendingImageBump)
+	if st.image.pendingBump != 3 {
+		t.Fatalf("累计 image.pendingBump = %d, want 3", st.image.pendingBump)
 	}
 
 	// 去抖定时统一触发一次
 	time.Sleep(200 * time.Millisecond)
 	app.Settle()
-	if got := st.imgBump.Get(); got != 1 {
-		t.Fatalf("3 次就绪应合并为 1 次 bump: imgBump = %d, want 1", got)
+	if got := st.image.bump.Get(); got != 1 {
+		t.Fatalf("3 次就绪应合并为 1 次 bump: image.bump = %d, want 1", got)
 	}
-	if st.pendingImageBump != 0 {
-		t.Fatalf("触发后 pendingImageBump = %d, want 0", st.pendingImageBump)
+	if st.image.pendingBump != 0 {
+		t.Fatalf("触发后 image.pendingBump = %d, want 0", st.image.pendingBump)
 	}
 }
 
@@ -1582,13 +1588,14 @@ func TestImageBumpDebounced(t *testing.T) {
 // deleteKeysTestApp 启动带按键绑定与两条文本条目的测试面板（裸 ⌫ 与清空历史入口用例）。
 func deleteKeysTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, nil)
 		st.s.ShowFooter = false
 		st.s.MaxItems = 50 // refresh 按 MaxItems 拉列表，零值会导致 LIMIT 0 空列表
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目甲", Preview: "条目甲", Hash: "a", SourceApp: "com.example.editor"})
 		st.store.Record(&history.Item{Kind: history.KindText, Text: "条目乙", Preview: "条目乙", Hash: "b", SourceApp: "com.example.editor"})
 		st.bindKeys(cx)
@@ -1667,18 +1674,121 @@ func TestIgnoredSourceAddRemove(t *testing.T) {
 	}
 }
 
+// TestSettingsBumpScope（P7-8.1）：UI 结构/内容字段变化才 bump settingsSig 整树重建；后端行为字段仅 bump prefsSig。
+func TestSettingsBumpScope(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+	app.Post(func() { st.addIgnoredSourceApp("com.example.app") })
+	app.Settle()
+	if st.prefsSig.Get() != 2 {
+		t.Fatalf("后端字段落盘应 bump prefsSig 重建设置页, got %d", st.prefsSig.Get())
+	}
+	if st.settingsSig.Get() != 1 {
+		t.Fatalf("后端字段落盘不应触发主面板整树重建（settingsSig=%d）", st.settingsSig.Get())
+	}
+	// UI 结构字段（ShowFooter）：模拟生产 persistSettings 时序——盘上改值（内存 p.s 保持旧值）后 reloadSettings 比对出差异
+	app.Post(func() {
+		cur := settings.Load()
+		cur.ShowFooter = !cur.ShowFooter
+		if err := settings.Save(cur); err != nil {
+			t.Errorf("写盘失败: %v", err)
+		}
+		st.reloadSettings()
+	})
+	app.Settle()
+	if st.settingsSig.Get() != 2 {
+		t.Fatalf("UI 结构字段变化应触发主面板整树重建（settingsSig=%d）", st.settingsSig.Get())
+	}
+	if st.prefsSig.Get() != 3 {
+		t.Fatalf("reloadSettings 应同步 bump prefsSig, got %d", st.prefsSig.Get())
+	}
+}
+
+// TestMarkCopiedLightUpdate（P5-6.2）：markCopied 轻量更新——last_copy 移段头、copy_count 内存重排、first_copy 位置不变、置顶段内升段头。
+func TestMarkCopiedLightUpdate(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		st.s.SortBy = "last_copy"
+		st.s.MaxItems = 50
+		// 隔离库：OpenStore 会打开用户真实历史库，内容断言须用 TempDir 隔离库
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "甲", Preview: "甲", Hash: "c1", CreatedAt: 1000, UpdatedAt: 1000})
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "乙", Preview: "乙", Hash: "c2", CreatedAt: 2000, UpdatedAt: 2000})
+		st.store.Record(&history.Item{Kind: history.KindText, Text: "丙", Preview: "丙", Hash: "c3", CreatedAt: 3000, UpdatedAt: 3000})
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Post(func() { st.refresh() })
+	app.Settle()
+
+	// last_copy：复制列表第二项（乙）→ 移到列表头部，其余条目保持相对顺序后移
+	app.Post(func() {
+		second := st.items.Get()[1]
+		st.markCopied(second.ID)
+	})
+	app.Settle()
+	got := st.items.Get()
+	if got[0].Text != "乙" || got[1].Text != "丙" || got[2].Text != "甲" {
+		t.Fatalf("last_copy 应将复制条目移到头部: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+	if got[0].CopyCount != 2 {
+		t.Fatalf("复制次数应加一: %d", got[0].CopyCount)
+	}
+
+	// copy_count：切换模式后复制甲（cc→2）→ 内存重排（甲乙同次数，UpdatedAt 兜底甲在前）
+	app.Post(func() {
+		st.s.SortBy = "copy_count"
+		st.markCopied(got[2].ID)
+	})
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "甲" || got[1].Text != "乙" || got[2].Text != "丙" {
+		t.Fatalf("copy_count 模式应内存重排: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+
+	// first_copy：复制乙 → 按 CreatedAt 排序（复制不影响位置，乙仍在中间）
+	app.Post(func() {
+		st.s.SortBy = "first_copy"
+		st.markCopied(got[1].ID)
+	})
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "丙" || got[1].Text != "乙" || got[2].Text != "甲" {
+		t.Fatalf("first_copy 模式应按创建时间排序: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+	if got[1].CopyCount != 3 {
+		t.Fatalf("first_copy 模式应更新复制次数: %d", got[1].CopyCount)
+	}
+
+	// 置顶段内 last_copy：置顶乙和丙后复制丙 → 丙升到置顶段头部
+	app.Post(func() {
+		st.s.SortBy = "last_copy"
+		_ = st.store.TogglePin(st.items.Get()[1].ID) // 置顶丙
+		_ = st.store.TogglePin(st.items.Get()[0].ID) // 置顶乙
+		st.refresh()
+	})
+	app.Settle()
+	app.Post(func() { st.markCopied(st.items.Get()[1].ID) }) // 复制丙（置顶段第二位）
+	app.Settle()
+	got = st.items.Get()
+	if got[0].Text != "丙" || got[1].Text != "乙" || got[2].Text != "甲" {
+		t.Fatalf("置顶条目复制后应升到置顶段头部: %s %s %s", got[0].Text, got[1].Text, got[2].Text)
+	}
+}
+
 // ─── r132 ① 右键菜单 / ③ 多选批量 ───
 
 // revealTestApp 构造带一条文件条目的面板（右键菜单「在 Finder 中显示」用例）。
 func revealTestApp(t *testing.T) (*nsgotest.App, *PopupState) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	isolateUserConfigDir(t)
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newTestPopupState(cx, nil)
 		st.s.ShowFooter = false
 		st.s.MaxItems = 50
-		st.store = history.OpenStore(20)
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 20)
+		t.Cleanup(func() { st.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		st.store.Record(&history.Item{Kind: history.KindFile, Text: "/tmp/报告.txt", Files: []string{"/tmp/报告.txt"}, Preview: "报告.txt", Hash: "f1"})
 		st.bindKeys(cx)
 		return st.buildContent(cx)
@@ -1759,6 +1869,8 @@ func TestRowContextMenuBatchDelete(t *testing.T) {
 
 	app.Press("id:ctxBatchDelete")
 	app.Settle()
+	// Windows CI 上 Settle 可能不够（refresh 的 Post 回调时序），补一次确保 store 缓存刷新
+	app.Settle()
 
 	if left := len(st.store.ListMeta(10)); left != 0 {
 		t.Fatalf("批量删除应清空两条选中条目，剩 %d 条", left)
@@ -1775,6 +1887,7 @@ func TestRowContextMenuBatchPin(t *testing.T) {
 	app.Settle()
 	app.Press("id:ctxBatchPin")
 	app.Settle()
+	app.Settle() // Windows CI 时序兜底
 
 	for _, it := range st.store.ListMeta(10) {
 		if !it.Pinned {
@@ -1793,6 +1906,7 @@ func TestRowContextMenuBatchCopy(t *testing.T) {
 	app.Settle()
 	app.Press("id:ctxBatchCopy")
 	app.Settle()
+	app.Settle() // Windows CI 时序兜底
 
 	items := st.store.ListMeta(10)
 	if len(items) != 3 {
@@ -1811,6 +1925,10 @@ func TestRowContextMenuBatchCopySkipsNonText(t *testing.T) {
 		// 文件条目带 Text（文件名）：验证跳过按 Kind 判断而非 Text 是否为空
 		st.store.Record(&history.Item{Kind: history.KindFile, FilePath: "/tmp/设计稿.png", Text: "设计稿.png", Hash: "f"})
 		st.refresh()
+	})
+	app.Settle()
+	// 分两步：先刷新列表，再选择（确保 items.Get() 含新条目）
+	app.Post(func() {
 		sel := st.items.Get()
 		st.selector.Toggle(sel[0].ID)
 		st.selector.Toggle(sel[1].ID)
@@ -1822,6 +1940,7 @@ func TestRowContextMenuBatchCopySkipsNonText(t *testing.T) {
 	app.Settle()
 	app.Press("id:ctxBatchCopy")
 	app.Settle()
+	app.Settle() // Windows CI 时序兜底
 
 	items := st.store.ListMeta(10)
 	if len(items) != 4 {
@@ -1850,7 +1969,7 @@ func TestRowContextMenuQueueAdd(t *testing.T) {
 
 	app.Press("id:ctxQueueAdd")
 	app.Settle()
-	if len(st.queue) != 1 {
-		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue))
+	if len(st.queue.items) != 1 {
+		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue.items))
 	}
 }

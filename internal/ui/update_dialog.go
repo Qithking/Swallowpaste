@@ -4,6 +4,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -59,49 +60,41 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 }
 
 // ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
-// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号。
+// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号（P7-8.3：使用 auxiliaryWindow 管理 scope）。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
-	if p.updateDialog == nil {
-		if p.updDlgScope != nil {
-			p.updDlgScope.Dispose()
-		}
-		p.updDlgScope = p.cx.Child()
-		p.updateDialog = newUpdateDialogState(p.updDlgScope, info)
-		p.updateDialogSig.Set(true)
+	if p.update.dialog == nil {
+		p.update.aw.dispose() // 释放上轮残留作用域
+		p.update.aw.scope = p.cx.Child()
+		p.update.dialog = newUpdateDialogState(p.update.aw.scope, info)
+		p.update.sig.Set(true)
 	}
-	return p.updateDialog
+	return p.update.dialog
 }
 
 // releaseUpdateDialog 清理更新窗口状态并释放信号作用域（abortDownload 须在置 nil 前调用，r98）。
-// 递增代次使旧窗口下载 goroutine 的过期回调失效。
+// 递增代次使旧窗口下载 goroutine 的过期回调失效（P7-8.3：使用 auxiliaryWindow 释放作用域）。
 func (p *PopupState) releaseUpdateDialog() {
 	p.abortDownload()
-	p.updateDialogGen++
-	if p.updDlgScope != nil {
-		p.updDlgScope.Dispose()
-		p.updDlgScope = nil
-	}
-	p.updateDialog = nil
-	p.updateWin = nil
-	p.updateDialogSig.Set(false)
+	p.update.gen++
+	p.update.aw.dispose()
+	p.update.dialog = nil
+	p.update.sig.Set(false)
 }
 
-// openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口。
+// openUpdateDialog 打开更新窗口：已有窗口时前置复用，否则创建独立窗口（P7-8.3：使用 auxiliaryWindow 管理生命周期）。
 func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
-	if showFront(p.updateWin) {
+	if p.update.aw.showFront() {
 		return
 	}
 	p.ensureUpdateDialog(info)
 	// winH 初始为 OpenWindow 的 Height（内容区高），resizeUpdateWin 用 Frame.Height - winH 实测 chrome（r120）
-	p.updateDialog.winH = updateWinMaxH
-	p.updateWin = desktop.OpenWindow(p.cx, desktop.WindowOptions{
+	p.update.dialog.winH = updateWinMaxH
+	p.update.aw.openWithScope(p.update.aw.scope, desktop.WindowOptions{
 		Title:       "软件更新",
 		Width:       440,
 		Height:      updateWinMaxH, // 初始用上限高，OnLayout 回填后立即收紧
 		Constraints: core.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
-	}, p.buildUpdateWindowContent)
-	// 用户点标题栏关闭：取消下载、释放信号作用域并清理状态（与 closeUpdateDialog 同口径）
-	p.updateWin.OnClosing(p.cx, func(*core.WindowClosing) {
+	}, p.buildUpdateWindowContent, func() {
 		p.releaseUpdateDialog()
 	})
 }
@@ -111,14 +104,14 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 // 窗口最高 400。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
 // cx 必须是更新窗口内容作用域：Frame/SetWindowFrame 操作该作用域对应的窗口。
 func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
-	if p.updateDialog == nil || h <= 0 {
+	if p.update.dialog == nil || h <= 0 {
 		return
 	}
 	// 钳制到设计上限：长说明由说明区 MaxHeight + 内部滚动承载
 	if h > updateWinMaxH {
 		h = updateWinMaxH
 	}
-	ud := p.updateDialog
+	ud := p.update.dialog
 	if ud.winH == h {
 		return
 	}
@@ -137,10 +130,10 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 
 // closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件、释放信号作用域）。
 func (p *PopupState) closeUpdateDialog() {
-	if p.updateWin != nil {
-		w := p.updateWin
+	if p.update.aw.isOpen() {
+		w := p.update.aw.win
 		p.releaseUpdateDialog()
-		w.Close() // 触发 OnClosing，releaseUpdateDialog 幂等
+		w.Close() // Close 直接关窗不问 OnClosing，幂等由先行 releaseUpdateDialog 保证
 		return
 	}
 	// 窗口尚未建立（如测试环境）：仅清理状态
@@ -149,10 +142,10 @@ func (p *PopupState) closeUpdateDialog() {
 
 // abortDownload 取消进行中的下载并清理临时文件（主循环调用）。
 func (p *PopupState) abortDownload() {
-	if p.updateDialog == nil {
+	if p.update.dialog == nil {
 		return
 	}
-	ud := p.updateDialog
+	ud := p.update.dialog
 	if ud.cancel != nil {
 		ud.cancel() // 下载 goroutine 收到取消后自行退出（结果回调按 ctx 取消忽略）
 		ud.cancel = nil
@@ -165,10 +158,10 @@ func (p *PopupState) abortDownload() {
 
 // startDownload 开始下载安装包（phaseIdle/phaseError 时可触发）。防重入：已有下载进行中时直接返回。
 func (p *PopupState) startDownload() {
-	if p.updateDialog == nil || p.updater == nil || p.updater.Downloader == nil {
+	if p.update.dialog == nil || p.updater == nil || p.updater.Downloader == nil {
 		return
 	}
-	ud := p.updateDialog
+	ud := p.update.dialog
 	// 防重入：已有下载进行中时拒绝
 	if ud.cancel != nil {
 		return
@@ -179,7 +172,7 @@ func (p *PopupState) startDownload() {
 	ud.progress.Set(0)
 	ud.progText.Set("准备下载…")
 	ud.errMsg.Set("")
-	gen := p.updateDialogGen
+	gen := p.update.gen
 
 	// 节流：进度回调高频触发，约 100ms 或到达 100% 才提交一次 UI 更新
 	var lastPost time.Time
@@ -208,7 +201,7 @@ func (p *PopupState) startDownload() {
 		})
 		p.cx.Post(func() {
 			// 窗口已重建/关闭（代次变化）：丢弃旧窗口的结果回调
-			if gen != p.updateDialogGen {
+			if gen != p.update.gen {
 				return
 			}
 			// 用户已取消：abortDownload 已切回 phaseIdle 并清理，此处不动状态
@@ -231,11 +224,11 @@ func (p *PopupState) startDownload() {
 
 // cancelDownload 取消下载：中断下载、清半成品并回到「更新」按钮状态（窗口保留）。
 func (p *PopupState) cancelDownload() {
-	if p.updateDialog == nil {
+	if p.update.dialog == nil {
 		return
 	}
 	p.abortDownload()
-	ud := p.updateDialog
+	ud := p.update.dialog
 	ud.phase.Set(phaseIdle)
 	ud.progress.Set(0)
 	ud.progText.Set("")
@@ -244,10 +237,10 @@ func (p *PopupState) cancelDownload() {
 
 // installAndRestart 执行安装并重启。
 func (p *PopupState) installAndRestart() {
-	if p.updateDialog == nil || p.updater == nil {
+	if p.update.dialog == nil || p.updater == nil {
 		return
 	}
-	ud := p.updateDialog
+	ud := p.update.dialog
 	// 主循环内先取临时文件路径，goroutine 不再直接访问 ud.tmpFile
 	tmpPath := ud.tmpFile
 	ud.phase.Set(phaseInstalling)
@@ -271,18 +264,20 @@ func (p *PopupState) installAndRestart() {
 			ud.tmpFile = ""
 			// 重启
 			if p.updater.Restarter != nil {
-				_ = p.updater.Restarter.Restart()
+				if err := p.updater.Restarter.Restart(); err != nil {
+					log.Printf("[updater] 重启接力失败（磁盘可能已是新版，用户需手动打开）: %v", err)
+				}
 			}
 			p.quitCleanup()
 			p.CloseStore()
-			desktop.RequestQuit(p.cx)
+			p.deps.RequestQuit(p.cx)
 		})
 	}()
 }
 
 // retryDownload 重新下载（出错后重试）。
 func (p *PopupState) retryDownload() {
-	if p.updateDialog == nil {
+	if p.update.dialog == nil {
 		return
 	}
 	p.startDownload()
@@ -291,17 +286,17 @@ func (p *PopupState) retryDownload() {
 // buildUpdateWindowContent 更新窗口内容：Dynamic 跟踪窗口状态建立信号与阶段/进度信号响应式渲染。
 func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		p.updateDialogSig.Get()
+		p.update.sig.Get()
 		return p.buildUpdateBody(cx)
 	})
 }
 
 // buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
 func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
-	if p.updateDialog == nil {
+	if p.update.dialog == nil {
 		return core.View{}
 	}
-	ud := p.updateDialog
+	ud := p.update.dialog
 	phase := ud.phase.Get()
 
 	// 版本信息行

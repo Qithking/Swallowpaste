@@ -83,6 +83,11 @@ jobs:
         shell: bash
         run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
 
+      - name: Run tests
+        # 平台测试补齐（P6-9.2）：windows tag 的平台测试在本 job 执行，失败即中止构建
+        shell: bash
+        run: go test ./... -count=1
+
       - name: Resolve version
         id: ver
         shell: bash
@@ -190,6 +195,10 @@ jobs:
       - name: Install nsgo CLI
         run: go install github.com/nsgo-dev/nsgo/cmd/nsgo@${NSGO_VERSION}
 
+      - name: Run tests
+        # 平台测试补齐（P6-9.2）：linux tag 的平台测试在本 job 执行，失败即中止构建
+        run: go test ./... -count=1
+
       - name: Resolve version
         id: ver
         run: |
@@ -236,8 +245,18 @@ jobs:
 
       - name: Build release body
         run: |
-          # --merged 限定只取当前 tag 可达的历史正式 tag：重发旧版本时不会取到更新的 tag
-          PREV=$(git tag --sort=-version:refname --merged "$GITHUB_REF_NAME" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          # --merged 限定只取当前 tag 可达的历史 tag：重发旧版本时不会取到更新的 tag
+          # 测试版基线：同一 beta 系列的上一个 tag（如 v0.1.16-beta.5 → beta.6）；
+          # 系列首个回退上一个正式版；正式版发布基线为上一个正式版
+          if [[ "$GITHUB_REF_NAME" == *-beta.* ]]; then
+            BASE="${GITHUB_REF_NAME%-beta.*}"; BASE="${BASE//./\\.}"
+            PREV=$(git tag --sort=-version:refname --merged "$GITHUB_REF_NAME" | grep -E "^${BASE}-beta\.[0-9]+$" | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          else
+            PREV=""
+          fi
+          if [ -z "$PREV" ]; then
+            PREV=$(git tag --sort=-version:refname --merged "$GITHUB_REF_NAME" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${GITHUB_REF_NAME}$" | head -1)
+          fi
           {
             if [ -n "$PREV" ]; then
               echo "## 本次发布变化（$PREV → $GITHUB_REF_NAME）"

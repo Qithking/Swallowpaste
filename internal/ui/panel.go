@@ -90,7 +90,7 @@ func (pp *PopupPanel) showAligned() {
 func (p *PopupState) showAligned() {
 	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
 	// 上轮内存的回收延迟到这次打开执行
-	p.imgCache.Clear()
+	p.image.cache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
@@ -111,16 +111,38 @@ func (p *PopupState) showAligned() {
 	if p.expandTop != nil {
 		p.expandTop.Set(place == core.PlaceTop)
 	}
+	// 纵向贴边语义下留白会把卡片推开，锚点同量外移抵消；横向居中自动抵消不补（见 shadowAnchorAdjust）
+	if p.panelEdgeShadow() {
+		anchor = shadowAnchorAdjust(anchor, place)
+	}
 	if p.panel == nil {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
 	if p.panel.Visible() {
+		// MoveTo/ShowAt 的 error 在此上下文无法恢复（面板已创建，位置计算失败无替代方案），安全忽略
 		_ = p.panel.MoveTo(anchor, place)
 	} else {
 		_ = p.panel.ShowAt(anchor, place)
 	}
 	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
+	// 面板原生窗口句柄：面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取
+	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
+	// 窗口级材质的圆角补设：nsgo 首次渲染会重建 contentView 的 backing layer，
+	// 早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次。
+	p.ensurePanelWindowShape(0)
+}
+
+// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，
+// 早于该时刻设置的圆角会落在旧 layer 上被丢弃，故按帧连续补设若干次（AfterFunc(0) 为下一帧）。
+func (p *PopupState) ensurePanelWindowShape(attempt int) {
+	if p.nativeWindow == 0 {
+		return
+	}
+	applyPanelWindowShape(p.nativeWindow)
+	if attempt < 12 {
+		p.cx.AfterFunc(0, func() { p.ensurePanelWindowShape(attempt + 1) })
+	}
 }
 
 // scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，
@@ -140,6 +162,11 @@ func (p *PopupState) scrollToTop(cx *core.Scope) {
 // setAlignRight 判断面板对齐方向：面板须完整落在图标所在屏幕可见区内——左对齐优先，仅一侧放得下选该侧，两侧都溢出取最坏溢出量较小的一侧。
 func (p *PopupState) setAlignRight(icon core.Bounds) {
 	panelW, extend := p.panelMetrics()
+	// 阴影平台上整窗比卡片宽 2pad：落屏判定按整窗口径，避免阴影被屏幕边缘裁掉
+	pad := 0.0
+	if p.panelEdgeShadow() {
+		pad = panelShadowPad
+	}
 	displays := p.cx.Env().Displays()
 	iconX := float64(icon.Origin.X)
 	iconW := float64(icon.Size.Width)
@@ -150,11 +177,11 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 		// 图标在此屏幕范围内
 		if iconX >= screenLeft && iconX < screenRight {
 			// 左对齐两侧溢出量（>0 表示超出屏幕边界）
-			leftOver := screenLeft - (iconX - extend)
-			rightOver := (iconX - extend) + panelW - screenRight
+			leftOver := screenLeft - (iconX - extend - pad)
+			rightOver := (iconX - extend) + panelW + 2*pad - screenRight
 			// 右对齐两侧溢出量（面板右缘 = iconX+iconW+extend）
-			rLeftOver := screenLeft - (iconX + iconW + extend - panelW)
-			rRightOver := (iconX + iconW + extend) - screenRight
+			rLeftOver := screenLeft - (iconX + iconW + extend - panelW - 2*pad)
+			rRightOver := (iconX + iconW + extend + pad) - screenRight
 			switch {
 			case leftOver <= 0 && rightOver <= 0:
 				p.alignRight.Set(false) // 左对齐完整可见：优先左对齐
@@ -178,6 +205,17 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 		return float64(p.s.PopupWidth) + previewWidthPt, previewWidthPt
 	}
 	return float64(p.s.PopupWidth), 0
+}
+
+// shadowAnchorAdjust 纵向锚点补偿：FitContent 保贴附边，留白把卡片推开 pad 需沿贴附边同量外移锚点；横向面板在锚点内居中，窗口加宽对称外扩自抵消不补。
+func shadowAnchorAdjust(a core.Bounds, place core.Placement) core.Bounds {
+	pad := core.Points(panelShadowPad)
+	if place == core.PlaceTop {
+		a.Origin.Y += pad
+	} else {
+		a.Origin.Y -= pad
+	}
+	return a
 }
 
 // togglePreview 切换预览面板并按切换后的宽度重摆锚点：preview.Set 触发 buildContent Dynamic 重建（引擎提交阶段处理 → fitPanel 以新宽度 refit），showAligned 同步 MoveTo 更新锚点。
@@ -301,13 +339,13 @@ func (p *PopupState) onPanelHidden() {
 // hideCleanup 面板隐藏后的内存回收：置预载取消标记（r103 H1 防存活预载循环重填）→ 清空 Go 侧图片缓存 → 驱逐平台侧缓存 → 强制 GC。
 func (p *PopupState) hideCleanup() {
 	p.preloadStop.Store(true)
-	p.imageBumpGen++
-	p.pendingImageBump = 0
-	if p.imageBumpTimer != nil {
-		p.imageBumpTimer.Stop()
-		p.imageBumpTimer = nil
+	p.image.bumpGen++
+	p.image.pendingBump = 0
+	if p.image.bumpTimer != nil {
+		p.image.bumpTimer.Stop()
+		p.image.bumpTimer = nil
 	}
-	p.imgCache.Clear()
+	p.image.cache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 }
@@ -355,14 +393,14 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			switch e.Phase {
 			case core.GestureBegan:
 				// 方向 + 起点快照：expandTop 为 nil（测试环境）按向下展开处理
-				p.dragPlaceTop = p.expandTop != nil && p.expandTop.Get()
-				p.dragStartH = p.panelH.Get()
-				p.dragStartPage = p.dragY(e)
+				p.drag.placeTop = p.expandTop != nil && p.expandTop.Get()
+				p.drag.startH = p.panelH.Get()
+				p.drag.startPage = p.dragY(e)
 				// 重置节流：新会话首个 Changed 立即生效
-				p.drag.last = time.Time{}
+				p.drag.throttle.last = time.Time{}
 			case core.GestureChanged:
 				// 目标高度 = 起始高度 + 参照增量（见 dragDeltaY），节流放行才 Set，间隔内的中间值由下次放行或 Ended 补上
-				if p.drag.fire(time.Now()) {
+				if p.drag.throttle.fire(time.Now()) {
 					p.panelH.Set(p.targetH(e))
 				}
 			case core.GestureEnded:
@@ -387,23 +425,23 @@ func (p *PopupState) buildResizeHandle() core.Node {
 // dragY 当前手势事件的稳定参照坐标：锚定「手势起点时的窗口顶边」（顶边不随高度移动的虚拟参照系）。
 func (p *PopupState) dragY(e core.PanEvent) float64 {
 	y := float64(e.PagePosition.Y)
-	if p.dragPlaceTop {
-		return y - (p.panelH.Get() - p.dragStartH)
+	if p.drag.placeTop {
+		return y - (p.panelH.Get() - p.drag.startH)
 	}
 	return y
 }
 
 // dragDeltaY 本次事件相对手势起点的目标高度增量：PlaceBottom 下拖为正→变高；PlaceTop 上拖为正→变高。
 func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
-	if p.dragPlaceTop {
-		return p.dragStartPage - p.dragY(e)
+	if p.drag.placeTop {
+		return p.drag.startPage - p.dragY(e)
 	}
-	return p.dragY(e) - p.dragStartPage
+	return p.dragY(e) - p.drag.startPage
 }
 
 // targetH 本次事件的目标高度：起点高度 + 增量，钳制到面板高度上下限。
 func (p *PopupState) targetH(e core.PanEvent) float64 {
-	return clampPanelH(p.dragStartH + p.dragDeltaY(e))
+	return clampPanelH(p.drag.startH + p.dragDeltaY(e))
 }
 
 // fallbackAnchorBounds 返回主显示器可见区域右上角的 1×1 锚点矩形（托盘图标通常位于主屏右上角），面板沿锚点下方展开，平台自动 clamp 进可见区域；无显示器信息时返回零值。

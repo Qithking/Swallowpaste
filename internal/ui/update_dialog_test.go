@@ -113,23 +113,25 @@ func (m *mockRestarter) Restart() error {
 func newUpdateTestPopupState(cx *core.Scope) *PopupState {
 	s := settings.Settings{ShowAppIcons: false, PopupWidth: 350}
 	return &PopupState{
-		cx:              cx,
-		selector:        base.NewSelection(cx, false),
-		s:               s,
-		settingsSig:     core.NewSignal(cx, 1),
-		panelH:          core.NewSignal(cx, clampPanelH(s.PopupHeight)),
-		panelNowH:       core.NewSignal[float64](cx, 0),
-		items:           core.NewSignalFunc(cx, []history.Item{}, nil),
-		search:          core.NewSignal(cx, ""),
-		hint:            core.NewSignal(cx, ""),
-		preview:         core.NewSignal(cx, false),
-		alignRight:      core.NewSignal(cx, false),
-		iconReady:       core.NewSignal(cx, false),
-		iconBump:        core.NewSignal(cx, 0),
-		imgBump:         core.NewSignal(cx, 0),
-		imgCache:        newImageCache(imageCacheMax),
-		updResult:       core.NewSignal(cx, updateResult{}),
-		updateDialogSig: core.NewSignal(cx, false),
+		cx:            cx,
+		selector:      base.NewSelection(cx, false),
+		s:             s,
+		settingsSig:   core.NewSignal(cx, 1),
+		prefsSig:      core.NewSignal(cx, 1), // P7-8.1
+		appearanceSig: core.NewSignal(cx, 1), // P7-8.1
+		panelH:        core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+		panelNowH:     core.NewSignal[float64](cx, 0),
+		items:         core.NewSignalFunc(cx, []history.Item{}, nil),
+		search:        core.NewSignal(cx, ""),
+		hint:          core.NewSignal(cx, ""),
+		preview:       core.NewSignal(cx, false),
+		alignRight:    core.NewSignal(cx, false),
+		iconReady:     core.NewSignal(cx, false),
+		iconBump:      core.NewSignal(cx, 0),
+		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)},
+		updResult:     core.NewSignal(cx, updateResult{}),
+		update:        popupUpdateState{sig: core.NewSignal(cx, false)},
+		deps:          &mockPlatformDeps{}, // P7-8.4：测试注入 mock 平台依赖
 	}
 }
 
@@ -202,8 +204,8 @@ func TestUpdateDialogAppears(t *testing.T) {
 	if !app.Exists("text:发现新版本 v0.1.3") {
 		t.Fatal("更新窗口应显示版本号")
 	}
-	if st.updateDialog.phase.Get() != phaseIdle {
-		t.Fatalf("默认不自动下载，应处于 phaseIdle, got %v", st.updateDialog.phase.Get())
+	if st.update.dialog.phase.Get() != phaseIdle {
+		t.Fatalf("默认不自动下载，应处于 phaseIdle, got %v", st.update.dialog.phase.Get())
 	}
 	if !app.Exists("text:更新") {
 		t.Fatal("默认应显示「更新」按钮")
@@ -224,7 +226,9 @@ func TestUpdateDialogStartButton(t *testing.T) {
 	app, st := startUpdateTestApp(t, dl, nil, nil)
 
 	app.Press("id:updateStart")
-	settleFor(app, func() bool { return st.updateDialog.phase.Get() == phaseReady })
+	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseReady })
+	// settleFor 达成条件即返回，phaseReady 的 UI 帧可能尚未重建（CI 时序），补一次 Settle
+	app.Settle()
 
 	dl.mu.Lock()
 	calls := dl.calls
@@ -262,7 +266,7 @@ func TestCancelDownload(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("点击「更新」后应开始下载")
 	}
-	settleFor(app, func() bool { return st.updateDialog.phase.Get() == phaseDownloading })
+	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseDownloading })
 
 	// 点击「取消」：下载 goroutine 应退出，状态回到 phaseIdle
 	app.Press("id:cancelDownload")
@@ -271,14 +275,14 @@ func TestCancelDownload(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("取消后下载应真正中断")
 	}
-	settleFor(app, func() bool { return st.updateDialog.phase.Get() == phaseIdle })
+	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseIdle })
 	if !app.Exists("text:更新") {
 		t.Fatal("取消后应回到「更新」按钮")
 	}
 
 	// 取消后可重新发起下载
 	app.Press("id:updateStart")
-	settleFor(app, func() bool { return st.updateDialog.phase.Get() == phaseDownloading })
+	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseDownloading })
 }
 
 // TestUpdateDialogClosesAndCleans 关闭更新窗口后状态应清理（内容移除、state 置 nil）。
@@ -294,7 +298,7 @@ func TestUpdateDialogClosesAndCleans(t *testing.T) {
 	if app.Exists("text:发现新版本 v0.1.3") {
 		t.Fatal("关闭后更新窗口内容应移除")
 	}
-	if st.updateDialog != nil {
+	if st.update.dialog != nil {
 		t.Fatal("关闭后应清理更新窗口状态")
 	}
 }
@@ -307,7 +311,7 @@ func TestUpdateWinHeightFollowsContent(t *testing.T) {
 
 	// 更新窗口随测试应用启动已打开
 	app.Settle()
-	ud := st.updateDialog
+	ud := st.update.dialog
 	if ud == nil {
 		t.Fatal("更新窗口未打开")
 	}
@@ -319,7 +323,7 @@ func TestUpdateWinHeightFollowsContent(t *testing.T) {
 	// 关闭窗口：状态清理正常
 	app.Post(func() { st.closeUpdateDialog() })
 	app.Settle()
-	if st.updateDialog != nil {
+	if st.update.dialog != nil {
 		t.Fatal("关闭后应清理更新窗口状态")
 	}
 }
@@ -369,8 +373,8 @@ func TestInstallAndRestart(t *testing.T) {
 
 	// phaseIdle：点「更新」开始下载
 	app.Press("id:updateStart")
-	settleFor(app, func() bool { return st.updateDialog.phase.Get() == phaseReady })
-	if st.updateDialog.tmpFile == "" {
+	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseReady })
+	if st.update.dialog.tmpFile == "" {
 		t.Fatal("下载完成后应记录临时文件路径")
 	}
 
@@ -396,10 +400,10 @@ func TestInstallAndRestart(t *testing.T) {
 		t.Fatal("应调用 Restarter.Restart")
 	}
 	// 清理在 Post（引擎线程）内执行：Settle 后应已生效
-	if st.updateDialog.tmpFile != "" {
+	if st.update.dialog.tmpFile != "" {
 		t.Fatal("安装成功后应在引擎线程清理临时文件路径")
 	}
-	if st.updateDialog.phase.Get() != phaseInstalling {
-		t.Fatalf("安装中应停留在 phaseInstalling, got %v", st.updateDialog.phase.Get())
+	if st.update.dialog.phase.Get() != phaseInstalling {
+		t.Fatalf("安装中应停留在 phaseInstalling, got %v", st.update.dialog.phase.Get())
 	}
 }

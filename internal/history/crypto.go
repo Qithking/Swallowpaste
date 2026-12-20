@@ -63,6 +63,9 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
+// loadKeyFn 密钥加载入口（var 化便于测试模拟「密钥不可用」降级分支）；生产默认 loadOrCreateKey。
+var loadKeyFn = loadOrCreateKey
+
 // loadOrCreateKey 取回（或首次生成）32 字节数据库密钥：优先系统密码管理，不可用回退 0600 密钥文件；两者都失败返回 nil（调用方降级内存库不落明文）。
 func loadOrCreateKey() []byte {
 	// 测试环境（含无头 CI）不触碰系统密码管理：SecItemAdd 会弹授权框在无头环境永久阻塞，用进程内共享一次性密钥。
