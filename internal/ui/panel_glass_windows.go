@@ -68,14 +68,9 @@ func applyPanelWindowShape(h panelWindowHandle) {
 	procDwmSetWindowAttribute.Call(h, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
 }
 
-// 衬底 alpha 平台系数：Windows 11 22H2+ 由 DWM Acrylic 提供模糊与色调，衬底只压薄薄一层色；
-// 更早版本无 DWM 材质能力，纯半透明衬底独自承担可辨识度与文字对比度，系数提高。
-func panelTintScale() float32 {
-	if panelHasAcrylic() {
-		return 1.0
-	}
-	return 1.4
-}
+// 衬底 alpha 平台系数：Windows 各版本统一 1.0 —— 透明度完全跟随用户设置。
+// 曾有 1.4 放大系数，但设置值 ≥0.72 时乘后超过 1 被钳制成完全不透明，吞噬了设置空间。
+func panelTintScale() float32 { return 1.0 }
 
 // panelHasAcrylic 报告 DWM 原生材质（Acrylic）可用：需 Windows 11 22H2（build 22621）起。
 func panelHasAcrylic() bool {

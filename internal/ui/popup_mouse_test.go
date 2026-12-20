@@ -39,7 +39,7 @@ func TestPanelOpacityOutOfRange(t *testing.T) {
 }
 
 // TestPanelTintFollowsOpacity 验证衬底 alpha 随「主界面透明度」设置单调不减、且不低于设置值。
-// 衬底 alpha 叠加平台系数（macOS 1.0 / Windows 1.0-1.4 / Linux 2.2），且无透明能力时强制不透明，
+// 衬底 alpha 叠加平台系数（macOS 1.0 / Windows 1.0 / Linux 2.2），且无透明能力时强制不透明，
 // 故只断言区间与单调性，不写死具体值，保证三平台 CI 一致。
 func TestPanelTintFollowsOpacity(t *testing.T) {
 	st, _ := newMouseTestPopup(t)
