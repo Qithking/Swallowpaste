@@ -111,6 +111,10 @@ func (p *PopupState) showAligned() {
 	if p.expandTop != nil {
 		p.expandTop.Set(place == core.PlaceTop)
 	}
+	// 阴影留白会让卡片视觉边缘离开锚点一个 pad，锚点同量外扩抵消（仅启用四边阴影的平台）
+	if p.panelEdgeShadow() {
+		anchor = shadowAnchorAdjust(anchor, place, p.alignRight.Get())
+	}
 	if p.panel == nil {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
@@ -196,6 +200,24 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 		return float64(p.s.PopupWidth) + previewWidthPt, previewWidthPt
 	}
 	return float64(p.s.PopupWidth), 0
+}
+
+// shadowAnchorAdjust 锚点沿面板贴附边外扩 panelShadowPad，抵消阴影留白对卡片视觉位置的推移：
+// PlaceBottom 面板顶边贴附（锚点整体上移），PlaceTop 底边贴附（锚点顶边上移、面板向下让不出，改 Origin.Y 增大）；
+// 横向左对齐推左缘、右对齐扩右缘。
+func shadowAnchorAdjust(a core.Bounds, place core.Placement, alignRight bool) core.Bounds {
+	pad := core.Points(panelShadowPad)
+	if place == core.PlaceTop {
+		a.Origin.Y += pad
+	} else {
+		a.Origin.Y -= pad
+	}
+	if alignRight {
+		a.Size.Width += pad
+	} else {
+		a.Origin.X -= pad
+	}
+	return a
 }
 
 // togglePreview 切换预览面板并按切换后的宽度重摆锚点：preview.Set 触发 buildContent Dynamic 重建（引擎提交阶段处理 → fitPanel 以新宽度 refit），showAligned 同步 MoveTo 更新锚点。

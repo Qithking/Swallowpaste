@@ -33,3 +33,6 @@ func panelTintScale() float32 { return 2.2 }
 func panelTintOpaqueFallback(cx *core.Scope) bool {
 	return !desktop.Capabilities(cx).Transparent
 }
+
+// panelHasEdgeShadow：Linux 视图级 backdrop 模糊已具磨砂观感，不加四边阴影。
+func panelHasEdgeShadow() bool { return false }

@@ -67,3 +67,6 @@ func panelTintScale() float32 { return 1.0 }
 
 // panelTintOpaqueFallback：macOS 面板永远可透明（AppKit 原生支持），无需因能力缺失降级为不透明。
 func panelTintOpaqueFallback(cx *core.Scope) bool { return false }
+
+// panelHasEdgeShadow：macOS 有系统材质毛玻璃，窗口阴影由系统提供，无需自绘四边阴影。
+func panelHasEdgeShadow() bool { return false }

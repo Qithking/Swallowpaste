@@ -391,11 +391,11 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		return state.buildContent(cx)
 	}
 
-	// Width/Height 是 FitContent 的尺寸上限：预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和否则预览开被钳回挤压主界面；Height 传 panelMaxH 宽松上限（不引用启动快照，运行时高度由内容根 MaxHeight/panelH 信号驱动）。
+	// Width/Height 是 FitContent 的尺寸上限：预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和否则预览开被钳回挤压主界面；Height 传 panelMaxH 宽松上限（不引用启动快照，运行时高度由内容根 MaxHeight/panelH 信号驱动）。两者另加阴影边距（panelShadowPad×2），无边距上限会挤掉阴影留白。
 	// Material 必须在面板创建时指定：Windows 的 DWM backdrop 需窗口创建即带材质，之后无法再变透明。
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
-		Width:       core.Points(s.PopupWidth + previewWidthPt),
-		Height:      core.Points(panelMaxH),
+		Width:       core.Points(s.PopupWidth + previewWidthPt + 2*panelShadowPad),
+		Height:      core.Points(panelMaxH + 2*panelShadowPad),
 		FitContent:  true,
 		Transparent: true,
 		HideOnBlur:  true,
@@ -459,6 +459,12 @@ func (p *PopupState) panelOpacity() float32 {
 		v = 0.35
 	}
 	return float32(v)
+}
+
+// panelEdgeShadow 报告面板是否需自绘四边外阴影：无磨砂材质平台（Win10 系）衬底与桌面难区分边界；
+// 窗口不可透明时阴影无边距可画（外层留白反而露底），故仅在支持透明时启用。
+func (p *PopupState) panelEdgeShadow() bool {
+	return panelHasEdgeShadow() && !panelTintOpaqueFallback(p.cx)
 }
 
 // panelTint 面板衬底色：叠加在毛玻璃上让列表区域更有实体感；
@@ -540,7 +546,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 		// macOS 走 NSVisualEffectView material（behindWindow 模糊桌面），Windows/Linux 走视图级 BackdropFilters 模糊窗口内内容。
 		// panelTint 叠在毛玻璃上压色，alpha 含平台系数，保证文字对比度。
 		glassMaterial, glassFilters := panelGlassStyle()
-		return core.View{
+		card := core.View{
 			Style: core.Style{
 				Direction:        core.Column,
 				FlexGrow:         1,
@@ -557,6 +563,18 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			// 实测面板内容高回填 panelNowH（预览列 MaxHeight 与预览图片高度自适应的数据源）；OnLayout 仅在移动/改尺寸后触发，同值 Set 去重不形成反馈环
 			OnLayout: func(b core.Bounds) { p.panelNowH.Set(float64(b.Size.Height)) },
 			Children: []core.Node{mainColumn, previewBranch},
+		}
+		if !p.panelEdgeShadow() {
+			return card
+		}
+		// 无磨砂材质：卡片外让出透明边距画双层外阴影（近层定形、远层扩散），区分面板与桌面边界
+		card.Style.Shadows = []core.BoxShadow{
+			{Offset: core.Point{Y: 2}, Blur: 4, Color: core.RGBA(0x000000, 0.30)},
+			{Offset: core.Point{Y: 5}, Blur: 12, Color: core.RGBA(0x000000, 0.25)},
+		}
+		return core.View{
+			Style:    core.Style{Direction: core.Column, Padding: core.Symmetric(panelShadowPad, panelShadowPad)},
+			Children: []core.Node{card},
 		}
 	})
 }

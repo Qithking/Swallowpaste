@@ -77,6 +77,9 @@ func panelHasAcrylic() bool {
 	return windowsBuild() >= dwmBackdropBuild
 }
 
+// panelHasEdgeShadow：Win11 22H2+ 由 Acrylic 材质自带边界感；更早版本纯半透明衬底与背景难区分，四边加阴影。
+func panelHasEdgeShadow() bool { return !panelHasAcrylic() }
+
 // panelTintOpaqueFallback：Windows 需 DirectComposition 才支持透明窗口，不支持时衬底退化为不透明。
 func panelTintOpaqueFallback(cx *core.Scope) bool {
 	return !desktop.Capabilities(cx).Transparent

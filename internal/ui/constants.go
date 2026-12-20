@@ -11,6 +11,10 @@ const panelMinH = 240
 // panelMaxH 面板最大高度（pt）：与 OpenPanel 的 Height 宽松上限一致，超出时由内容区滚动。
 const panelMaxH = 1000
 
+// panelShadowPad 无材质面板的四周阴影留白（pt）：透明窗口阴影只能画在 bounds 内，
+// 卡片外需让出≥远层阴影扩散范围（offset 5 + blur/2 6 = 11）的边距，取 12。
+const panelShadowPad = 12
+
 // ─── 剪贴板轮询 ───
 
 // skipNextPollWindow 「点击复制自写内容」的跳过窗口：1 秒足够覆盖写入到系统通知传播延迟，
