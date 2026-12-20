@@ -981,6 +981,72 @@ set_dmg_icon() {
     rm -rf "$tmpdir" 2>/dev/null || true
 }
 
+# ─── Windows 安装器打包 ───
+# 用 NSIS 标准向导打安装器（packaging/windows-setup.nsi），与 CI（release.yml）口径一致：
+#   nsgo build -skip-installers windows -target windows_x64,windows_arm64
+#   → makensis -DAPPVERSION/FILEVERSION/EXEFILE/APPICON/OUTFILE → setup.exe + sha256
+#
+# 与 CI 的差异：CI 在 Windows 上跑，路径须经 cygpath 转 Windows 格式（MSYS 不转 POSIX 路径）；
+# 本地在 macOS 上跑，makensis 直接吃 POSIX 绝对路径即可。
+# NSIS 的相对路径以**脚本所在目录**为基准，故所有路径一律传绝对路径。
+make_windows_installers() {
+    local root="$1" version_in="$2"
+    local arch nsis icon nsi
+    # 产物目录名用无 v 前缀的版本号（nsgo build 的口径）：swallowpaste-0.1.2-windows_x64
+    local version="${version_in#v}"
+    nsis="$(command -v makensis || true)"
+    if [ -z "$nsis" ]; then
+        echo_error "未找到 makensis（NSIS）：brew install nsis"
+        return 1
+    fi
+    icon="$root/assets/app-icon.ico"
+    nsi="$root/packaging/windows-setup.nsi"
+    if [ ! -f "$icon" ]; then
+        echo_error "缺少图标: $icon"
+        return 1
+    fi
+    if [ ! -f "$nsi" ]; then
+        echo_error "缺少 NSIS 脚本: $nsi"
+        return 1
+    fi
+
+    # 四段数字版本号（写入安装器文件属性）；不可解析时留空跳过
+    local fv
+    fv=$(printf '%s' "$version" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1.0/p')
+
+    for arch in x64 arm64; do
+        local dir="$root/dist/swallowpaste-${version}-windows_${arch}"
+        local exe="$dir/swallowpaste.exe"
+        if [ ! -f "$exe" ]; then
+            echo_error "未找到 $exe"
+            find "$root/dist" -name "swallowpaste.exe" 2>/dev/null | head -5
+            return 1
+        fi
+        local out="$root/dist/swallowpaste-${version}-windows-${arch}-setup.exe"
+        # 第三方声明文件（存在才打包）；bash 3.2 的空数组会展开成空串参数，故用字符串+条件展开
+        local notices_arg=""
+        if [ -f "$dir/THIRD_PARTY_NOTICES.txt" ]; then
+            notices_arg="-DNOTICESFILE=$dir/THIRD_PARTY_NOTICES.txt"
+        fi
+        echo_info "构建 NSIS 安装器 ($arch): $(basename "$out")"
+        # -DAPPVERSION 显示用；-DFILEVERSION 仅在可解析为数字时传
+        if ! "$nsis" -V2 \
+            -DAPPVERSION="$version" \
+            ${fv:+-DFILEVERSION="$fv"} \
+            ${notices_arg:+"$notices_arg"} \
+            -DAPPICON="$icon" \
+            -DEXEFILE="$exe" \
+            -DOUTFILE="$out" \
+            "$nsi"; then
+            echo_error "NSIS 打包失败 ($arch)"
+            return 1
+        fi
+        # sha256 校验文件（与 CI 产物口径一致）
+        shasum -a 256 "$out" | awk '{print $1 "  " $2}' > "$out.sha256"
+        echo_success "已生成: $(basename "$out")"
+    done
+}
+
 # ─── 本地快速测试部署 ───
 # 构建本机架构 → 关闭旧应用 → 替换 /Applications/Swallowpaste.app → 启动
 # 用途：小步迭代后一键部署，省去手动卸载→拷贝→启动
@@ -1080,11 +1146,8 @@ build_local() {
     echo ""
     echo "=== 本地构建发布产物 (dist/) ==="
     echo ""
-    if [ "$(uname)" != "Darwin" ]; then
-        echo_error "本地构建仅支持 macOS"
-        return 1
-    fi
     echo "  1. macOS universal（arm64 + amd64 lipo 合一，唯一发布产物）"
+    echo "  2. Windows 安装器（x64 + arm64，NSIS 标准向导，与 CI 同口径）"
     echo "  0. 返回"
     read -p "请选择: " sub_choice
 
@@ -1163,6 +1226,20 @@ build_local() {
             make_macos_dmg "$root" "$fat_bin" "$version" "$platform"
             rm -f "$fat_bin"
             ;;
+        2)
+            platform="windows"
+            echo_info "构建 Windows x64 + arm64（交叉编译，产物在 dist/）..."
+            # 清理旧产物，避免取到错误架构的二进制
+            rm -rf "$root/dist/swallowpaste-"*"-windows_x64" "$root/dist/swallowpaste-"*"-windows_arm64"
+            # 跳过 nsgo 自带的单对话框安装器，改用 NSIS 标准向导（与 CI 同口径）
+            if ! (cd "$root" && nsgo_build -skip-installers windows -target windows_x64,windows_arm64 2>&1); then
+                echo_error "Windows 构建失败"
+                return 1
+            fi
+            if ! make_windows_installers "$root" "$version"; then
+                return 1
+            fi
+            ;;
         0)
             return 0
             ;;
@@ -1173,7 +1250,11 @@ build_local() {
     esac
 
     echo_success "产物已就绪:"
-    ls -lh "$root/dist/swallowpaste-${version}-${platform}"* 2>/dev/null | awk '{print "  " $5 "\t" $9}'
+    if [ "$platform" = "windows" ]; then
+        ls -lh "$root/dist/swallowpaste-${version}-windows-"* 2>/dev/null | awk '{print "  " $5 "\t" $9}'
+    else
+        ls -lh "$root/dist/swallowpaste-${version}-${platform}"* 2>/dev/null | awk '{print "  " $5 "\t" $9}'
+    fi
 }
 
 # ─── 主菜单 ───
