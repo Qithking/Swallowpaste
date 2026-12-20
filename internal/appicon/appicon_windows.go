@@ -25,6 +25,8 @@ var (
 	gdi32              = syscall.NewLazyDLL("gdi32.dll")
 	createCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	deleteDC           = gdi32.NewProc("DeleteDC")
+	getObjectW         = gdi32.NewProc("GetObjectW")
+	selectObject       = gdi32.NewProc("SelectObject")
 	getDIBits          = gdi32.NewProc("GetDIBits")
 	deleteObject       = gdi32.NewProc("DeleteObject")
 )
@@ -34,6 +36,14 @@ const iconSize = 32
 
 const dibRGBColors = 0 // DIB_RGB_COLORS
 
+// abs32 取绝对值，兼容 top-down 位图的负高度
+func abs32(v int32) int {
+	if v < 0 {
+		return -int(v)
+	}
+	return int(v)
+}
+
 // iconInfo 对应 Windows ICONINFO 结构（BOOL + 两个 DWORD 热点 + 掩码/彩色位图句柄）。
 type iconInfo struct {
 	fIcon    int32
@@ -41,6 +51,13 @@ type iconInfo struct {
 	yHotspot uint32
 	hbmMask  uintptr
 	hbmColor uintptr
+}
+
+// winBitmap 对应 Win32 BITMAP，取图标色位图的真实宽高与位深
+type winBitmap struct {
+	Type, Width, Height, WidthBytes int32
+	Planes, BitsPixel               uint16
+	Bits                            uintptr
 }
 
 // bitmapInfoHeader 对应 Windows BITMAPINFOHEADER（40 字节，字段均 4 字节无对齐问题）。
@@ -135,17 +152,23 @@ func extractIconPNG(exe string, size int) []byte {
 	}
 	defer deleteDC.Call(hdc)
 
-	// 首次调用 GetDIBits 只填 header，回填图标真实宽高（可能与请求尺寸不同）
-	var bmi bitmapInfoHeader
-	bmi.Size = uint32(unsafe.Sizeof(bmi))
-	bmi.Planes, bmi.BitCount = 1, 32
-	getDIBits.Call(hdc, ii.hbmColor, 0, 0, 0, uintptr(unsafe.Pointer(&bmi)), dibRGBColors)
-	w, h := int(bmi.Width), int(bmi.Height)
+	// 位图需先选入 DC，否则 GetDIBits 一律失败；尺寸以 GetObject 为准（header 探测不可靠）
+	var bm winBitmap
+	if r, _, _ := getObjectW.Call(ii.hbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
+		return nil
+	}
+	w, h := int(bm.Width), abs32(bm.Height)
 	if w <= 0 || h <= 0 {
 		return nil
 	}
-	// 第二次调用读 top-down BGRA 像素（负高表示从上到下）
-	bmi.Height = -bmi.Height
+	prev, _, _ := selectObject.Call(hdc, ii.hbmColor)
+	defer selectObject.Call(hdc, prev)
+
+	// 负高表示请求 top-down BGRA，与 image.NRGBA 行序一致
+	bmi := bitmapInfoHeader{
+		Size: uint32(unsafe.Sizeof(bitmapInfoHeader{})), Width: int32(w), Height: -int32(h),
+		Planes: 1, BitCount: 32,
+	}
 	pix := make([]byte, w*h*4)
 	if r, _, _ := getDIBits.Call(hdc, ii.hbmColor, 0, uintptr(h), uintptr(unsafe.Pointer(&pix[0])),
 		uintptr(unsafe.Pointer(&bmi)), dibRGBColors); r == 0 {

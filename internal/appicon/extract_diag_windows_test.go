@@ -3,6 +3,9 @@
 package appicon
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -10,19 +13,9 @@ import (
 	"unsafe"
 )
 
-var (
-	procExtractIconExW = shell32.NewProc("ExtractIconExW")
-	procGetObjectW     = gdi32.NewProc("GetObjectW")
-)
+var procExtractIconExW = shell32.NewProc("ExtractIconExW")
 
-// diagBitmap 对应 Win32 BITMAP，用于读取 hbmColor 真实高度的正负
-type diagBitmap struct {
-	Type, Width, Height, WidthBytes int32
-	Planes, BitsPixel               uint16
-	Bits                            uintptr
-}
-
-// TestWindowsIconExtractDiag 逐环节复现提取链，定位图标拿不到的真实断点
+// TestWindowsIconExtractDiag 逐环节复现提取链，并断言产出为可解码的非空图标
 func TestWindowsIconExtractDiag(t *testing.T) {
 	windir := os.Getenv("WINDIR")
 	exes := []string{
@@ -54,79 +47,85 @@ func diagExe(t *testing.T, exe string) {
 		return
 	}
 
-	t.Logf("[a] SHDefExtractIconW 尺寸扫描:")
-	for _, sz := range []uint32{16, 32, 48, 256} {
-		var hi uintptr
-		hr, _, _ := shDefExtractIconW.Call(uintptr(unsafe.Pointer(w)), 0, 0,
-			uintptr(unsafe.Pointer(&hi)), 0, uintptr(sz))
-		if hi != 0 {
-			destroyIcon.Call(hi)
-		}
-		t.Logf("      size=%-3d hr=0x%08X hIcon=0x%X", sz, uint32(hr), hi)
-	}
-
 	var hIcon uintptr
 	hr, _, _ := shDefExtractIconW.Call(uintptr(unsafe.Pointer(w)), 0, 0,
 		uintptr(unsafe.Pointer(&hIcon)), 0, uintptr(uint32(iconSize)))
-	t.Logf("[b] 现行请求 size=%d -> hr=0x%08X hIcon=0x%X", iconSize, uint32(hr), hIcon)
+	t.Logf("[b] SHDefExtractIconW size=%d -> hr=0x%08X hIcon=0x%X", iconSize, uint32(hr), hIcon)
 	if hIcon == 0 {
 		n, _, _ := procExtractIconExW.Call(uintptr(unsafe.Pointer(w)), ^uintptr(0), 0, 0, 0)
-		t.Errorf("断点在 [b]：SHDefExtractIconW 取不到 HICON，对照 ExtractIconExW 图标计数=%d（%s）", n, exe)
+		t.Errorf("断点在 [b]：取不到 HICON，对照 ExtractIconExW 图标计数=%d（%s）", n, exe)
 		return
 	}
 	defer destroyIcon.Call(hIcon)
 
 	var ii iconInfo
-	r, _, _ := getIconInfo.Call(hIcon, uintptr(unsafe.Pointer(&ii)))
-	t.Logf("[c] GetIconInfo r=%d fIcon=%d hbmMask=0x%X hbmColor=0x%X", r, ii.fIcon, ii.hbmMask, ii.hbmColor)
-	if r == 0 {
-		t.Errorf("断点在 [c]：GetIconInfo 失败（%s）", exe)
+	if r, _, _ := getIconInfo.Call(hIcon, uintptr(unsafe.Pointer(&ii))); r == 0 || ii.hbmColor == 0 {
+		t.Errorf("断点在 [c]：GetIconInfo r 或 hbmColor 异常（%s）", exe)
 		return
 	}
 	defer deleteObject.Call(ii.hbmMask)
 	defer deleteObject.Call(ii.hbmColor)
-	if ii.hbmColor == 0 {
-		t.Errorf("断点在 [c]：hbmColor=0，单色掩码图标未处理（%s）", exe)
+
+	var bm winBitmap
+	if r, _, _ := getObjectW.Call(ii.hbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm))); r == 0 {
+		t.Errorf("断点在 [e]：GetObject 失败（%s）", exe)
 		return
 	}
-
-	hdc, _, _ := createCompatibleDC.Call(0)
-	t.Logf("[d] CreateCompatibleDC(NULL) hdc=0x%X", hdc)
-	if hdc == 0 {
-		t.Errorf("断点在 [d]：CreateCompatibleDC 返回 0，无桌面会话（%s）", exe)
-		return
-	}
-	defer deleteDC.Call(hdc)
-
-	var bm diagBitmap
-	procGetObjectW.Call(ii.hbmColor, unsafe.Sizeof(bm), uintptr(unsafe.Pointer(&bm)))
-	t.Logf("[e] GetObject(hbmColor) w=%d h=%d bpp=%d  <- h 为负即 top-down", bm.Width, bm.Height, bm.BitsPixel)
-
-	var bmi bitmapInfoHeader
-	bmi.Size = uint32(unsafe.Sizeof(bmi))
-	bmi.Planes, bmi.BitCount = 1, 32
-	getDIBits.Call(hdc, ii.hbmColor, 0, 0, 0, uintptr(unsafe.Pointer(&bmi)), dibRGBColors)
-	t.Logf("[f] GetDIBits(header) w=%d h=%d compression=%d bitCount=%d", bmi.Width, bmi.Height, bmi.Compression, bmi.BitCount)
-	t.Logf("[g] 现行守卫 `if w<=0 || h<=0 { return nil }` 命中? %v   *** 核心结论行 ***",
-		bmi.Width <= 0 || bmi.Height <= 0)
+	t.Logf("[e] GetObject(hbmColor) w=%d h=%d bpp=%d", bm.Width, bm.Height, bm.BitsPixel)
 
 	data := extractIconPNG(exe, iconSize)
-	t.Logf("[h] extractIconPNG 现行实现产出 len=%d", len(data))
+	t.Logf("[h] extractIconPNG 产出 len=%d", len(data))
 	if len(data) == 0 {
-		t.Errorf("断点确认在提取链：现行实现产出为空（%s）", exe)
+		t.Errorf("断点确认在提取链：产出为空（%s）", exe)
 		return
 	}
-	// 现行代码能出图，说明断点不在提取链
-	t.Logf("[i] pngFromExe 产出 len=%d", len(pngFromExe(exe)))
+
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Errorf("产出的 PNG 无法解码: %v", err)
+		return
+	}
+	b := img.Bounds()
+	ink, opaque := inkStats(img)
+	t.Logf("[i] 解码后 %dx%d 有色像素=%d 非透明像素=%d", b.Dx(), b.Dy(), ink, opaque)
+	if ink == 0 || opaque == 0 {
+		t.Errorf("图标为全空白（有色=%d 非透明=%d），修复未真正生效（%s）", ink, opaque, exe)
+	}
+	if b.Dx() != iconSize || b.Dy() != iconSize {
+		t.Errorf("尺寸应为 %dx%d，实际 %dx%d", iconSize, iconSize, b.Dx(), b.Dy())
+	}
+	// 顶行与底行都应有内容过渡；仅底行有色说明上下颠倒
+	top, bottom := rowInk(img, b.Min.Y), rowInk(img, b.Max.Y-1)
+	t.Logf("[j] 顶行有色=%v 底行有色=%v", top, bottom)
+	if !top && bottom {
+		t.Errorf("图标上下颠倒（顶行全空、底行有色）：%s", exe)
+	}
 }
 
-// TestWindowsIDShapeHypothesis 验证非 exe 形态的 ID 是否必然取不到图标（H1）
-func TestWindowsIDShapeHypothesis(t *testing.T) {
-	for _, id := range []string{"Chrome", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", "notepad"} {
-		if b := pngFromExe(id); b != nil {
-			t.Errorf("意外：非 exe 路径的 ID %q 竟然取到了图标", id)
-			continue
+func inkStats(img image.Image) (ink, opaque int) {
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bb, a := img.At(x, y).RGBA()
+			if r|g|bb != 0 {
+				ink++
+			}
+			if a != 0 {
+				opaque++
+			}
 		}
-		t.Logf("ID=%-45q -> pngFromExe=nil（扩展名检查直接拒掉）", id)
 	}
+	return ink, opaque
+}
+
+// rowInk 判断某一行是否存在有色像素，用于识别上下颠倒
+func rowInk(img image.Image, y int) bool {
+	b := img.Bounds()
+	for x := b.Min.X; x < b.Max.X; x++ {
+		r, g, bb, _ := img.At(x, y).RGBA()
+		if r|g|bb != 0 {
+			return true
+		}
+	}
+	return false
 }
