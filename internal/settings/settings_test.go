@@ -241,3 +241,22 @@ func TestSaveLoadAdvanced(t *testing.T) {
 		t.Errorf("expected ClearHistoryDays=7, got %d", loaded.ClearHistoryDays)
 	}
 }
+
+// L11 修复联动回归：PanelOpacity/ImageHeight 越界值 Load 即校正回默认，防设置页误报。
+func TestClampOpacityImageHeight(t *testing.T) {
+	def := Default()
+	s := Settings{MaxItems: def.MaxItems, CheckIntervalMS: def.CheckIntervalMS, PanelOpacity: 1.5, ImageHeight: 0}
+	clamp(&s)
+	if s.PanelOpacity != def.PanelOpacity {
+		t.Errorf("PanelOpacity=1.5 应校正为 %v, got %v", def.PanelOpacity, s.PanelOpacity)
+	}
+	if s.ImageHeight != def.ImageHeight {
+		t.Errorf("ImageHeight=0 应校正为 %v, got %v", def.ImageHeight, s.ImageHeight)
+	}
+	if s2 := (Settings{PanelOpacity: 0.3, ImageHeight: 1}); true {
+		clamp(&s2)
+		if s2.PanelOpacity != 0.3 || s2.ImageHeight != 1 {
+			t.Errorf("合法边界值不应被改写: %+v", s2)
+		}
+	}
+}

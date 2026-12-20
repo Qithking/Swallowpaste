@@ -705,3 +705,28 @@ func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
 			got.SensitiveEnabled, got.SensitiveDrop, got.SensitiveMask, got.SensitiveMaskOnCopy)
 	}
 }
+
+// L7 修复回归：closed 置位后 watchSleep 应在一个分片（≤200ms）内返回 false，不睡满整段。
+func TestWatchSleepEarlyExit(t *testing.T) {
+	ps := &prefsState{}
+	ps.closed.Store(true)
+	start := time.Now()
+	if ps.watchSleep(3 * time.Second) {
+		t.Fatal("closed 后 watchSleep 应返回 false")
+	}
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("退出过慢: %v", d)
+	}
+}
+
+// L7 修复回归：未关闭时应完整等待并返回 true。
+func TestWatchSleepFullWait(t *testing.T) {
+	ps := &prefsState{}
+	start := time.Now()
+	if !ps.watchSleep(250 * time.Millisecond) {
+		t.Fatal("未关闭时 watchSleep 应返回 true")
+	}
+	if time.Since(start) < 200*time.Millisecond {
+		t.Fatal("等待时间不足")
+	}
+}

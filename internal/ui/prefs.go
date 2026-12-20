@@ -318,6 +318,17 @@ func (ps *prefsState) probePastePermission() {
 	}()
 }
 
+// watchSleep 分段等待 d（100ms 片）：窗口关闭立即返回 false（L7 修复，替代整段 Sleep 阻塞）。
+func (ps *prefsState) watchSleep(d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		if ps.closed.Load() {
+			return false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return !ps.closed.Load()
+}
+
 // watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出。
 // 设 5 分钟超时上限（100 轮 × 3 秒），超时后停止轮询，用户需重新点击「去授权」（P1-2.6 修复）。
 func (ps *prefsState) watchPastePermission() {
@@ -333,9 +344,8 @@ func (ps *prefsState) watchPastePermission() {
 		if ps.closed.Load() {
 			return
 		}
-		time.Sleep(3 * time.Second)
-		// 再次检查窗口关闭（Sleep 期间可能已关闭）
-		if ps.closed.Load() {
+		// L7 修复：3 秒等待拆成 100ms 片，关窗后最多 100ms 退出而非睡满整段
+		if !ps.watchSleep(3 * time.Second) {
 			return
 		}
 		if paste.Available() {
@@ -1518,8 +1528,11 @@ func (ps *prefsState) save(p *PopupState) {
 	s.UpdateChannel = ps.updateChannel.Get()
 	s.ClearHistoryOnQuit = ps.clearHistoryOnQuit.Get()
 	// 清除天数：非法或负数保留原值（0=全部清除）
+	var bad []string // L11 修复：记录被忽略的非法数值字段，保存后 toast 明示
 	if v, err := strconv.Atoi(ps.clearHistoryDays.Get()); err == nil && v >= 0 {
 		s.ClearHistoryDays = v
+	} else {
+		bad = append(bad, "清除天数")
 	}
 	s.ClearSystemClipboard = ps.clearSystemClipboard.Get()
 
@@ -1528,10 +1541,14 @@ func (ps *prefsState) save(p *PopupState) {
 	s.MenuIcon = ps.menuIcon.Get()
 	if v, err := strconv.ParseFloat(ps.imageHeight.Get(), 64); err == nil && v > 0 {
 		s.ImageHeight = v
+	} else {
+		bad = append(bad, "图片高度")
 	}
 	// 主界面透明度：0.30-1.00 之外保留原值
 	if v, err := strconv.ParseFloat(ps.panelOpacity.Get(), 64); err == nil && v >= 0.3 && v <= 1 {
 		s.PanelOpacity = v
+	} else {
+		bad = append(bad, "透明度(0.3-1)")
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
 
@@ -1541,6 +1558,8 @@ func (ps *prefsState) save(p *PopupState) {
 	s.SaveText = ps.saveText.Get()
 	if v, err := strconv.Atoi(ps.maxItems.Get()); err == nil && v > 0 {
 		s.MaxItems = v
+	} else {
+		bad = append(bad, "最大条数")
 	}
 	s.SortBy = ps.sortBy.Get()
 
@@ -1568,6 +1587,10 @@ func (ps *prefsState) save(p *PopupState) {
 	}
 	// 保存后即时生效：重新加载设置并刷新 UI
 	p.reloadSettings()
-	// 成功提示：右下角 toast，3 秒自动关闭
-	ps.toaster.Show(ui.ToastContent{Type: ui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
+	// 成功提示：右下角 toast；有非法数值字段时改用 warning 明示哪些值被忽略（L11）
+	if len(bad) > 0 {
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastWarning, Title: "已保存（部分数值无效）", Description: "保留原值：" + strings.Join(bad, "、"), Duration: 5 * time.Second})
+	} else {
+		ps.toaster.Show(ui.ToastContent{Type: ui.ToastSuccess, Title: "保存成功", Duration: 3 * time.Second})
+	}
 }

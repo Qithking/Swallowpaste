@@ -4,6 +4,7 @@ package clipboard
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -53,7 +54,8 @@ func (r *fallbackReader) ChangeCount(callback func(count int64)) {
 }
 
 func (r *fallbackReader) ReadItems(callback func(items []core.ClipboardItem, err error)) {
-	// 三路异步读取，等全部完成后合成
+	// 三路异步读取，等全部完成后合成；2 秒总超时（L12 修复）：某路永不回调时按已到达数据兜底合成，防本轮结果静默丢失与闭包滞留
+	const readTimeout = 2 * time.Second
 	type result struct {
 		text  string
 		uris  []string
@@ -61,14 +63,15 @@ func (r *fallbackReader) ReadItems(callback func(items []core.ClipboardItem, err
 		imgOK bool
 	}
 	var res result
-	var pending int
+	pending := 3
+	fired := false
 
-	done := func() {
-		pending--
-		if pending > 0 {
+	fire := func() {
+		if fired {
 			return
 		}
-		// 全部三路都返回了，合成 ClipboardItem
+		fired = true
+		// 全部三路都返回了（或超时兜底），按已到达的数据合成 ClipboardItem
 		var reps []core.ClipboardRepresentation
 		if res.text != "" {
 			reps = append(reps, core.ClipboardRepresentation{
@@ -96,22 +99,27 @@ func (r *fallbackReader) ReadItems(callback func(items []core.ClipboardItem, err
 		callback(items, nil)
 	}
 
+	done := func() {
+		pending--
+		if pending > 0 {
+			return
+		}
+		fire()
+	}
+
 	// 文本
-	pending++
 	r.cx.ReadClipboard(func(text string) {
 		res.text = strings.TrimSpace(text)
 		done()
 	})
 
 	// 文件
-	pending++
 	r.cx.ReadClipboardFiles(func(uris []string) {
 		res.uris = uris
 		done()
 	})
 
 	// 图片
-	pending++
 	r.cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
 		if ok && err == nil {
 			res.png = img.PNG
@@ -119,6 +127,11 @@ func (r *fallbackReader) ReadItems(callback func(items []core.ClipboardItem, err
 		}
 		done()
 	})
+
+	// 三路未全部同步返回时挂主循环超时；fired 守卫保证 callback 恰好一次、迟到回调被吞
+	if pending > 0 {
+		r.cx.AfterFunc(readTimeout, fire)
+	}
 }
 
 // autoReader 自动选择读取器：先尝试 nsgo 原生 ReadClipboardItems，

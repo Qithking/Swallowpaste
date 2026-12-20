@@ -456,6 +456,7 @@ func (s *Store) List(limit int) []Item {
 	rows, err := s.db.Query(`SELECT id, kind, text, image, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
+		log.Printf("历史库 List 查询失败: %v", err)
 		return nil
 	}
 	defer rows.Close()
@@ -469,6 +470,7 @@ func (s *Store) List(limit int) []Item {
 		if err := rows.Scan(&it.ID, &it.Kind, &text, &image, &it.ImageW, &it.ImageH,
 			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 			&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			log.Printf("历史库 List 行解码失败: %v", err)
 			continue
 		}
 		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
@@ -476,6 +478,9 @@ func (s *Store) List(limit int) []Item {
 		applyPinMeta(&it, pinned, pinKey)
 		applySensitiveMeta(&it, sensitive)
 		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("历史库 List 遍历错误: %v", err)
 	}
 	return items
 }
@@ -496,6 +501,9 @@ func (s *Store) Get(id int64) (Item, bool) {
 		&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 		&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) { // 查无此条为合法路径，其余错误记日志（L10）
+			log.Printf("历史库 Get 查询失败: %v", err)
+		}
 		return Item{}, false
 	}
 	s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
@@ -520,6 +528,7 @@ func (s *Store) ListMeta(limit int) []Item {
 	rows, err := s.db.Query(`SELECT id, kind, text, img_w, img_h, file_path, file_paths, file_size, preview, hash, pinned, pin_key, copy_count, source_app, source_name, sensitive, created_at, updated_at
 		FROM items ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
+		log.Printf("历史库 ListMeta 查询失败: %v", err)
 		return nil
 	}
 	defer rows.Close()
@@ -533,12 +542,16 @@ func (s *Store) ListMeta(limit int) []Item {
 		if err := rows.Scan(&it.ID, &it.Kind, &text, &it.ImageW, &it.ImageH,
 			&filePath, &filePaths, &it.FileSize, &preview, &it.Hash, &pinned, &pinKey, &it.CopyCount,
 			&sourceApp, &sourceName, &sensitive, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			log.Printf("历史库 ListMeta 行解码失败: %v", err)
 			continue
 		}
 		s.decodeTextFields(&it, text, filePath, filePaths, preview, sourceApp, sourceName)
 		applyPinMeta(&it, pinned, pinKey)
 		applySensitiveMeta(&it, sensitive)
 		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("历史库 ListMeta 遍历错误: %v", err)
 	}
 	// 重建缓存（独立副本，调用方持有的切片不受后续失效影响）
 	s.metaCache = append([]Item(nil), items...)

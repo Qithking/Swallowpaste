@@ -125,6 +125,8 @@ type PopupState struct {
 	hotkeyScope *core.Scope
 	// hotkeyErrs 各热键注册失败原因（主循环读写）：非空时同步到托盘与关于页
 	hotkeyErrs map[string]string
+	// saveFailed 设置写盘失败标记（主循环读写，L9）：true 时托盘 tooltip 追加提示，成功保存后复位
+	saveFailed bool
 
 	// aboutIcon 应用主图标 PNG（app.go embed 注入）：关于窗口顶部展示
 	aboutIcon []byte
@@ -338,6 +340,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.search = core.NewSignal(cx, "")
 	state.preview = core.NewSignal(cx, false)
 	state.hint = core.NewSignal(cx, "")
+	// 后台周期更新检查（L2 修复）：不依赖面板显示，每 24h 静默检查一次
+	state.armAutoUpdateCheck()
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.settingsSig = core.NewSignal(cx, 1)

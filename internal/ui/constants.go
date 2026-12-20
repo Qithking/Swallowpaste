@@ -3,6 +3,11 @@ package ui
 
 import "time"
 
+// ─── 更新检查 ───
+
+// updateCheckInterval 后台周期静默检查间隔（L2 修复）：长期不开面板也能收到新版本提醒；与 GitHub API 限流友好。
+const updateCheckInterval = 24 * time.Hour
+
 // ─── 面板高度 ───
 
 // panelMinH 面板最小高度（pt）：保证搜索框 + 至少 3 行列表可用，低于此值交互不可用。

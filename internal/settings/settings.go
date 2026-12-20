@@ -220,6 +220,13 @@ func clamp(s *Settings) {
 	if s.ClearHistoryDays < 0 {
 		s.ClearHistoryDays = 0
 	}
+	// L11 修复联动：越界值 Load 即校正，防设置页回填后「用户未改动也误报数值无效」
+	if s.PanelOpacity < 0.3 || s.PanelOpacity > 1 {
+		s.PanelOpacity = def.PanelOpacity
+	}
+	if s.ImageHeight <= 0 {
+		s.ImageHeight = def.ImageHeight
+	}
 }
 
 // Save 将设置原子写入磁盘：先写临时文件，再 rename 替换，避免进程被杀/断电留下半截文件。

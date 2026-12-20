@@ -248,6 +248,14 @@ func (p *PopupState) autoCheckUpdate() {
 	}
 }
 
+// armAutoUpdateCheck 挂后台周期检查（L2 修复）：AfterFunc 主循环执行、触发后重挂，作用域销毁自动停，无需保存 stop。
+func (p *PopupState) armAutoUpdateCheck() {
+	p.cx.AfterFunc(updateCheckInterval, func() {
+		p.autoCheckUpdate()
+		p.armAutoUpdateCheck()
+	})
+}
+
 // embeddedVersion 应用内嵌的 nsgo.yaml version（main 包 embed 解析后注入），与 GitHub 发布 tag 同源。
 var embeddedVersion string
 

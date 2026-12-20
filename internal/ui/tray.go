@@ -29,7 +29,14 @@ func (p *PopupState) CheckIntervalMS() int {
 func (p *PopupState) saveSettings() {
 	if err := settings.Save(p.s); err != nil {
 		log.Printf("保存设置失败: %v", err)
+		p.saveFailed = true
+		if p.hint != nil {
+			p.hint.Set("保存设置失败，请查看日志") // L9 修复：面板可见时提示条显示
+		}
+	} else {
+		p.saveFailed = false
 	}
+	p.refreshTrayTooltip() // L9 修复：面板隐藏期也能经 tooltip 感知（hint 会被下次显示清空）
 }
 
 // TogglePause 切换暂停记录状态（规范 §3 ⌥单击语义），开启时不再记录任何复制内容。
@@ -109,6 +116,9 @@ func (p *PopupState) refreshTrayTooltip() {
 	}
 	if w := p.hotkeyWarning(); w != "" {
 		tooltip += "（" + w + "）"
+	}
+	if p.saveFailed {
+		tooltip += "（保存设置失败）"
 	}
 	p.tray.SetTooltip(tooltip)
 }
