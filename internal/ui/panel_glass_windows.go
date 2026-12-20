@@ -20,10 +20,10 @@ const (
 )
 
 var (
-	moddwmapi                = windows.NewLazySystemDLL("dwmapi.dll")
+	moddwmapi                 = windows.NewLazySystemDLL("dwmapi.dll")
 	procDwmSetWindowAttribute = moddwmapi.NewProc("DwmSetWindowAttribute")
-	modntdll                 = windows.NewLazySystemDLL("ntdll.dll")
-	procRtlGetVersion        = modntdll.NewProc("RtlGetVersion")
+	modntdll                  = windows.NewLazySystemDLL("ntdll.dll")
+	procRtlGetVersion         = modntdll.NewProc("RtlGetVersion")
 )
 
 // 面板毛玻璃：Windows 模糊桌面靠窗口级 DWM Acrylic，视图级 backdrop 只会复制
@@ -37,7 +37,7 @@ func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 // 必须在面板创建时指定——nsgo 注释：带 backdrop 的窗口需 DirectComposition 与
 // WS_EX_NOREDIRECTIONBITMAP，后者只在窗口创建时定下，创建时不带材质的窗口后续也无法变透明。
 func panelWindowMaterial() core.WindowMaterial {
-	if windowsBuild() >= dwmBackdropBuild {
+	if panelHasAcrylic() {
 		return core.WindowMaterialAcrylic
 	}
 	return core.WindowMaterialNone
@@ -68,8 +68,19 @@ func applyPanelWindowShape(h panelWindowHandle) {
 	procDwmSetWindowAttribute.Call(h, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
 }
 
-// 衬底 alpha 平台系数：Windows 由 DWM Acrylic 提供模糊与色调，衬底只压薄薄一层色。
-func panelTintScale() float32 { return 1.4 }
+// 衬底 alpha 平台系数：Windows 11 22H2+ 由 DWM Acrylic 提供模糊与色调，衬底只压薄薄一层色；
+// 更早版本无 DWM 材质能力，纯半透明衬底独自承担可辨识度与文字对比度，系数提高。
+func panelTintScale() float32 {
+	if panelHasAcrylic() {
+		return 1.0
+	}
+	return 1.4
+}
+
+// panelHasAcrylic 报告 DWM 原生材质（Acrylic）可用：需 Windows 11 22H2（build 22621）起。
+func panelHasAcrylic() bool {
+	return windowsBuild() >= dwmBackdropBuild
+}
 
 // panelTintOpaqueFallback：Windows 需 DirectComposition 才支持透明窗口，不支持时衬底退化为不透明。
 func panelTintOpaqueFallback(cx *core.Scope) bool {
