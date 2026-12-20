@@ -273,7 +273,7 @@ func (s *Store) metaSet(k, v string) error {
 	return lastErr
 }
 
-// encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，否则判定为明文行并整体加密写回；完成后写 enc 标记。单行 UPDATE 原子，中断重启可续（幂等）。
+// encryptMigrate 把旧明文库逐行加密：取行内首个非空字段试解密，GCM 校验通过视为已加密行跳过，否则判定为明文行并整体加密写回；完成后写 enc_rows 标记。单行 UPDATE 原子，中断重启可续（幂等）。
 func (s *Store) encryptMigrate() {
 	rows, err := s.db.Query(`SELECT id, text, image, file_path, file_paths, preview, source_app, source_name FROM items`)
 	if err != nil {
@@ -358,9 +358,11 @@ func (s *Store) finishEncryptVacuum(vacErr error) {
 	}
 	log.Printf("[history] 加密迁移收尾 VACUUM 失败: %v", vacErr)
 	try, _ := strconv.Atoi(s.metaGet("vac_try"))
-	hours := int64(1) << try
-	if hours > 168 {
+	var hours int64
+	if try >= 8 { // 1<<8=256 已超 168h 上限，直接封顶，避免移位溢出
 		hours = 168
+	} else {
+		hours = int64(1) << try
 	}
 	s.metaSet("vac_try", strconv.FormatInt(int64(try)+1, 10))
 	s.metaSet("vac_next", strconv.FormatInt(time.Now().Add(time.Duration(hours)*time.Hour).Unix(), 10))
