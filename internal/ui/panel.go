@@ -310,6 +310,8 @@ func (p *PopupState) resetForShow() {
 	// 「显示原文」仅当前预览会话：面板重开即复位（能力扩展 15）
 	p.revealItemID = 0
 	p.previewReveal.Set(false)
+	// 重开兜底重置选择（主复位在 onPanelHidden）：Clear 不动 cursor/anchor，空 SetRange 连锚点一起清
+	p.selector.SetRange(nil, nil)
 	if p.hint != nil {
 		p.hint.Set("")
 	}
@@ -332,6 +334,8 @@ func (p *PopupState) onPanelHidden() {
 			p.previewTimer()
 			p.previewTimer = nil
 		}
+		// 关闭即重置选择状态（选中集合/cursor/anchor）：不把上次多选带入下次会话，重开首帧也无残留闪动
+		p.selector.SetRange(nil, nil)
 	}
 	p.hideCleanup()
 }

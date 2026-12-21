@@ -669,6 +669,76 @@ func TestResetForShow(t *testing.T) {
 	}
 }
 
+// TestResetForShowClearsSelection 验证：多选后操作并关闭主界面，再次打开不应残留之前的多选选中（重开复位须清空选择集合）。
+func TestResetForShowClearsSelection(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲"), testItem(2, "乙")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+
+	// 用户多选两条（批量复制/置顶后面板关闭的典型前置态）
+	app.Post(func() {
+		st.selector.Toggle(int64(1))
+		st.selector.Toggle(int64(2))
+	})
+	app.Settle()
+	if st.selector.Len() != 2 {
+		t.Fatalf("前置：应多选 2 条，got %d", st.selector.Len())
+	}
+
+	// 面板关闭再打开：resetForShow 应清空选择集合
+	app.Post(func() { st.resetForShow() })
+	app.Settle()
+
+	if st.selector.Len() != 0 {
+		t.Fatalf("重开后不应残留多选选中，got Len=%d", st.selector.Len())
+	}
+	if st.selector.Has(int64(1)) || st.selector.Has(int64(2)) {
+		t.Fatal("重开后条目不应处于选中态")
+	}
+	if st.selector.Anchor() != nil {
+		t.Fatalf("重开后连选锚点应重置，got %v", st.selector.Anchor())
+	}
+}
+
+// TestReopenShiftRangeUsesFreshAnchor 验证：多选→关闭→重开（光标置顶）后 ⇧ 连选，
+// 连选起点是本次光标而非上次最后选中的条目（多选状态跨会话彻底重置）。
+func TestReopenShiftRangeUsesFreshAnchor(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲"), testItem(2, "乙"), testItem(3, "丙"), testItem(4, "丁")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+
+	// 上次会话：多选到第 3、4 行（anchor=4），随后操作关闭面板、重开复位并把光标置回首行
+	app.Post(func() {
+		st.selector.Toggle(int64(3))
+		st.selector.Toggle(int64(4))
+	})
+	app.Settle()
+	app.Post(func() {
+		st.resetForShow()
+		st.selector.SetCursor(st.firstItemID())
+	})
+	app.Settle()
+
+	// 本次会话 ⇧ 点击第 2 行：应连选 1..2，不得把上次锚点第 4 行卷进来
+	app.Post(func() { st.extendSelection(st.items.Get(), 1) })
+	app.Settle()
+
+	if st.selector.Has(int64(4)) {
+		t.Fatalf("⇧ 连选不应从上次残留锚点扩展，selection=%v", st.selector.Keys())
+	}
+	if st.selector.Len() != 2 {
+		t.Fatalf("⇧ 连选应选中首行到第 2 行共 2 条，got %v", st.selector.Keys())
+	}
+}
+
 // TestPanelHiddenResetsPreview 验证：关闭主界面时预览面板必须自动收起（否则展开态跨关闭保留，再次打开先按展开态渲染再被 resetForShow 收起，出现闪关）。
 func TestPanelHiddenResetsPreview(t *testing.T) {
 	var st *PopupState
@@ -691,6 +761,34 @@ func TestPanelHiddenResetsPreview(t *testing.T) {
 
 	if st.preview.Get() {
 		t.Fatal("关闭主界面时预览面板应自动收起（否则再次打开会闪关）")
+	}
+}
+
+// TestPanelHiddenClearsSelection 验证：多选后不做任何操作直接关闭面板，选择集合与锚点在关闭瞬间即复位（不依赖重开时补救）。
+func TestPanelHiddenClearsSelection(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲"), testItem(2, "乙"), testItem(3, "丙")})
+		st.s.ShowFooter = false
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+
+	app.Post(func() {
+		st.selector.Toggle(int64(1))
+		st.selector.Toggle(int64(3))
+	})
+	app.Settle()
+	if st.selector.Len() != 2 {
+		t.Fatalf("前置：应多选 2 条，got %d", st.selector.Len())
+	}
+
+	// 关闭面板（测试环境 panel 为 nil，等价「已不可见」）：隐藏钩子应即刻重置选择状态
+	app.Post(func() { st.onPanelHidden() })
+	app.Settle()
+
+	if st.selector.Len() != 0 || st.selector.Anchor() != nil || st.selector.Cursor() != nil {
+		t.Fatalf("关闭时即应复位选中状态，got Len=%d anchor=%v cursor=%v", st.selector.Len(), st.selector.Anchor(), st.selector.Cursor())
 	}
 }
 
