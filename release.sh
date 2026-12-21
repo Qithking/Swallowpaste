@@ -374,10 +374,15 @@ create_beta_release() {
     # 显示本次发布包含的提交变化（上一个版本 tag → 当前 beta tag）：
     # 同一 beta 系列取上一个 beta（如 v0.1.16-beta.5 → beta.6），系列首个回退上一个正式版
     local prev_tag base
-    base="${new_tag%-beta.*}"; base="${base//./\\.}"
-    prev_tag=$(git tag --sort=-version:refname --merged "$new_tag" 2>/dev/null | grep -E "^${base}-beta\.[0-9]+$" | grep -v "^${new_tag}$" | head -1)
+    base="${new_tag%-beta.*}"
+    # 不限制 --merged：发布 tag 打在 main 上，开发分支与其无祖先关系，--merged 会把
+    # v0.1.3..v0.1.16 全排除、错误回退到很早的 v0.1.2
+    prev_tag=$(git tag --sort=-version:refname 2>/dev/null | grep -E "^${base//./\\.}-beta\.[0-9]+$" | grep -v "^${new_tag}$" | head -1)
     if [ -z "$prev_tag" ]; then
-        prev_tag=$(git tag --sort=-version:refname --merged "$new_tag" 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${new_tag}$" | head -1)
+        # 系列首个：取版本号严格低于当前基线的最近正式版（如 v0.1.17-beta.1 → v0.1.16）
+        prev_tag=$(git tag --sort=-version:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | awk -v base="$base" '
+            function ver(s,   a) { sub(/^v/, "", s); split(s, a, "."); return a[1] * 1000000 + a[2] * 1000 + a[3] }
+            ver($0) < ver(base) { print; exit }')
     fi
     if [ -n "$prev_tag" ]; then
         echo "=== 本次测试版变化（$prev_tag → $new_tag）==="
