@@ -117,7 +117,7 @@ type PopupState struct {
 	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
 	nativeWindow panelWindowHandle
 
-	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 cx.Dark() 选择
+	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 dark() 选择
 	trayIcons TrayIcons
 	// trayBaseTooltip 托盘基础提示文案：暂停/热键失败状态在其后追加
 	trayBaseTooltip string
@@ -426,39 +426,45 @@ func (p *PopupState) refresh() {
 }
 
 // ─── 颜色辅助方法 ───
-// 暗色判定统一读 cx.Dark()（信号）：dark/light 主题经 SetAppearance 子树强制返回稳定值；
-// system 主题落到 Env.dark 系统外观信号，Dynamic 跟踪下系统切换深浅色自动重渲染（修复「跟随系统」不切换）。
+// 暗色判定统一走 dark()：系统外观变化只下发到窗口 surface 树环境，面板须读自身窗口环境。
+
+func (p *PopupState) dark() bool {
+	if p.panelScope != nil {
+		return p.panelScope.Dark()
+	}
+	return p.cx.Dark()
+}
 
 func (p *PopupState) textPrimary() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textPrimaryDark
 	}
 	return textPrimaryLight
 }
 
 func (p *PopupState) textSecondary() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textSecondaryDark
 	}
 	return textSecondaryLight
 }
 
 func (p *PopupState) textBadge() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textBadgeDark
 	}
 	return textBadgeLight
 }
 
 func (p *PopupState) borderColor() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return borderDark
 	}
 	return borderLight
 }
 
 func (p *PopupState) emptyTextColor() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return emptyTextDark
 	}
 	return emptyTextLight
@@ -489,7 +495,7 @@ func (p *PopupState) panelTint() core.Color {
 	if panelTintOpaqueFallback(p.cx) {
 		alpha = 1
 	}
-	if p.cx.Dark() {
+	if p.dark() {
 		return core.RGBA(panelTintDarkHex, alpha)
 	}
 	return core.RGBA(panelTintLightHex, alpha)

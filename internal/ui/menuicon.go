@@ -46,7 +46,7 @@ func (p *PopupState) applyMenuIcon() {
 		p.tray.SetIcon(scissorsTrayIconPNG(), true)
 	default: // "app"
 		icon := p.trayIcons.Light
-		if p.cx.Dark() {
+		if p.dark() {
 			icon = p.trayIcons.Dark
 		}
 		if len(icon) > 0 {
