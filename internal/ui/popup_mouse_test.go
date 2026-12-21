@@ -227,7 +227,7 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	textRow := st.buildRow(st.cx, testItem(1, "条目甲"), 0)
+	textRow := st.buildRow(st.cx, testItem(1, "条目甲"), 0, nil)
 	// r132 ①：buildRow 经 ContextMenu 包装，行 View 在 Trigger 内
 	if m, ok := textRow.(nsgoui.ContextMenu); ok {
 		textRow = m.Trigger

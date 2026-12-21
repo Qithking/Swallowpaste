@@ -122,6 +122,7 @@ func newUpdateTestPopupState(cx *core.Scope) *PopupState {
 		panelH:        core.NewSignal(cx, clampPanelH(s.PopupHeight)),
 		panelNowH:     core.NewSignal[float64](cx, 0),
 		items:         core.NewSignalFunc(cx, []history.Item{}, nil),
+		menuRow:       core.NewSignal(cx, int64(-1)), // 右键菜单高亮信号：reloadSettings→refresh 复位需要
 		search:        core.NewSignal(cx, ""),
 		hint:          core.NewSignal(cx, ""),
 		preview:       core.NewSignal(cx, false),

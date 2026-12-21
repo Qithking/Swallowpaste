@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 
 	"github.com/thking/swallowpaste/internal/history"
 	"github.com/thking/swallowpaste/internal/settings"
@@ -44,6 +45,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:       core.NewSignal(cx, false),
 		previewReveal: core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
 		alignRight:    core.NewSignal(cx, false),
+		menuRow:       core.NewSignal(cx, int64(-1)),                                                     // 右键菜单保持行高亮信号（生产在 NewPopupPanel 创建）
 		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
 		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
 		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)}, // imageData 跟踪读取（懒加载）
@@ -1971,5 +1973,230 @@ func TestRowContextMenuQueueAdd(t *testing.T) {
 	app.Settle()
 	if len(st.queue.items) != 1 {
 		t.Fatalf("「加入序列队列」应入队 1 条，got %d", len(st.queue.items))
+	}
+}
+
+// ─── 右键菜单保持行高亮 ───
+
+// TestContextMenuKeepsRowHighlight 右键菜单打开期间行保持蓝底高亮：
+// OnOpenChange 驱动 menuRow 信号，行 StyleFunc 据此叠回 accentBg/accentText，关闭后复位；Open 由 menuRow 派生。
+func TestContextMenuKeepsRowHighlight(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, nil)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	var fail string
+	app.Post(func() {
+		it := testItem(7, "高亮行")
+		cm, ok := st.withContextMenu(st.cx, it, st.rowView(nil, nil, it.ID)).(nsgoui.ContextMenu)
+		if !ok {
+			fail = "withContextMenu 应返回 nsgoui.ContextMenu"
+			return
+		}
+		if cm.OnOpenChange == nil {
+			fail = "ContextMenu 应挂 OnOpenChange 跟踪菜单开合"
+			return
+		}
+		if cm.Open == nil {
+			fail = "ContextMenu 应传受控 Open（menuRow 为菜单开合唯一真值源）"
+			return
+		}
+		row, ok := cm.Trigger.(core.View)
+		if !ok || row.StyleFunc == nil {
+			fail = "行应挂 StyleFunc 以在菜单打开时叠回高亮样式"
+			return
+		}
+		if st.menuRow.Get() != -1 || row.StyleFunc().Background == accentBg || cm.Open() {
+			fail = "菜单未打开时 menuRow 应为 -1、行不叠加高亮背景、Open 应为 false"
+			return
+		}
+
+		cm.OnOpenChange(true, base.ReasonContextMenu)
+		if st.menuRow.Get() != it.ID || !cm.Open() {
+			fail = "菜单打开后 menuRow 应为条目 ID 且 Open 派生为 true"
+			return
+		}
+		if s := row.StyleFunc(); s.Background != accentBg || s.Color != accentText {
+			fail = "菜单打开期间行应保持 accentBg/accentText 高亮"
+			return
+		}
+
+		// 防误清：先开 A 再开 B，A 的关闭回调不得清掉 B 的高亮
+		itB := testItem(8, "另一行")
+		cmB, okB := st.withContextMenu(st.cx, itB, st.rowView(nil, nil, itB.ID)).(nsgoui.ContextMenu)
+		if !okB {
+			fail = "第二个行菜单亦应为 nsgoui.ContextMenu"
+			return
+		}
+		cmB.OnOpenChange(true, base.ReasonContextMenu)
+		cm.OnOpenChange(false, base.ReasonContextMenu)
+		if st.menuRow.Get() != itB.ID || cm.Open() || !cmB.Open() {
+			fail = "A 关闭不应误清 B 的高亮（menuRow 仍属 B，B 的 Open 应为 true）"
+			return
+		}
+		// 受控真值源：不经关闭回调直接复位信号（refresh/hideCleanup 的路径），两行 Open 均必须转 false
+		st.menuRow.Set(-1)
+		if cm.Open() || cmB.Open() || row.StyleFunc().Background == accentBg {
+			fail = "menuRow 复位后 Open 与高亮应同时失效，不留存活的弹层"
+			return
+		}
+		cmB.OnOpenChange(false, base.ReasonContextMenu)
+		if st.menuRow.Get() != -1 || row.StyleFunc().Background == accentBg {
+			fail = "菜单关闭后 menuRow 应复位 -1 且行不残留高亮背景"
+		}
+	})
+	app.Settle()
+	if fail != "" {
+		t.Fatal(fail)
+	}
+}
+
+// TestRightClickRowTracksMenuRow 端到端：真实右键弹出菜单后 menuRow 跟踪该行条目，选菜单项关闭后复位。
+func TestRightClickRowTracksMenuRow(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	var firstID int64
+	app.Post(func() { firstID = st.items.Get()[0].ID })
+	app.Settle()
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if st.menuRow.Get() != firstID {
+		t.Fatalf("右键 row-0 后 menuRow 应为该条目 ID %d，got %d", firstID, st.menuRow.Get())
+	}
+
+	app.Press("id:ctxDelete")
+	app.Settle()
+	app.Settle() // Windows CI 时序兜底
+	if st.menuRow.Get() != -1 {
+		t.Fatalf("菜单关闭后 menuRow 应复位 -1，got %d", st.menuRow.Get())
+	}
+}
+
+// TestRefreshClearsMenuRow 菜单受控于 menuRow（唯一真值源）：菜单开着时列表刷新（后台复制轮询触发 refresh），
+// menuRow 复位必须同时高亮消失与弹层卸载，不留「有菜单无高亮」也不留「有高亮无菜单」。
+func TestRefreshClearsMenuRow(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if st.menuRow.Get() == -1 {
+		t.Fatal("前置条件：右键后 menuRow 应为 row-0 条目 ID")
+	}
+	if !app.Exists("id:ctxDelete") {
+		t.Fatal("前置条件：右键后菜单应已弹出")
+	}
+
+	app.Post(func() { st.refresh() })
+	app.Settle()
+	app.Settle() // Windows CI 时序兜底
+	if st.menuRow.Get() != -1 {
+		t.Fatalf("列表刷新后 menuRow 应复位 -1，got %d", st.menuRow.Get())
+	}
+	if app.Exists("id:ctxDelete") {
+		t.Fatal("受控 Open 下刷新复位 menuRow 后菜单弹层应卸载，否则残留有菜单无高亮")
+	}
+}
+
+// TestSearchChangeClearsMenuRow 搜索路径复位受控菜单：右键后改搜索词会重建行（不触发 OnOpenChange），
+// menuRow 不复位则重建行 Open()=true，未经右键自动弹出菜单/跨过滤残留高亮。
+func TestSearchChangeClearsMenuRow(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if st.menuRow.Get() == -1 {
+		t.Fatal("前置条件：右键后 menuRow 应为 row-0 条目 ID")
+	}
+
+	app.Post(func() { st.search.Set("绝无匹配词") })
+	app.Settle()
+	if st.menuRow.Get() != -1 {
+		t.Fatalf("搜索词变化重建列表后 menuRow 应复位 -1，got %d", st.menuRow.Get())
+	}
+	if app.Exists("id:ctxDelete") {
+		t.Fatal("搜索词变化后菜单弹层应卸载，否则过滤结果里存留行会未经右键自动弹出")
+	}
+}
+
+// TestMenuDoesNotReopenOnRowRebuild 行实例重建防护：settingsSig 变更（与滚动虚拟化回收同款）重建行树后，
+// 残留 menuRow 既不得让新实例自动弹出，也不得因框架 request 早退使该行右键再也打不开菜单。
+func TestMenuDoesNotReopenOnRowRebuild(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxDelete") {
+		t.Fatal("前置条件：右键后菜单弹层应已打开")
+	}
+
+	// filtered 不变（Effect 不触发）但行实例重建：等价滚动回收 cell 重建路径
+	app.Post(func() { st.settingsSig.Update(func(n int) int { return n + 1 }) })
+	app.Settle()
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxDelete") {
+		t.Fatal("行重建后再次右键应能弹出菜单（残留 menuRow 使 request 早退则打不开）")
+	}
+}
+
+// TestUpdateAfterCopyClearsMenuRow 复制轻量更新重排的回归保护：updateAfterCopy 内存重排等同重建行列表，
+// menuRow 须先行复位，否则残留无菜单蓝底行且该后再无法右键打开该行菜单。
+func TestUpdateAfterCopyClearsMenuRow(t *testing.T) {
+	app, st := deleteKeysTestApp(t)
+
+	app.RightClick("id:row-0")
+	app.Settle()
+	if !app.Exists("id:ctxDelete") {
+		t.Fatal("前置条件：右键后菜单弹层应已打开")
+	}
+	var id int64
+	app.Post(func() { id = st.items.Get()[0].ID })
+	app.Settle()
+
+	app.Post(func() { st.updateAfterCopy(id) })
+	app.Settle()
+	if st.menuRow.Get() != -1 {
+		t.Fatalf("updateAfterCopy 重排后 menuRow 应复位 -1，got %d", st.menuRow.Get())
+	}
+	if app.Exists("id:ctxDelete") {
+		t.Fatal("updateAfterCopy 重排后菜单弹层应卸载")
+	}
+}
+
+// TestHideCleanupKeepsMenuRowWhenPanelVisible hideCleanup 竞态守卫：钩子经 AfterFunc(0) 异步调度，
+// 「关闭→立刻重开→右键」后到时不得清掉新弹出的菜单（对齐同函数预览复位的 !Visible 守卫）；面板确已隐藏才复位。
+func TestHideCleanupKeepsMenuRowWhenPanelVisible(t *testing.T) {
+	isolateUserConfigDir(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		// 真实面板窗口：hideCleanup 守卫只读 Visible()
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return core.View{}
+		})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	app.Post(func() {
+		st.menuRow.Set(1)
+		st.hideCleanup() // 面板此刻仍可见：异步 hideCleanup 后到不应清掉新菜单
+	})
+	app.Settle()
+	if st.menuRow.Get() != 1 {
+		t.Fatalf("面板可见时 hideCleanup 不应复位 menuRow，got %d", st.menuRow.Get())
+	}
+
+	app.Post(func() {
+		st.panel.Hide()
+		st.hideCleanup() // 面板已隐藏：应复位防跨会话残留
+	})
+	app.Settle()
+	if st.menuRow.Get() != -1 {
+		t.Fatalf("面板隐藏后 hideCleanup 应复位 menuRow，got %d", st.menuRow.Get())
 	}
 }

@@ -685,10 +685,11 @@ func TestPopupStateSensitiveDropPriority(t *testing.T) {
 func TestPrefsSensitiveSwitchesPersist(t *testing.T) {
 	isolateUserConfigDir(t)
 	app, _, _ := newPrefsTestApp(t, func(p *PopupState) {
-	// 真实 save 会触发 refresh，需 store 与 items 信号（临时目录隔离）
-	p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
-	t.Cleanup(func() { p.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
+		// 真实 save 会触发 refresh，需 store 与 items/menuRow 信号（临时目录隔离）
+		p.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "history.db"), 100)
+		t.Cleanup(func() { p.store.Close() }) // Windows 上须关闭 db 句柄释放文件锁
 		p.items = core.NewSignalFunc[[]history.Item](p.cx, nil, nil)
+		p.menuRow = core.NewSignal(p.cx, int64(-1))
 	})
 	app.Press("id:prefs-tab-advanced")
 	app.Settle()
