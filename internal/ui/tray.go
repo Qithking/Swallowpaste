@@ -1,4 +1,4 @@
-// Package ui 的托盘菜单与暂停状态管理（§3）。托盘菜单仅设置与退出；暂停状态存于 paused/ignoreNext 信号，poller 侧经闭包读取。
+// Package ui 的托盘菜单与暂停状态管理（§3）。托盘菜单含设置/检查更新/清除历史/退出；暂停状态存于 paused/ignoreNext 信号，poller 侧经闭包读取。
 package ui
 
 import (
@@ -76,7 +76,7 @@ func (p *PopupState) ConsumeIgnoreNext() bool {
 	return false
 }
 
-// TrayMenu 返回托盘菜单项：仅设置与退出（用户要求精简）；暂停/仅忽略下一次复制入口在面板页脚。
+// TrayMenu 返回托盘菜单项：设置/检查更新/清除历史/退出；暂停与仅忽略下一次复制入口在面板页脚。
 func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 	st := pp.state
 	cx := st.cx
@@ -84,6 +84,16 @@ func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 	return []desktop.MenuItem{
 		{Label: "偏好设置…", Shortcut: "mod+,", OnSelect: func() {
 			st.openPreferences()
+		}},
+		{Label: "检查更新…", OnSelect: func() {
+			// 先开「关于」窗口承载结果，再触发检查：已是最新版本时也有可见反馈
+			st.openAbout()
+			st.checkUpdate(false)
+		}},
+		{Separator: true},
+		{Label: "清除历史", OnSelect: func() {
+			// 与页脚「清除」同一条路径：先弹确认对话框，取消不动数据
+			st.clearUnpinned()
 		}},
 		{Separator: true},
 		{Label: "退出 Swallowpaste", Shortcut: "mod+q", OnSelect: func() {
