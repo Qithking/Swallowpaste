@@ -80,6 +80,7 @@ func TestPrefsTabSwitching(t *testing.T) {
 			"settings-appearance-theme", "settings-appearance-menu-icon",
 			"settings-appearance-image-height",
 			"settings-appearance-panel-opacity", "settings-appearance-auto-preview",
+			"settings-appearance-show-footer",
 		},
 		"storage": {
 			"settings-storage-save-files", "settings-storage-save-images",
@@ -145,6 +146,30 @@ func TestPrefsToggleSwitch(t *testing.T) {
 	}
 	if saved == 0 {
 		t.Fatal("开关变更应立即触发保存（无保存按钮）")
+	}
+}
+
+// TestPrefsShowFooterToggle 验证：外观页提供「显示底部菜单」开关，点击翻转并触发保存。
+func TestPrefsShowFooterToggle(t *testing.T) {
+	app, prefs, _ := newPrefsTestApp(t)
+	app.Press("id:prefs-tab-appearance")
+	app.Settle()
+
+	if !app.Exists("id:settings-appearance-show-footer") || !app.Exists("id:prefs-show-footer") {
+		t.Fatalf("外观页应有「显示底部菜单」开关行，实际 %s", app.Texts())
+	}
+
+	saved := 0
+	prefs.onApply = func() { saved++ }
+	before := prefs.showFooter.Get()
+	app.Press("id:prefs-show-footer")
+	app.Settle()
+
+	if prefs.showFooter.Get() == before {
+		t.Fatal("点击后「显示底部菜单」应翻转")
+	}
+	if saved == 0 {
+		t.Fatal("开关变更应触发保存")
 	}
 }
 

@@ -85,6 +85,7 @@ type prefsState struct {
 	imageHeight              *core.Signal[string]
 	panelOpacity             *core.Signal[string]
 	openPreviewAutomatically *core.Signal[bool]
+	showFooter               *core.Signal[bool]
 
 	// ─── 存储 ───
 	saveFiles  *core.Signal[bool]
@@ -171,11 +172,11 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		sensitiveMask:       flag(s.SensitiveMask),
 		sensitiveMaskOnCopy: flag(s.SensitiveMaskOnCopy),
 		sensitiveRules: map[string]*core.Signal[bool]{
-			clipboard.SensitiveRuleDigits8:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleDigits8)),
-			clipboard.SensitiveRuleHex32:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleHex32)),
+			clipboard.SensitiveRuleDigits8:   flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleDigits8)),
+			clipboard.SensitiveRuleHex32:     flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleHex32)),
 			clipboard.SensitiveRuleBase64_20: flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleBase64_20)),
-			clipboard.SensitiveRuleKeyword:  flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleKeyword)),
-			clipboard.SensitiveRuleOTP6:    flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleOTP6)),
+			clipboard.SensitiveRuleKeyword:   flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleKeyword)),
+			clipboard.SensitiveRuleOTP6:      flag(clipboard.RuleEnabled(s.SensitiveRules, clipboard.SensitiveRuleOTP6)),
 		},
 
 		pasteAuto:       flag(s.PasteAutomatically),
@@ -190,6 +191,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
 		panelOpacity:             str(strconv.FormatFloat(s.PanelOpacity, 'f', -1, 64)),
 		openPreviewAutomatically: flag(s.OpenPreviewAutomatically),
+		showFooter:               flag(s.ShowFooter),
 
 		// 存储
 		saveFiles:  flag(s.SaveFiles),
@@ -407,9 +409,9 @@ func (ps *prefsState) pastePermissionIndicator() core.Node {
 			// macOS 未授权：tag 胶囊样式（warn 橙色），点击仍触发授权引导
 			if !isLinux {
 				return base.Button{
-					TestID:  "prefs-paste-permission",
-					OnPress: func(core.PressEvent) { onPress() },
-					Style:   core.Style{Cursor: core.CursorPointer},
+					TestID:   "prefs-paste-permission",
+					OnPress:  func(core.PressEvent) { onPress() },
+					Style:    core.Style{Cursor: core.CursorPointer},
 					Children: []core.Node{ui.Badge{Text: label, Variant: ui.BadgeWarn}},
 				}
 			}
@@ -1221,7 +1223,7 @@ func (ps *prefsState) generalCategory(p *PopupState) ui.SettingsCategory {
 	}
 }
 
-// appearanceCategory 外观分类：主题/菜单图标/图片行高/透明度/自动预览（P4-5.2 拆分）。
+// appearanceCategory 外观分类：主题/菜单图标/图片行高/透明度/自动预览/显示底部菜单（P4-5.2 拆分）。
 func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
 	return ui.SettingsCategory{
 		ID:    "appearance",
@@ -1266,6 +1268,12 @@ func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
 						Title:       "开启自动预览",
 						Description: "开启后支持鼠标移动展开/关闭预览面板",
 						Control:     ps.switchControl(ps.openPreviewAutomatically, "prefs-auto-preview", "开启自动预览"),
+					},
+					{
+						ID:          "show-footer",
+						Title:       "显示底部菜单",
+						Description: "关闭后隐藏主面板底部的清除/偏好设置/关于/退出菜单",
+						Control:     ps.switchControl(ps.showFooter, "prefs-show-footer", "显示底部菜单"),
 					},
 				},
 			},
@@ -1565,6 +1573,7 @@ func (ps *prefsState) save(p *PopupState) {
 		bad = append(bad, "透明度(0.3-1)")
 	}
 	s.OpenPreviewAutomatically = ps.openPreviewAutomatically.Get()
+	s.ShowFooter = ps.showFooter.Get()
 
 	// 存储
 	s.SaveFiles = ps.saveFiles.Get()
