@@ -186,9 +186,11 @@ func TestAutoCheckDisabled(t *testing.T) {
 	}
 }
 
-// TestFooterUpdateBadge 发现新版本后主面板页脚「关于」后应显示版本号 badge，
-// 点击 badge 打开更新对话框；「关于」文字本身仍打开关于窗口。
+// TestFooterUpdateBadge 页脚「关于」行右侧显示「当前版本 -> 新版本」，点新版本号打开更新窗口，点「关于」仍打开关于窗口。
 func TestFooterUpdateBadge(t *testing.T) {
+	SetEmbeddedVersion("0.1.2")
+	t.Cleanup(func() { SetEmbeddedVersion("") })
+
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newUpdateTestPopupState(cx)
@@ -198,15 +200,42 @@ func TestFooterUpdateBadge(t *testing.T) {
 		return core.View{Children: []core.Node{st.buildFooter(cx)}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
+	if !app.Exists("text:v0.1.2") {
+		t.Fatalf("页脚「关于」行应显示当前版本号（带 v 前缀），实际 %s", app.Texts())
+	}
+	if !app.Exists("text:->") {
+		t.Fatal("发现新版本时页脚应显示「当前版本 -> 新版本」分隔符")
+	}
 	if !app.Exists("text:v0.1.3") {
-		t.Fatal("页脚「关于」后应显示新版本号 badge")
+		t.Fatal("发现新版本时页脚应显示新版本号（保留 tag 的 v 前缀）")
 	}
 
 	app.Press("id:footerUpdateBadge")
 	app.Settle()
 
 	if st.update.dialog == nil {
-		t.Fatal("点击版本号 badge 应打开更新窗口")
+		t.Fatal("点击新版本号应打开更新窗口")
+	}
+}
+
+// TestFooterVersionNoUpdate 无新版本时页脚只显示当前版本号，不出现可点击的更新入口。
+func TestFooterVersionNoUpdate(t *testing.T) {
+	SetEmbeddedVersion("0.1.2")
+	t.Cleanup(func() { SetEmbeddedVersion("") })
+
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newUpdateTestPopupState(cx)
+		st.s.ShowFooter = true
+		st.updResult.Set(updateResult{Text: "已是最新版本"})
+		return core.View{Children: []core.Node{st.buildFooter(cx)}}
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	if !app.Exists("text:v0.1.2") {
+		t.Fatalf("页脚应显示当前版本号（带 v 前缀），实际 %s", app.Texts())
+	}
+	if app.Exists("text:->") || app.Exists("id:footerUpdateBadge") {
+		t.Fatal("无新版本时不应出现「-> 新版本」更新入口")
 	}
 }
 

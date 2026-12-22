@@ -1732,19 +1732,15 @@ func TestBackspaceYieldsToFocusedInput(t *testing.T) {
 	}
 }
 
-// TestClearHistoryHeaderButton 清空历史入口：点击弹确认框，确认后清空未置顶条目。
-func TestClearHistoryHeaderButton(t *testing.T) {
-	app, st := deleteKeysTestApp(t)
+// TestHeaderHasNoClearButton 搜索区不再提供清空历史入口，清除只走页脚「清除」。
+func TestHeaderHasNoClearButton(t *testing.T) {
+	app, _ := deleteKeysTestApp(t)
 
-	app.Press("id:clearHistory")
-	app.Settle()
-	if len(app.Alerts()) != 1 {
-		t.Fatalf("清空历史入口应弹出确认对话框，got %d", len(app.Alerts()))
+	if app.Exists("id:clearHistory") {
+		t.Fatal("搜索区不应存在清空历史按钮")
 	}
-	app.Answer(1)
-	app.Settle()
-	if left := len(st.store.ListMeta(10)); left != 0 {
-		t.Fatalf("确认后未置顶条目应为 0，got %d", left)
+	if !app.Exists("id:popup-search") || !app.Exists("id:previewToggle") {
+		t.Fatal("搜索框与预览开关不应被一并删除")
 	}
 }
 

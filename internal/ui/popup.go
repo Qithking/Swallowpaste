@@ -656,20 +656,6 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 		},
 	})
 
-	// 清空历史入口（r132 ②）：走「清除」同款确认弹窗；无未置顶条目时隐藏
-	if len(p.items.Get()) > 0 {
-		children = append(children, base.Button{
-			TestID:  "clearHistory",
-			OnPress: func(core.PressEvent) { p.clearUnpinned() },
-			Style:   core.Style{Cursor: core.CursorPointer},
-			Children: []core.Node{core.Icon{
-				SVG:   lucide.Trash(),
-				Label: "清空历史",
-				Style: core.Style{FontSize: 14, Color: p.textSecondary()},
-			}},
-		})
-	}
-
 	// 右侧预览开关按钮：点击在主界面左侧展开预览面板
 	children = append(children, base.Button{
 		TestID:   "previewToggle",
@@ -804,23 +790,8 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			p.footerMenuItem("偏好设置...", footerColor, "⌘,", func(core.PressEvent) {
 				p.openPreferences()
 			}),
-			// 关于 — 打开关于窗口；发现新版本时右侧显示可点击的版本号 badge（打开更新对话框）。
-			// Dynamic 跟踪 updResult：检查结果变化时本行随之重建。
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				onPress := func(core.PressEvent) { p.openAbout() }
-				if res := p.updResult.Get(); res.Release != nil {
-					badge := base.Button{
-						TestID:  "footerUpdateBadge",
-						OnPress: func(core.PressEvent) { p.openUpdateDialog(res.Release) },
-						Style:   core.Style{FontSize: 13, Padding: core.Symmetric(0, 4), CornerRadius: core.Points(4), Cursor: core.CursorPointer},
-						Children: []core.Node{
-							core.Text{Content: res.Version, Style: core.Style{FontSize: 13, Color: core.RGBA(0x0a84ff, 1)}},
-						},
-					}
-					return p.footerMenuItem("关于", footerColor, "", onPress, badge)
-				}
-				return p.footerMenuItem("关于", footerColor, "", onPress)
-			}),
+			// 关于 — 打开关于窗口；右侧版本标签见 footerVersionNode
+			p.footerMenuItem("关于", footerColor, "", func(core.PressEvent) { p.openAbout() }, p.footerVersionNode()),
 			// 退出——退出前按设置清理历史/系统剪贴板
 			p.footerMenuItem("退出", footerColor, "⌘Q", func(core.PressEvent) {
 				p.quitCleanup()
@@ -829,6 +800,35 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			}),
 		}...),
 	}
+}
+
+// footerVersionNode 页脚「关于」行右侧版本标签：恒显当前版本，有新版本时追加可点击的「-> 新版本」打开更新对话框。
+func (p *PopupState) footerVersionNode() core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		style := core.Style{FontSize: 13, Color: p.textSecondary()}
+		cur := currentVersionLabel()
+		if v := currentVersion(); v != "" {
+			cur = "v" + v
+		}
+		children := []core.Node{core.Text{Content: cur, Style: style}}
+		if res := p.updResult.Get(); res.Release != nil {
+			children = append(children,
+				core.Text{Content: "->", Style: style},
+				base.Button{
+					TestID:  "footerUpdateBadge",
+					OnPress: func(core.PressEvent) { p.openUpdateDialog(res.Release) },
+					Style:   core.Style{Padding: core.Symmetric(0, 3), Cursor: core.CursorPointer},
+					Children: []core.Node{core.Text{
+						Content: res.Version,
+						Style:   core.Style{FontSize: 13, Color: core.RGBA(0x0a84ff, 1)},
+					}},
+				})
+		}
+		return core.View{
+			Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4},
+			Children: children,
+		}
+	})
 }
 
 // ─── 选择语义（规范 §10）───
