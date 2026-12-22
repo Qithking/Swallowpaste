@@ -1732,19 +1732,47 @@ func TestBackspaceYieldsToFocusedInput(t *testing.T) {
 	}
 }
 
-// TestClearHistoryHeaderButton 清空历史入口：点击弹确认框，确认后清空未置顶条目。
-func TestClearHistoryHeaderButton(t *testing.T) {
-	app, st := deleteKeysTestApp(t)
+// TestHeaderHasNoClearButton 搜索区不再提供清空历史入口，清除只走页脚「清除」。
+func TestHeaderHasNoClearButton(t *testing.T) {
+	app, _ := deleteKeysTestApp(t)
 
-	app.Press("id:clearHistory")
-	app.Settle()
-	if len(app.Alerts()) != 1 {
-		t.Fatalf("清空历史入口应弹出确认对话框，got %d", len(app.Alerts()))
+	if app.Exists("id:clearHistory") {
+		t.Fatal("搜索区不应存在清空历史按钮")
 	}
-	app.Answer(1)
+	if !app.Exists("id:popup-search") || !app.Exists("id:previewToggle") {
+		t.Fatal("搜索框与预览开关不应被一并删除")
+	}
+}
+
+// TestFooterHiddenWhenShowFooterOff 「显示底部菜单」关闭：页脚四项与版本标签整块隐藏，开启后恢复。
+func TestFooterHiddenWhenShowFooterOff(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "条目甲")})
+		st.s.ShowFooter = false
+		st.panelH.Set(600) // 足够高度：避免页脚后两行被 MaxHeight 裁掉造成误判
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Settle()
-	if left := len(st.store.ListMeta(10)); left != 0 {
-		t.Fatalf("确认后未置顶条目应为 0，got %d", left)
+
+	for _, gone := range []string{"text:关于", "text:退出", "text:偏好设置...", "text:清除"} {
+		if app.Exists(gone) {
+			t.Fatalf("关闭底部菜单后不应显示 %s，实际 %s", gone, app.Texts())
+		}
+	}
+	if !app.Exists("text:条目甲") {
+		t.Fatal("隐藏页脚不应影响历史列表")
+	}
+
+	app.Post(func() {
+		st.s.ShowFooter = true
+		st.settingsSig.Set(st.settingsSig.Get() + 1)
+	})
+	app.Settle()
+	for _, shown := range []string{"text:关于", "text:退出", "text:偏好设置...", "text:清除"} {
+		if !app.Exists(shown) {
+			t.Fatalf("开启底部菜单后应显示 %s，实际 %s", shown, app.Texts())
+		}
 	}
 }
 
