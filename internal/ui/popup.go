@@ -117,7 +117,7 @@ type PopupState struct {
 	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
 	nativeWindow panelWindowHandle
 
-	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 cx.Dark() 选择
+	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 dark() 选择
 	trayIcons TrayIcons
 	// trayBaseTooltip 托盘基础提示文案：暂停/热键失败状态在其后追加
 	trayBaseTooltip string
@@ -237,6 +237,9 @@ type PopupState struct {
 	// listRef 列表 Ref：用于 base.List 的程序化滚动定位
 	listRef *core.Ref
 
+	// menuRow 正在弹右键菜单的行（条目 ID，-1 无）：行高亮与菜单开合真值源，复位统一走 clearMenuRow（refresh / updateAfterCopy / hideCleanup / 过滤重建）；rows.go withContextMenu 另与实例级 opened 信号门控，防行实例重建残留
+	menuRow *core.Signal[int64]
+
 	// 鼠标横向推动跟踪：以「鼠标进入该行时的位置」为锚点测此后净水平位移，只有明确朝预览方向推动足够距离才展开预览；用净位移（来回移动互相抵消）不会被随机移动触发，mouseAnchorValid=false 表示尚未建立锚点
 	mouseAnchorValid bool
 	mouseAnchorX     float64
@@ -344,6 +347,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.armAutoUpdateCheck()
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
+	state.menuRow = core.NewSignal(cx, int64(-1))
 	state.settingsSig = core.NewSignal(cx, 1)
 	// 设置页专用重建信号（P7-8.1）
 	state.prefsSig = core.NewSignal(cx, 1)
@@ -411,46 +415,56 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	return &PopupPanel{Window: panel, state: state}
 }
 
+// clearMenuRow 复位右键菜单行（menuRow 为菜单开合与行高亮唯一真值源）：列表重建或面板隐藏后统一经此复位，防残留无菜单蓝底行或未经右键自动弹出的菜单。
+func (p *PopupState) clearMenuRow() { p.menuRow.Set(-1) }
+
 // refresh reloads items from the store and updates the signal.
 func (p *PopupState) refresh() {
 	// 按存储页「排序方式」排展示顺序（置顶保持在最前）；last_copy 与 ListMeta 的 SQL 默认顺序（pinned DESC, updated_at DESC）一致
 	p.items.Set(sortItemsForDisplay(p.store.ListMeta(p.s.MaxItems), p.s.SortBy))
+	p.clearMenuRow() // 菜单受控于 menuRow：刷新重列后复位同时卸载弹层
 }
 
 // ─── 颜色辅助方法 ───
-// 暗色判定统一读 cx.Dark()（信号）：dark/light 主题经 SetAppearance 子树强制返回稳定值；
-// system 主题落到 Env.dark 系统外观信号，Dynamic 跟踪下系统切换深浅色自动重渲染（修复「跟随系统」不切换）。
+// 暗色判定统一走 dark()：系统外观变化只下发到窗口 surface 树环境，面板须读自身窗口环境。
+
+func (p *PopupState) dark() bool {
+	if p.panelScope != nil {
+		return p.panelScope.Dark()
+	}
+	return p.cx.Dark()
+}
 
 func (p *PopupState) textPrimary() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textPrimaryDark
 	}
 	return textPrimaryLight
 }
 
 func (p *PopupState) textSecondary() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textSecondaryDark
 	}
 	return textSecondaryLight
 }
 
 func (p *PopupState) textBadge() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return textBadgeDark
 	}
 	return textBadgeLight
 }
 
 func (p *PopupState) borderColor() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return borderDark
 	}
 	return borderLight
 }
 
 func (p *PopupState) emptyTextColor() core.Color {
-	if p.cx.Dark() {
+	if p.dark() {
 		return emptyTextDark
 	}
 	return emptyTextLight
@@ -481,7 +495,7 @@ func (p *PopupState) panelTint() core.Color {
 	if panelTintOpaqueFallback(p.cx) {
 		alpha = 1
 	}
-	if p.cx.Dark() {
+	if p.dark() {
 		return core.RGBA(panelTintDarkHex, alpha)
 	}
 	return core.RGBA(panelTintLightHex, alpha)
@@ -1152,6 +1166,8 @@ func (p *PopupState) updateAfterCopy(id int64) {
 	if idx < 0 {
 		return
 	}
+	// 下面要重排列表：复位使受控的右键菜单连带关闭且不残留高亮
+	p.clearMenuRow()
 	items[idx] = it
 	switch p.s.SortBy {
 	case "first_copy", "copy_count":
@@ -1270,6 +1286,40 @@ func imageDataUTI(data []byte) string {
 }
 
 // ─── 条目操作（规范 §12.2 / §12.4）───
+
+// extendSelection 把选择从锚点连选到 items[index]：锚点为空时以当前光标为锚（无光标则只选该行）；
+// 锚点不在当前列表（如搜索过滤变化）退化为单选。鼠标 ⇧ 点击与键盘 ⇧↓/⇧↑ 共用此语义（对齐交互文档 §12.3）。
+func (p *PopupState) extendSelection(items []history.Item, index int) {
+	if index < 0 || index >= len(items) {
+		return
+	}
+	s := p.selector
+	anchor := s.Anchor()
+	if anchor == nil {
+		anchor = s.Cursor()
+	}
+	if anchor == nil {
+		s.Set(items[index].ID)
+		return
+	}
+	from := -1
+	for i := range items {
+		if items[i].ID == anchor {
+			from = i
+			break
+		}
+	}
+	if from < 0 {
+		s.Set(items[index].ID)
+		return
+	}
+	lo, hi := min(from, index), max(from, index)
+	keys := make([]any, 0, hi-lo+1)
+	for j := lo; j <= hi; j++ {
+		keys = append(keys, items[j].ID)
+	}
+	s.SetRange(anchor, items[index].ID, keys...)
+}
 
 // selectedItems 返回当前多选的完整条目（按列表顺序）；不足两条返回 nil（单条走高亮路径）。
 func (p *PopupState) selectedItems() []history.Item {

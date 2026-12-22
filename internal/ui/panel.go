@@ -310,6 +310,8 @@ func (p *PopupState) resetForShow() {
 	// 「显示原文」仅当前预览会话：面板重开即复位（能力扩展 15）
 	p.revealItemID = 0
 	p.previewReveal.Set(false)
+	// 重开兜底重置选择（主复位在 onPanelHidden）：Clear 不动 cursor/anchor，空 SetRange 连锚点一起清
+	p.selector.SetRange(nil, nil)
 	if p.hint != nil {
 		p.hint.Set("")
 	}
@@ -332,6 +334,8 @@ func (p *PopupState) onPanelHidden() {
 			p.previewTimer()
 			p.previewTimer = nil
 		}
+		// 关闭即重置选择状态（选中集合/cursor/anchor）：不把上次多选带入下次会话，重开首帧也无残留闪动
+		p.selector.SetRange(nil, nil)
 	}
 	p.hideCleanup()
 }
@@ -339,6 +343,10 @@ func (p *PopupState) onPanelHidden() {
 // hideCleanup 面板隐藏后的内存回收：置预载取消标记（r103 H1 防存活预载循环重填）→ 清空 Go 侧图片缓存 → 驱逐平台侧缓存 → 强制 GC。
 func (p *PopupState) hideCleanup() {
 	p.preloadStop.Store(true)
+	// 复位右键高亮行（受控菜单随之卸载）：仅面板确不可见时——钩子异步调度，「关闭→立刻重开→右键」后到时不清新菜单
+	if p.panel == nil || !p.panel.Visible() {
+		p.clearMenuRow()
+	}
 	p.image.bumpGen++
 	p.image.pendingBump = 0
 	if p.image.bumpTimer != nil {

@@ -42,6 +42,7 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			hint:          core.NewSignal(cx, ""),
 			preview:       core.NewSignal(cx, false),
 			alignRight:    core.NewSignal(cx, false),
+			menuRow:       core.NewSignal(cx, int64(-1)), // 右键菜单高亮信号：reloadSettings→refresh 复位需要
 			iconReady:     core.NewSignal(cx, false),
 			iconBump:      core.NewSignal(cx, 0),
 			image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)},

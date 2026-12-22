@@ -40,6 +40,8 @@ func pastePermDotSVG() *core.SVG { return pastePermDot }
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
 	cx *core.Scope
+	// surfaceScope 偏好设置窗口内容作用域：背景暗色判定读它才能跟随系统外观变化
+	surfaceScope *core.Scope
 
 	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/advanced），重开窗口随新状态重置回通用
 	tab *core.Signal[string]
@@ -236,6 +238,7 @@ func (p *PopupState) openPreferences() {
 		Width:  640,
 		Height: 600,
 	}, func(cx *core.Scope) core.Node {
+		prefs.surfaceScope = cx
 		return prefs.content(p)
 	}, func() {
 		prefs.closed.Store(true)
@@ -270,7 +273,7 @@ func (ps *prefsState) pasteAutoControl() ui.Switch {
 
 // pasteAutoRow 自定义行：授权指示跟随标题文字（复刻 FormRow 布局），开关保持与其他行右对齐不受挤压。
 func (ps *prefsState) pasteAutoRow(item ui.SettingsItem, testID string) core.Node {
-	colors := ui.ColorsOf(ps.cx)
+	colors := ui.ColorsOf(ps.windowScope())
 	desc := ui.Text(item.Description, 11.5, ui.Regular, colors.Muted)
 	desc.Style.LineHeight = 15
 	return core.View{
@@ -1035,9 +1038,17 @@ func (ps *prefsState) tabOptions(p *PopupState) []ui.Option[string] {
 	return opts
 }
 
-// prefDark 偏好页暗色判定：统一读 cx.Dark()（dark/light 经 SetAppearance 子树强制，system 跟随 Env.dark 信号实时重建）。
+// windowScope 偏好页渲染作用域：优先窗口内容作用域（跟随系统外观变化），未就绪回退应用作用域。
+func (ps *prefsState) windowScope() *core.Scope {
+	if ps.surfaceScope != nil {
+		return ps.surfaceScope
+	}
+	return ps.cx
+}
+
+// prefDark 偏好页暗色判定：读窗口内容作用域。
 func (ps *prefsState) prefDark(p *PopupState) bool {
-	return ps.cx.Dark()
+	return ps.windowScope().Dark()
 }
 
 // pageNodes 单个分类（tabID 对应）的分组卡片节点；分类大标题移除（tab 即分区标题），分组小标题保留。

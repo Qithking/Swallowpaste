@@ -31,9 +31,28 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 	if p.listRef == nil {
 		p.listRef = &core.Ref{}
 	}
+	// 过滤结果变化（搜索词/items 重建）会重建行且不经 OnOpenChange：复位受控菜单，防行重建后 Open()=true 未经右键自动弹出
+	cx.Effect(func() {
+		filtered.Get()
+		p.clearMenuRow()
+	})
 	// 上下渐变阴影条（r92 修正）：inset box-shadow 的 blur 会四边晕开，改为两条全宽渐变条叠加在列表上层，只有上下边缘有暗晕。
 	shade := core.RGBA(0x000000, 0.15)
 	fade := core.RGBA(0xffffff, 0) // 全透明（非零 RGB 避开 Color 0 = currentColor 语义）
+	// rowSelectPress 带修饰键的行按下 → 选择动作：⇧ 从锚点连选到本行过滤区间；⌘/⌃ 切换本行。
+	// 行内容视图自带 OnPress 且是按压命中的最内层（nsgo press 只派发最内层、不冒泡），List cell 上的原生 k.press 收不到事件，故在此自行实现选择语义（对齐 base.List k.press）。
+	rowSelectPress := func(i int, e core.PressEvent) {
+		items := filtered.Get()
+		if i < 0 || i >= len(items) {
+			return
+		}
+		switch {
+		case e.Modifiers.Shift:
+			p.extendSelection(items, i)
+		case e.Modifiers.Platform || e.Modifiers.Control:
+			p.selector.Toggle(items[i].ID)
+		}
+	}
 	list := base.List{
 		// 复制列表区域最小高度 150pt：空列表时面板不塌缩；FlexGrow:1 保持拖高面板时列表伸展填满。
 		Style: core.Style{MinHeight: core.Pt(150), FlexGrow: 1},
@@ -66,10 +85,10 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 							Borders:     core.Edges{Top: 1},
 							BorderColor: p.borderColor(),
 						},
-						Children: []core.Node{p.buildRow(cx, it, idx)},
+						Children: []core.Node{p.buildRow(cx, it, idx, rowSelectPress)},
 					}
 				}
-				return p.buildRow(cx, it, idx)
+				return p.buildRow(cx, it, idx, rowSelectPress)
 			})
 		},
 		Selection:     p.selector,
@@ -133,16 +152,16 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 	}
 }
 
-// buildRow 创建单行条目（规范 §6.1）：[App图标] [缩略图] 标题文本（单行截断） ⌥N
-func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.Node {
+// buildRow 创建单行条目（规范 §6.1）：[App图标] [缩略图] 标题文本（单行截断） ⌥N；selectPress 为带修饰键按下的选择动作（见 buildList）
+func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int, selectPress func(int, core.PressEvent)) core.Node {
 	// 图片条目：行内缩略图布局（ListMeta 不含图片二进制，ImageW/ImageH>0 即有图，数据经 imageData 按需加载）
 	if it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0 {
-		return p.withRowCopy(cx, it, p.buildImageRow(it, index))
+		return p.withRowCopy(cx, it, p.buildImageRow(it, index), index, selectPress)
 	}
 
 	// 文件条目：预览图标/缩略图 + 文件名
 	if it.Kind == history.KindFile {
-		return p.withRowCopy(cx, it, p.buildFileRow(it, index))
+		return p.withRowCopy(cx, it, p.buildFileRow(it, index), index, selectPress)
 	}
 
 	title := it.Preview
@@ -175,25 +194,28 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int) core.N
 
 	row := p.rowView(children, p.hoverFollow(it), it.ID)
 	row.TestID = "row-" + strconv.Itoa(index) // 测试选择器挂载点：popup_reactive_test 经 id:row-N 悬停/按下
-	// 单击行直接复制并关闭面板：base.List 桌面语义单击仅选中，行 View OnPress 补上单击复制；修饰键按住时跳过（⌘ 点选/⇧ 连选由 List 原生处理，r132 ③）
-	row.OnPress = p.rowCopyOnPress(cx, it)
+	// 单击行直接复制并关闭面板；修饰键按住时转交选择逻辑（行内层 OnPress 是 press 命中的最内层，List cell 收不到，见 buildList rowSelectPress）
+	row.OnPress = p.rowCopyOnPress(cx, it, index, selectPress)
 	return p.withContextMenu(cx, it, row)
 }
 
-// rowCopyOnPress 行单击复制回调（文字/文件/图片行共用）：修饰键按住时让位 List 原生点选/连选（r132 ③）。
-func (p *PopupState) rowCopyOnPress(cx *core.Scope, it history.Item) func(core.PressEvent) {
+// rowCopyOnPress 行单击复制回调（文字/文件/图片行共用）：无修饰键复制；⇧/⌘/⌃ 转交 selectPress 执行连选/点选（行内层 OnPress 是 press 命中的最内层，不再「让位」给收不到事件的 List cell）。
+func (p *PopupState) rowCopyOnPress(cx *core.Scope, it history.Item, index int, selectPress func(int, core.PressEvent)) func(core.PressEvent) {
 	return func(e core.PressEvent) {
 		if e.Modifiers.Platform || e.Modifiers.Control || e.Modifiers.Shift {
+			if selectPress != nil {
+				selectPress(index, e)
+			}
 			return
 		}
 		p.rowCopyAction(cx, it)
 	}
 }
 
-// withRowCopy 给文件行/图片行附加单击复制（与文字行一致）并挂右键菜单（r132 ①）。
-func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node) core.Node {
+// withRowCopy 给文件行/图片行附加单击复制/修饰键选择（与文字行一致）并挂右键菜单（r132 ①）。
+func (p *PopupState) withRowCopy(cx *core.Scope, it history.Item, row core.Node, index int, selectPress func(int, core.PressEvent)) core.Node {
 	if v, ok := row.(core.View); ok {
-		v.OnPress = p.rowCopyOnPress(cx, it)
+		v.OnPress = p.rowCopyOnPress(cx, it, index, selectPress)
 		v.Style.Cursor = core.CursorPointer
 		return p.withContextMenu(cx, it, v)
 	}
@@ -214,9 +236,29 @@ func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 
 // withContextMenu 给行包一层右键上下文菜单（r132 ①）。菜单项经 Dynamic 延迟到菜单打开时构建：
 // 行渲染期不读选择状态（selector.Len/Has 为跟踪读取），避免悬停/⌘ 点选的版本号变更触发全行重建（r96 闪动回归）。
+// 行 StyleFunc 跟踪读 menuRow：菜单弹出层接管指针致 List 原生 Hover 子样式失效，据此叠回同款蓝底高亮。
+// ContextMenu 受控（Open 非 nil）：menuRow 是菜单开合真值源；opened 门控本实例实际右键，防行实例重建（滚动回收/设置变更）后残留 menuRow 使 request 早退或高亮残留。
 func (p *PopupState) withContextMenu(cx *core.Scope, it history.Item, row core.View) core.Node {
+	opened := core.NewSignal(cx, false)
+	menuOpen := func() bool { return opened.Get() && p.menuRow.Get() == it.ID }
+	row.StyleFunc = func() core.Style {
+		if menuOpen() {
+			return core.Style{Background: accentBg, Color: accentText, CornerRadius: accentRadius}
+		}
+		return core.Style{}
+	}
 	return nsgoui.ContextMenu{
+		Open:    menuOpen,
 		Trigger: row,
+		OnOpenChange: func(open bool, _ base.Reason) {
+			opened.Set(open)
+			if open {
+				p.menuRow.Set(it.ID)
+			} else if p.menuRow.GetUntracked() == it.ID {
+				// 不跟踪读防回调反向依赖信号；仅值仍属本行才复位，防 A 关闭误清已打开的 B
+				p.clearMenuRow()
+			}
+		},
 		Children: []core.Node{core.Dynamic(func(openCx *core.Scope) core.Node {
 			return core.Group(p.rowMenuItems(openCx, it))
 		})},

@@ -73,6 +73,21 @@ func (p *PopupState) moveCursor(delta int) {
 	p.schedulePreviewAuto()
 }
 
+// extendCursor 按住 ⇧ 移动光标并扩展选择：以 anchor（为空时取当前光标）到目标行的过滤前列表区间连选（规范 §12.3）；目标行由当前光标按 delta 移动。
+func (p *PopupState) extendCursor(delta int) {
+	items := p.items.Get()
+	if len(items) == 0 {
+		return
+	}
+	idx := p.cursorIndex()
+	if idx < 0 {
+		idx = 0
+	}
+	next := min(max(idx+delta, 0), len(items)-1)
+	p.extendSelection(items, next)
+	p.schedulePreviewAuto()
+}
+
 // moveCursorToStart 高亮第一条（规范 §12.3）。
 func (p *PopupState) moveCursorToStart() {
 	items := p.items.Get()
@@ -197,6 +212,9 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	// ↑ / ⌃P：高亮上一条
 	panelCx.OnKeyWith("up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
 	panelCx.OnKeyWith("ctrl+p", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
+	// ⇧↓ / ⇧↑：扩展多选（无锚点时以当前光标为锚，见 extendSelection；交互文档 §12.3）
+	panelCx.OnKeyWith("shift+down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.extendCursor(1) })
+	panelCx.OnKeyWith("shift+up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.extendCursor(-1) })
 	// ⌘↓ / ⌥↓ / Page Down：高亮最后一条
 	panelCx.OnKeyWith("mod+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 	panelCx.OnKeyWith("alt+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
