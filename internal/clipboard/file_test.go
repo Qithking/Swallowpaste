@@ -1,5 +1,4 @@
-// file.go 文件 URL 提取测试：file:// 文本与 public.file-url 表示识别为文件条目、路径百分号解码、多行 URL 合并多文件条目、
-// 混合剪贴板只记一条、伴随 URL 文本不产重复条目、非法/远程/相对路径拒绝。真实文件用 t.TempDir 构造。
+// file.go 文件 URL 提取测试：file:// 文本与 public.file-url 表示识别为文件条目、路径百分号解码、多行 URL 合并多文件条目、混合剪贴板只记一条、伴随 URL 文本不产重复条目、非法/远程/相对路径拒绝；真实文件用 t.TempDir 构造。
 package clipboard
 
 import (

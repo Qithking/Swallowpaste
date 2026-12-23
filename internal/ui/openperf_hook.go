@@ -2,8 +2,7 @@
 
 package ui
 
-// openperf 构建标签下的临时取证钩子：按 SWALLOWPASTE_TARGET 在指定延迟后打开
-// 对应「非主界面」页面并输出首帧耗时；仅用于性能诊断，生产构建由 openperf_noop.go 空实现。
+// openperf 构建标签下的临时取证钩子：按 SWALLOWPASTE_TARGET 在指定延迟后打开对应「非主界面」页面并输出首帧耗时，仅用于性能诊断，生产构建由 openperf_noop.go 空实现。
 
 import (
 	"log"
@@ -19,7 +18,6 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// InstallOpenPerf 安装自检驱动（openperf 构建）。
 func InstallOpenPerf(cx *core.Scope, panel *PopupPanel) {
 	p := panel.state
 	target := os.Getenv("SWALLOWPASTE_TARGET")

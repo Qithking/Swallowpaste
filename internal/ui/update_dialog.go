@@ -14,7 +14,6 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// updatePhase 更新流程的阶段。
 type updatePhase int
 
 const (
@@ -25,9 +24,7 @@ const (
 	phaseError                          // 出错
 )
 
-// updateDialogState 更新窗口状态（updateWin 非 nil 且窗口未关闭时存在）。
-// updateWinMaxH 更新窗口内容区高上限：短说明窗口随内容收紧无留白，长说明由说明区
-// MaxHeight 200 + 内部滚动承载，窗口最高 400（r91/r99/r122）
+// updateDialogState 更新窗口状态（updateWin 非 nil 且窗口未关闭时存在）；updateWinMaxH 为窗口内容区高上限：短说明随内容收紧无留白，长说明由说明区 MaxHeight 200 + 内部滚动承载（r91/r99/r122）。
 const updateWinMaxH = 400
 
 // updateNotesMaxH 更新说明区最大高度（长文本时内部滚动，短文本时自适应收紧）。
@@ -59,8 +56,7 @@ func newUpdateDialogState(cx *core.Scope, info *updater.ReleaseInfo) *updateDial
 	}
 }
 
-// ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发窗口内容重渲染。
-// 信号建立在独立子作用域：窗口关闭 Dispose 释放，避免每次打开泄漏一组信号（P7-8.3：使用 auxiliaryWindow 管理 scope）。
+// ensureUpdateDialog 建立更新窗口状态（已存在则复用），Set(true) 触发内容重渲染；信号建立在独立子作用域，窗口关闭 Dispose 释放，避免每次打开泄漏一组信号（P7-8.3）。
 func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialogState {
 	if p.update.dialog == nil {
 		p.update.aw.dispose() // 释放上轮残留作用域
@@ -71,8 +67,7 @@ func (p *PopupState) ensureUpdateDialog(info *updater.ReleaseInfo) *updateDialog
 	return p.update.dialog
 }
 
-// releaseUpdateDialog 清理更新窗口状态并释放信号作用域（abortDownload 须在置 nil 前调用，r98）。
-// 递增代次使旧窗口下载 goroutine 的过期回调失效（P7-8.3：使用 auxiliaryWindow 释放作用域）。
+// releaseUpdateDialog 清理更新窗口状态并释放信号作用域（abortDownload 须在置 nil 前调用，r98），递增代次使旧窗口下载 goroutine 的过期回调失效（P7-8.3）。
 func (p *PopupState) releaseUpdateDialog() {
 	p.abortDownload()
 	p.update.gen++
@@ -99,15 +94,11 @@ func (p *PopupState) openUpdateDialog(info *updater.ReleaseInfo) {
 	})
 }
 
-// resizeUpdateWin 按内容实测高调整更新窗口高度（内层内容列 OnLayout 回调，r99/r120/r122）：
-// 说明短时窗口随内容收紧（消除按钮下方留白）；长说明由说明区 MaxHeight 钳制，
-// 窗口最高 400。同值去重避免 SetWindowFrame→布局→OnLayout 反馈环。
-// cx 必须是更新窗口内容作用域：Frame/SetWindowFrame 操作该作用域对应的窗口。
+// resizeUpdateWin 按内容实测高调整更新窗口高度（内层内容列 OnLayout 回调，r99/r120/r122）：短说明随内容收紧消除按钮下方留白，长说明由说明区 MaxHeight 钳制、窗口最高 400，同值去重避免 SetWindowFrame→布局→OnLayout 反馈环；cx 必须是更新窗口内容作用域（Frame/SetWindowFrame 操作该作用域对应窗口）。
 func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 	if p.update.dialog == nil || h <= 0 {
 		return
 	}
-	// 钳制到设计上限：长说明由说明区 MaxHeight + 内部滚动承载
 	if h > updateWinMaxH {
 		h = updateWinMaxH
 	}
@@ -116,9 +107,7 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 		return
 	}
 	f := desktop.Frame(cx)
-	// SetWindowFrame 的 Height 是整窗高（含系统标题栏），winH 记的是内容区高：
-	// 差值即 chrome，回填须补上，否则真机每轮矮一个标题栏单调收缩塌陷（r120）；
-	// desktop.TitleBar 仅对 Hidden 标题栏有效，标准窗口返回 0 不能用
+	// SetWindowFrame 的 Height 是整窗高（含系统标题栏）而 winH 记内容区高，差值即 chrome，回填须补上，否则真机每轮矮一个标题栏单调收缩塌陷（r120，desktop.TitleBar 仅对 Hidden 标题栏有效不能用）
 	chrome := f.Height - core.Points(ud.winH)
 	if chrome < 0 {
 		chrome = 0 // Frame 未就绪时兜底防负
@@ -128,7 +117,6 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 	desktop.SetWindowFrame(cx, f)
 }
 
-// closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件、释放信号作用域）。
 func (p *PopupState) closeUpdateDialog() {
 	if p.update.aw.isOpen() {
 		w := p.update.aw.win
@@ -140,7 +128,6 @@ func (p *PopupState) closeUpdateDialog() {
 	p.releaseUpdateDialog()
 }
 
-// abortDownload 取消进行中的下载并清理临时文件（主循环调用）。
 func (p *PopupState) abortDownload() {
 	if p.update.dialog == nil {
 		return
@@ -162,7 +149,6 @@ func (p *PopupState) startDownload() {
 		return
 	}
 	ud := p.update.dialog
-	// 防重入：已有下载进行中时拒绝
 	if ud.cancel != nil {
 		return
 	}
@@ -208,8 +194,8 @@ func (p *PopupState) startDownload() {
 			if ctx.Err() != nil {
 				return
 			}
-			cancel()        // 释放 WithCancel 资源（下载正常结束）
-			ud.cancel = nil // 清除取消标记
+			cancel() // 释放 WithCancel 资源（下载正常结束）
+			ud.cancel = nil
 			if err != nil {
 				ud.phase.Set(phaseError)
 				ud.errMsg.Set("下载失败：" + err.Error())
@@ -222,7 +208,6 @@ func (p *PopupState) startDownload() {
 	}()
 }
 
-// cancelDownload 取消下载：中断下载、清半成品并回到「更新」按钮状态（窗口保留）。
 func (p *PopupState) cancelDownload() {
 	if p.update.dialog == nil {
 		return
@@ -235,7 +220,6 @@ func (p *PopupState) cancelDownload() {
 	ud.errMsg.Set("")
 }
 
-// installAndRestart 执行安装并重启。
 func (p *PopupState) installAndRestart() {
 	if p.update.dialog == nil || p.updater == nil {
 		return
@@ -262,7 +246,6 @@ func (p *PopupState) installAndRestart() {
 		p.cx.Post(func() {
 			updater.CleanupTemp(tmpPath)
 			ud.tmpFile = ""
-			// 重启
 			if p.updater.Restarter != nil {
 				if err := p.updater.Restarter.Restart(); err != nil {
 					log.Printf("[updater] 重启接力失败（磁盘可能已是新版，用户需手动打开）: %v", err)
@@ -275,7 +258,6 @@ func (p *PopupState) installAndRestart() {
 	}()
 }
 
-// retryDownload 重新下载（出错后重试）。
 func (p *PopupState) retryDownload() {
 	if p.update.dialog == nil {
 		return
@@ -291,7 +273,6 @@ func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	})
 }
 
-// buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
 func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 	if p.update.dialog == nil {
 		return core.View{}
@@ -299,7 +280,6 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 	ud := p.update.dialog
 	phase := ud.phase.Get()
 
-	// 版本信息行
 	versionRow := core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 		Children: []core.Node{
@@ -318,7 +298,7 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 			Style: core.Style{
 				Padding: core.All(8), BorderWidth: 1, BorderColor: p.borderColor(),
 				CornerRadius: core.Points(8),
-				MaxHeight:    core.Pt(updateNotesMaxH), // r122：钳制说明区高度，短文本自适应收紧，长文本内部滚动
+				MaxHeight:    core.Pt(updateNotesMaxH),
 			},
 			Children: []core.Node{
 				core.Scroll{
@@ -369,7 +349,6 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 		}
 	}
 
-	// 错误信息
 	var errorRow core.Node
 	if phase == phaseError {
 		errMsg := ud.errMsg.Get()
@@ -416,7 +395,6 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 			},
 		})
 	case phaseReady:
-		// 下载完成：安装并重启
 		buttons = append(buttons, base.Button{
 			TestID:  "installAndRestart",
 			OnPress: func(core.PressEvent) { p.installAndRestart() },
@@ -429,7 +407,6 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 			},
 		})
 	case phaseError:
-		// 出错：重试 + 关闭
 		buttons = append(buttons, base.Button{
 			TestID:  "retryDownload",
 			OnPress: func(core.PressEvent) { p.retryDownload() },
@@ -470,8 +447,7 @@ func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 		sizeText = fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, ud.asset.Size))
 	}
 
-	// 外层 View 作为窗口根节点（被 stretch 填满窗口内容区），
-	// 内层内容列的 OnLayout 报告内容固有高（Column 主轴按内容排列，不被 stretch）
+	// 外层 View 作为窗口根节点（被 stretch 填满内容区），内层内容列的 OnLayout 报告固有高（Column 主轴按内容排列，不被 stretch）
 	return core.View{
 		Style: core.Style{Direction: core.Column},
 		Children: []core.Node{

@@ -1,8 +1,6 @@
 //go:build darwin
 
-// macOS 专属补充测试：以 PATH 注入假 plutil/mdfind/sips，在无真机依赖的 CI 上覆盖
-// 扫描链路（plistInfo/scanOne/localizedAppName/appsFromDirs）、Spotlight 定位分支与
-// WarmPNG→pngUncached→sips→落缓存的完整成功链。
+// macOS 专属补充测试：以 PATH 注入假 plutil/mdfind/sips，在无真机依赖的 CI 上覆盖扫描链路、Spotlight 定位分支与 WarmPNG→pngUncached→sips→落缓存的完整成功链。
 package appicon
 
 import (
@@ -92,7 +90,6 @@ func TestAppsFromDirsWithFakePlutil(t *testing.T) {
 	mkApp("Sub.app")
 	mkApp("Nested/Deep.app")
 	mkApp("Local.app")
-	// Local.app 带中文本地化
 	zhDir := filepath.Join(root, "Local.app", "Contents", "Resources", "zh-Hans.lproj")
 	if err := os.MkdirAll(zhDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -130,8 +127,7 @@ printf '{"CFBundleIdentifier":"com.test.%s","CFBundleName":"%s"}' "$app" "$app"
 	}
 }
 
-// TestLocateAppMdfindBranch 扫描表未命中回退 mdfind：取首个 .app 命中；输出无 .app /
-// mdfind 失败 / 非法 bundle id 均安全返回空串；表命中优先于 Spotlight。
+// TestLocateAppMdfindBranch 扫描表未命中回退 mdfind 取首个 .app 命中；输出无 .app / mdfind 失败 / 非法 bundle id 均安全返回空串，表命中优先于 Spotlight。
 func TestLocateAppMdfindBranch(t *testing.T) {
 	resetTableForTest()
 	t.Cleanup(resetTableForTest)
@@ -157,7 +153,6 @@ exit 1
 		t.Fatalf("mdfind 失败应返回空串，got %q", got)
 	}
 
-	// 表命中优先于 Spotlight
 	setTableForTest(map[string]string{"com.test.found": "/Seeded.app"})
 	if got := locateApp("com.test.found"); got != "/Seeded.app" {
 		t.Fatalf("表命中应直接返回，got %q", got)
@@ -176,8 +171,7 @@ func TestPngFromDesktopPlaceholder(t *testing.T) {
 	}
 }
 
-// TestWarmPNGResolvesAndNotifies 完整成功链：WarmPNG → pngUncached → 表定位 .app →
-// findIconFile → 假 sips 转 PNG → 落磁盘缓存 → memIcons 缓存 + 就绪回调。
+// TestWarmPNGResolvesAndNotifies 完整成功链：WarmPNG → pngUncached → 表定位 .app → findIconFile → 假 sips 转 PNG → 落磁盘缓存 → memIcons 缓存 + 就绪回调。
 func TestWarmPNGResolvesAndNotifies(t *testing.T) {
 	isolateCacheDir(t)
 
@@ -256,7 +250,6 @@ func TestListInstalledApps(t *testing.T) {
 		seen[a.BundleID] = struct{}{}
 	}
 
-	// buildScanTable 与列表同源投影：非 nil 映射
 	if tbl := buildScanTable(); tbl == nil {
 		t.Fatal("buildScanTable 应返回非 nil 映射")
 	}
@@ -288,7 +281,6 @@ exit 1
 		t.Fatalf("sips 失败应返回 nil, nil，got %v, %v", b, err)
 	}
 
-	// .app 内无 .icns：findIconFile 返回空路径，pngUncached 安全返回
 	noIcon := resDir("NoIcon.app")
 	_ = noIcon
 	setTableForTest(map[string]string{"com.test.noicon": filepath.Join(root, "NoIcon.app")})

@@ -23,8 +23,7 @@ func ListInstalledApps() []AppEntry {
 	}
 }
 
-// Name 按 bundle id 查应用显示名；未就绪返回 ""（非阻塞，渲染路径安全）。
-// 调用方须先经 WarmupAll 后台预热，就绪后通过 NamesReadyCallback 刷新 UI。
+// Name 按 bundle id 查应用显示名；未就绪返回 ""（非阻塞，渲染路径安全）。调用方须先经 WarmupAll 后台预热，就绪后通过 NamesReadyCallback 刷新 UI。
 func Name(id string) string {
 	namesMu.RLock()
 	defer namesMu.RUnlock()
@@ -34,8 +33,7 @@ func Name(id string) string {
 	return namesTable[id]
 }
 
-// WarmupAll 启动预热统一入口：darwin 一次全盘扫描同时回填显示名/应用列表与图标扫描表（含持久化），
-// 子进程峰值较原 Warmup+WarmNames 双链减半（r160 立项）；其余平台仅走图标表预热，并发只启动一次。
+// WarmupAll 启动预热统一入口：darwin 一次全盘扫描同时回填显示名/应用列表与图标扫描表（含持久化），子进程峰值较原 Warmup+WarmNames 双链减半（r160 立项）；其余平台仅走图标表预热，并发只启动一次。
 func WarmupAll() {
 	if runtime.GOOS == "windows" {
 		return // Windows 图标走 exe 提取，无需扫描表（沿用原 Warmup 短路语义）
@@ -104,8 +102,7 @@ func SetNamesReadyCallback(fn func()) {
 	}
 }
 
-// Apps 返回已预热的已安装应用列表（WarmupAll 时一并构建）；未就绪返回 nil（非阻塞，渲染路径安全）。
-// 选择应用对话框优先读它命中缓存秒开，避免打开对话框时才开始全盘扫描拖慢首帧。
+// Apps 返回已预热的已安装应用列表（WarmupAll 时一并构建）；未就绪返回 nil（非阻塞，渲染路径安全）。选择应用对话框优先读它命中缓存秒开，避免打开对话框时才开始全盘扫描拖慢首帧。
 func Apps() []AppEntry {
 	namesMu.RLock()
 	defer namesMu.RUnlock()

@@ -1,5 +1,4 @@
-// Package ui 的平台依赖注入（P7-8.4）：appicon 全局回调、paste.EnsureAccessibility、desktop.RequestQuit 抽象为接口。
-// 测试注入 mock 避免触发真实 osascript / 全局回调覆盖 / 应用退出。
+// Package ui 的平台依赖注入（P7-8.4）：appicon 全局回调、paste.EnsureAccessibility、desktop.RequestQuit 抽象为接口，测试注入 mock 避免触发真实 osascript / 全局回调覆盖 / 应用退出。
 package ui
 
 import (
@@ -10,8 +9,7 @@ import (
 	"github.com/thking/swallowpaste/internal/paste"
 )
 
-// PlatformDeps 抽象平台级外部依赖，测试中注入 mock（P7-8.4）。
-// 生产环境使用 defaultPlatformDeps 走真实调用；测试环境注入 mock 避免副作用。
+// PlatformDeps 抽象平台级外部依赖：生产用 defaultPlatformDeps 走真实调用，测试注入 mock 避免副作用（P7-8.4）。
 type PlatformDeps interface {
 	// SetIconReadyCallback 注册应用图标扫描表就绪全局回调（测试中避免覆盖全局回调）。
 	SetIconReadyCallback(cb func())
@@ -32,37 +30,30 @@ type PlatformDeps interface {
 // defaultPlatformDeps 生产环境实现：走真实 appicon / paste / desktop 调用。
 type defaultPlatformDeps struct{}
 
-// SetIconReadyCallback 注册应用图标扫描表就绪全局回调。
 func (defaultPlatformDeps) SetIconReadyCallback(cb func()) {
 	appicon.SetReadyCallback(cb)
 }
 
-// SetPNGReadyCallback 注册单应用图标 PNG 加载就绪全局回调。
 func (defaultPlatformDeps) SetPNGReadyCallback(cb func(string)) {
 	appicon.SetPNGReadyCallback(cb)
 }
 
-// SetNamesReadyCallback 注册应用显示名表就绪全局回调。
 func (defaultPlatformDeps) SetNamesReadyCallback(cb func()) {
 	appicon.SetNamesReadyCallback(cb)
 }
 
-// EnsureAccessibility 引导用户授权辅助功能（macOS）。
 func (defaultPlatformDeps) EnsureAccessibility() error {
 	return paste.EnsureAccessibility()
 }
 
-// RequestQuit 请求应用退出。
 func (defaultPlatformDeps) RequestQuit(cx *core.Scope) {
 	desktop.RequestQuit(cx)
 }
 
-// SetLaunchAtLogin 走真实 desktop 注册系统登录项。
 func (defaultPlatformDeps) SetLaunchAtLogin(cx *core.Scope, on bool) {
 	desktop.SetLaunchAtLogin(cx, on)
 }
 
-// LaunchAtLogin 走真实 desktop 异步回读系统登录项状态。
 func (defaultPlatformDeps) LaunchAtLogin(cx *core.Scope, done func(on bool)) {
 	desktop.LaunchAtLogin(cx, done)
 }

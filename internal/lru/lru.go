@@ -1,5 +1,4 @@
-// Package lru 通用线程安全 LRU 缓存：Get/Put 均刷新访问序，超上限淘汰最久未访问条目。
-// 供 clipboard（文件引用路径解析）与 ui（图片二进制）两处复用，消除重复实现。
+// Package lru 通用线程安全 LRU 缓存：Get/Put 均刷新访问序，超上限淘汰最久未访问条目；供 clipboard 与 ui 复用。
 package lru
 
 import (

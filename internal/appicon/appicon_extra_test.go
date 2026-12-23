@@ -85,7 +85,6 @@ func TestEnsureTableAlreadyBuilding(t *testing.T) {
 
 // TestSetReadyCallbackSemantics 表已就绪时同步回调；未就绪时挂起，fillTable 完成后触发一次。
 func TestSetReadyCallbackSemantics(t *testing.T) {
-	// 已就绪分支
 	setTableForTest(map[string]string{"com.a": "/a"})
 	t.Cleanup(resetTableForTest)
 	called := false
@@ -94,7 +93,6 @@ func TestSetReadyCallbackSemantics(t *testing.T) {
 		t.Fatal("表已就绪时 SetReadyCallback 应立即同步回调")
 	}
 
-	// 未就绪分支：注册后挂起，fillTable 完成时触发
 	resetTableForTest()
 	called = false
 	SetReadyCallback(func() { called = true })
@@ -190,10 +188,7 @@ func TestWarmPNGFailureMarksNegativeCache(t *testing.T) {
 	}
 }
 
-// TestEnsureTableStartsBackgroundBuildWhenCacheEmpty 持久化表为空（{}）时启动后台构建：
-// ensureTable 立即返回 nil，完成后触发就绪回调。
-// 注意：后台构建的 fillTable 结果取决于 buildScanTable() 在当前平台的行为
-//（macOS 上 buildScanTable 返回 nil）。这里验证"启动-回调"语义，不依赖构建结果。
+// TestEnsureTableStartsBackgroundBuildWhenCacheEmpty 持久化表为空（{}）时启动后台构建：ensureTable 立即返回 nil，完成后触发就绪回调；fillTable 结果取决于当前平台 buildScanTable（macOS 返回 nil），这里只验证"启动-回调"语义。
 func TestEnsureTableStartsBackgroundBuildWhenCacheEmpty(t *testing.T) {
 	isolateCacheDir(t)
 	resetTableForTest()
@@ -218,18 +213,14 @@ func TestEnsureTableStartsBackgroundBuildWhenCacheEmpty(t *testing.T) {
 	}
 	select {
 	case <-ready:
-		// 后台构建完成并触发就绪回调（语义验证通过）
 	case <-time.After(60 * time.Second):
 		t.Fatal("等待后台构建就绪回调超时")
 	}
 }
 
-// TestDesktopDirsExplicitXDG 测试显式 XDG_DATA_HOME / XDG_DATA_DIRS 设置。
-// 注意：filepath.SplitList 在 Windows 上用 ';' 分隔而非 ':'，
-// 因此跨平台环境变量值不具可移植性；仅测当前平台可解析的格式。
+// TestDesktopDirsExplicitXDG 测试显式 XDG_DATA_HOME / XDG_DATA_DIRS 设置；filepath.SplitList 在 Windows 上用 ';' 而非 ':'，跨平台环境变量值不具可移植性，仅测当前平台可解析的格式。
 func TestDesktopDirsExplicitXDG(t *testing.T) {
 	home := t.TempDir()
-	// 构造当前平台可解析的路径列表分隔符
 	sep := string([]rune{filepath.ListSeparator}) // ':' on Unix, ';' on Windows
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "xdg-data-home"))
 	t.Setenv("XDG_DATA_DIRS", filepath.Join(home, "dir1")+sep+filepath.Join(home, "dir2"))
@@ -244,8 +235,7 @@ func TestDesktopDirsExplicitXDG(t *testing.T) {
 	}
 }
 
-// TestDesktopDirsDefaultFallback 测试无 XDG_DATA_HOME 时回退 ~/.local/share，
-// 无 XDG_DATA_DIRS 时使用默认 "/usr/local/share:/usr/share"。
+// TestDesktopDirsDefaultFallback 测试无 XDG_DATA_HOME 时回退 ~/.local/share，无 XDG_DATA_DIRS 时使用默认 "/usr/local/share:/usr/share"。
 func TestDesktopDirsDefaultFallback(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", "")
@@ -256,7 +246,6 @@ func TestDesktopDirsDefaultFallback(t *testing.T) {
 	default:
 		t.Setenv("HOME", home)
 	}
-	// 期望值用 filepath.SplitList 构造，与实现的平台分隔符语义一致（Windows 用 ';'，整串为一个元素）
 	want := []string{filepath.Join(home, ".local", "share")}
 	want = append(want, filepath.SplitList("/usr/local/share:/usr/share")...)
 	want = append(want, "/var/lib/flatpak/exports/share")

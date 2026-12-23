@@ -17,7 +17,6 @@ type hotkeyRecorder struct {
 	ref    core.Ref // 录制态自聚焦以接收按键
 }
 
-// newHotkeyRecorder 构造录制控件。
 func newHotkeyRecorder(cx *core.Scope, apply func(), sig *core.Signal[string], testID string) hotkeyRecorder {
 	return hotkeyRecorder{
 		cx:     cx,
@@ -28,7 +27,6 @@ func newHotkeyRecorder(cx *core.Scope, apply func(), sig *core.Signal[string], t
 	}
 }
 
-// start 进入录制态并自聚焦以接收按键。
 func (r *hotkeyRecorder) start() {
 	r.rec.Set(true)
 	r.ref.Focus()

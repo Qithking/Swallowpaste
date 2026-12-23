@@ -1,7 +1,6 @@
 //go:build linux
 
-// Linux 事件驱动剪贴板监听（文档第 12 项）：Wayland 走 data-control（golang.design/x/clipboard）、
-// X11 走 XFixes v5（go-xgb），均纯 Go 只收信号，读取入库走 nsgo；失败由 StartPoller 回退纯轮询。
+// Linux 事件驱动剪贴板监听（文档第 12 项）：Wayland 走 data-control（golang.design/x/clipboard）、X11 走 XFixes v5（go-xgb），均纯 Go 只收信号，读取入库走 nsgo；失败由 StartPoller 回退纯轮询。
 package clipboard
 
 import (
@@ -26,8 +25,7 @@ const (
 	backendX11
 )
 
-// linuxWatcher 是 Linux 平台的剪贴板变化监听器，事件独占（启动成功后轮询停止）。
-// debounceCh 防抖：50ms 内多次通知只触发一次 onChange，避免多格式复制产生多次完整剪贴板读取。
+// linuxWatcher 是 Linux 平台的剪贴板变化监听器，事件独占（启动成功后轮询停止）；debounceCh 防抖使 50ms 内多次通知只触发一次 onChange，避免多格式复制产生多次完整剪贴板读取。
 type linuxWatcher struct {
 	backend    backendKind
 	cancel     context.CancelFunc
@@ -36,7 +34,7 @@ type linuxWatcher struct {
 	atom       xproto.Atom
 	onChange   func()
 	stopOnce   sync.Once
-	debounceCh chan struct{} // 收到通知后写入此 channel，由 debounceLoop 合并
+	debounceCh chan struct{}
 }
 
 // newPlatformWatcher 按会话环境选择后端：Wayland 会话优先，其次 X11；无显示环境回退轮询。
@@ -74,7 +72,6 @@ func (w *linuxWatcher) Start(cx *core.Scope, onChange func()) error {
 	w.mu.Lock()
 	w.cancel = cancel
 	w.mu.Unlock()
-	// 启动防抖循环
 	go w.debounceLoop(ctx)
 	return nil
 }
@@ -89,8 +86,7 @@ func (w *linuxWatcher) startWayland(ctx context.Context) error {
 	return nil
 }
 
-// debounceFire 把通知写入防抖 channel；debounceLoop 会在 50ms 静默后触发一次 onChange。
-// 非阻塞写入：channel 缓冲为 1，已有待处理通知时直接丢弃（合并）。
+// debounceFire 把通知非阻塞写入防抖 channel（缓冲为 1，已有待处理通知时直接丢弃合并），由 debounceLoop 在 50ms 静默后触发一次 onChange。
 func (w *linuxWatcher) debounceFire() {
 	select {
 	case w.debounceCh <- struct{}{}:
@@ -98,14 +94,12 @@ func (w *linuxWatcher) debounceFire() {
 	}
 }
 
-// debounceLoop 从 debounceCh 读取通知，50ms 内无新通知则触发 onChange。
-// 这样一次多格式复制产生的多次通知只触发一次完整剪贴板读取。
+// debounceLoop 从 debounceCh 读取通知，50ms 内无新通知则触发 onChange，使一次多格式复制的多次通知只读一次完整剪贴板。
 func (w *linuxWatcher) debounceLoop(ctx context.Context) {
 	const debounceDelay = 50 * time.Millisecond
 	for {
 		select {
 		case <-w.debounceCh:
-			// 收到通知后等待 50ms，期间的新通知会被合并（channel 积压后非阻塞写入丢弃）
 			select {
 			case <-time.After(debounceDelay):
 				fireOnChange(&w.mu, &w.onChange)
@@ -118,8 +112,7 @@ func (w *linuxWatcher) debounceLoop(ctx context.Context) {
 	}
 }
 
-// watchChannel 转发 Watch 通道变化到防抖 channel；ctx 取消或通道关闭后退出。
-// 一次多格式复制可能触发多次通知，由防抖循环合并为一次 onChange。
+// watchChannel 转发 Watch 通道变化到防抖 channel，ctx 取消或通道关闭后退出；一次多格式复制的多次通知由防抖循环合并为一次 onChange。
 func (w *linuxWatcher) watchChannel(ctx context.Context, ch <-chan clipboard.Data) {
 	for {
 		select {
@@ -203,7 +196,7 @@ func (w *linuxWatcher) x11Loop() {
 func (w *linuxWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		w.mu.Lock()
-		w.onChange = nil // 清空回调：防抖循环可能仍在等待 50ms 定时器，置 nil 使 fireOnChange 跳过
+		w.onChange = nil
 		cancel := w.cancel
 		conn := w.xconn
 		w.mu.Unlock()

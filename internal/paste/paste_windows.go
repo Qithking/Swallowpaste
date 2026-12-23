@@ -16,10 +16,8 @@ const (
 	keyeventfKeyUp = 0x0002
 )
 
-// Available 报告自动粘贴是否可用（keybd_event 无需权限，恒可用）。
 func Available() bool { return true }
 
-// Paste 向当前前台应用发送 Ctrl+V；调用前需确保目标内容已写入系统剪贴板。
 func Paste() error {
 	// Ctrl 按下 → V 按下 → V 抬起 → Ctrl 抬起（错误码忽略：无前台窗口时粘贴自然落空）
 	_, _, _ = procKeybdEvent.Call(vkLControl, 0, 0, 0)
@@ -29,5 +27,4 @@ func Paste() error {
 	return nil
 }
 
-// EnsureAccessibility Windows 无需辅助权限，空操作。
 func EnsureAccessibility() error { return nil }

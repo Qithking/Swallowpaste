@@ -1,5 +1,4 @@
-// settings.go 存取测试：Default 基线、YAML 保存加载往返、配置缺失/损坏回退默认值、快捷键与高级项默认值及持久化。
-// 用临时目录构造 settings.yaml 隔离真实配置。
+// settings.go 存取测试：Default 基线、YAML 保存加载往返、配置缺失/损坏回退默认值、快捷键与高级项默认值及持久化；用临时目录构造 settings.yaml 隔离真实配置。
 package settings
 
 import (
@@ -38,15 +37,12 @@ func TestDefault(t *testing.T) {
 	if s.PopupWidth != 350 {
 		t.Errorf("expected PopupWidth=350, got %f", s.PopupWidth)
 	}
-	// PopupHeight 为面板最大高度，默认 500（把手可调）
 	if s.PopupHeight != 500 {
 		t.Errorf("expected PopupHeight=500, got %f", s.PopupHeight)
 	}
 }
 
-// isolateConfigDir 把 os.UserConfigDir 的目录来源重定向到临时路径：
-// darwin 走 HOME；windows 走 %AppData%；linux 的 UserConfigDir 优先读 XDG_CONFIG_HOME，
-// 仅重定向 HOME 会被 runner 预设的 XDG_CONFIG_HOME 旁路，须一并覆盖。
+// isolateConfigDir 把 os.UserConfigDir 的目录来源重定向到临时路径：darwin 走 HOME、windows 走 %AppData%，linux 的 UserConfigDir 优先读 XDG_CONFIG_HOME，仅重定向 HOME 会被 runner 预设值旁路故须一并覆盖。
 func isolateConfigDir(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
@@ -96,7 +92,6 @@ func TestSaveAndLoad(t *testing.T) {
 func TestLoadMissing(t *testing.T) {
 	isolateConfigDir(t)
 
-	// 配置文件不存在：返回默认值
 	s := Load()
 	if s.MaxItems != 100 {
 		t.Errorf("expected default MaxItems=100, got %d", s.MaxItems)
@@ -128,7 +123,6 @@ func TestHotkey(t *testing.T) {
 func TestDefaultAdvanced(t *testing.T) {
 	s := Default()
 
-	// §13.1 General
 	if !s.CheckForUpdatesAuto {
 		t.Error("expected CheckForUpdatesAuto=true")
 	}
@@ -148,14 +142,12 @@ func TestDefaultAdvanced(t *testing.T) {
 		t.Errorf("expected PreviewHotkey=ctrl+space, got %q", s.PreviewHotkey)
 	}
 
-	// §13.2 Appearance
 	if s.Theme != "system" {
 		t.Errorf("expected Theme=system, got %q", s.Theme)
 	}
 	if s.MenuIcon != "app" {
 		t.Errorf("expected MenuIcon=app, got %q", s.MenuIcon)
 	}
-	// §13.3 Storage
 	if !s.SaveFiles {
 		t.Error("expected SaveFiles=true")
 	}
@@ -169,7 +161,6 @@ func TestDefaultAdvanced(t *testing.T) {
 		t.Errorf("expected SortBy=last_copy, got %q", s.SortBy)
 	}
 
-	// §13.5 Advanced
 	if s.IgnoreEvents {
 		t.Error("expected IgnoreEvents=false")
 	}
@@ -195,7 +186,6 @@ func TestSaveLoadAdvanced(t *testing.T) {
 	original.MenuIcon = "scissors"
 	original.ClearHistoryDays = 7
 
-	// 粘贴增强（r108 ⑦⑧）
 	original.CopyAsPlainText = true
 	original.PasteQueue = true
 	original.PasteQueueHotkey = "shift+cmd+x"

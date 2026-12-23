@@ -24,7 +24,6 @@ type foundationSelectorSet struct {
 
 // Foundation 的 NSURL 能把内核文件引用 URL（file:///.file/id=...）解析为真实路径；open(2) 无法打开 /.file 别名（ENOTDIR），故走 Foundation。
 var foundationClasses = sync.OnceValue(func() foundationClassSet {
-	// dlopen 失败时类查找返回 0，调用方按解析失败处理。
 	_, _ = purego.Dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", purego.RTLD_GLOBAL|purego.RTLD_NOW)
 	return foundationClassSet{
 		nsurl:           objc.ID(objc.GetClass("NSURL")),

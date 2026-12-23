@@ -20,7 +20,6 @@ var (
 	testKeyBytes []byte
 )
 
-// keyLen 是 AES-256 密钥字节长度。
 const keyLen = 32
 
 // encrypt 用 AES-256-GCM 加密，输出 nonce(12B)||密文(含 16B tag)；空输入返回 nil（NULL 列不加密）。

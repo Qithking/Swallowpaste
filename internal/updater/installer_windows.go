@@ -13,18 +13,15 @@ import (
 	"time"
 )
 
-// winInstaller Windows 安装器。
 type winInstaller struct{}
 
-// NewInstaller 创建当前平台的安装器。
 func NewInstaller() Installer {
 	return &winInstaller{}
 }
 
 const installTimeout = 3 * time.Minute
 
-// Install 启动 NSIS 安装器（/S 静默模式）并等待其完成，超时 3 分钟。
-// 不再依赖 NSIS 脚本 .onInstSuccess 自启（跨进程隐式契约）：安装完成后 Restart 负责拉起新版本。
+// Install 启动 NSIS 安装器（/S 静默模式）并等待其完成，超时 installTimeout：不依赖 NSIS 脚本 .onInstSuccess 自启（跨进程隐式契约），安装完成后由 Restart 负责拉起新版本。
 func (winInstaller) Install(setupPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	defer cancel()
@@ -37,10 +34,8 @@ func (winInstaller) Install(setupPath string) error {
 	return nil
 }
 
-// winRestarter Windows 重启器。
 type winRestarter struct{}
 
-// NewRestarter 创建当前平台的重启器。
 func NewRestarter() Restarter {
 	return &winRestarter{}
 }
@@ -51,8 +46,7 @@ func (winRestarter) Restart() error {
 	if err != nil {
 		return fmt.Errorf("获取可执行路径失败: %w", err)
 	}
-	// 优先取同目录 .exe 替代（Install 把 exe 换成同路径了）
-	_ = filepath.Ext(exe) // 确保路径语义清晰
+	_ = filepath.Ext(exe)
 	cmd := exec.Command(exe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {

@@ -66,8 +66,7 @@ func TestNewRestarterType(t *testing.T) {
 	}
 }
 
-// installFakeHDIUtil 在临时目录放置假 hdiutil（输出由 FAKE_HDIUTIL_OUT 指定、恒成功），
-// 并把该目录置于 PATH 首位，从而在无真机挂载的 CI 上覆盖 Install 的挂载后分支。
+// installFakeHDIUtil 在临时目录放置恒成功、输出由 FAKE_HDIUTIL_OUT 指定的假 hdiutil 并置于 PATH 首位，从而在没有真机挂载的 CI 上覆盖 Install 的挂载后分支。
 func installFakeHDIUtil(t *testing.T, out string) {
 	t.Helper()
 	dir := t.TempDir()

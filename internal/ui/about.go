@@ -14,10 +14,7 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// ─── 关于窗口 ───
-
-// openAbout 打开「关于」窗口（参考 Maccy 关于页：居中图标、名称、版本、检查更新、链接与版权）。
-// 窗口信号建立在独立子作用域，关闭时 Dispose 释放（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）。
+// openAbout 打开「关于」窗口：窗口信号建立在独立子作用域，关闭时 Dispose 释放（P7-8.3：使用 auxiliaryWindow 统一管理生命周期）。
 func (p *PopupState) openAbout() {
 	if p.about.showFront() {
 		return
@@ -56,7 +53,6 @@ func (p *PopupState) openAbout() {
 					Content: "版本 " + version,
 					Style:   core.Style{FontSize: 11, Color: p.textSecondary()},
 				},
-				// 运行状态提示：热键注册失败 / 历史库降级（仅异常时显示）
 				p.aboutWarningRow(),
 				// 检查更新按钮：用 base.Button 替代裸 View.OnPress（普通窗口中 OnPress 可能不触发）
 				base.Button{
@@ -67,9 +63,7 @@ func (p *PopupState) openAbout() {
 						core.Text{Content: "检查更新", Style: core.Style{FontSize: 11, Color: core.RGBA(0x0a84ff, 1)}},
 					},
 				},
-				// 检查结果行：发现新版本可点击打开更新对话框（其余为状态文本）
 				p.updateResultRow(11),
-				// GitHub 仓库链接
 				base.Button{
 					OnPress: func(core.PressEvent) {
 						openURL("https://github.com/Qithking/Swallowpaste")
@@ -132,7 +126,6 @@ func openURL(url string) {
 	}
 }
 
-// currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
 func currentVersionLabel() string {
 	if v := currentVersion(); v != "" {
 		return v
@@ -161,7 +154,6 @@ func (p *PopupState) updateResultRow(fontSize core.Points) core.Node {
 	})
 }
 
-// aboutControls 偏好设置「关于」分组的两个控件：版本信息与检查更新。
 func (p *PopupState) aboutControls() (core.Node, core.Node) {
 	version := core.Text{
 		Content: "版本 " + currentVersionLabel(),
@@ -178,7 +170,6 @@ func (p *PopupState) aboutControls() (core.Node, core.Node) {
 					core.Text{Content: "检查更新", Style: core.Style{FontSize: 12}},
 				},
 			},
-			// 结果行：发现新版本可点击打开更新对话框（其余为状态文本）
 			p.updateResultRow(12),
 		},
 	}
@@ -235,12 +226,10 @@ func (p *PopupState) checkUpdate(silent bool) {
 			}
 			log.Printf("[update] %s", res.Text)
 			p.updResult.Set(res)
-			// r133：自动检查发现新版本不直接弹独立更新窗口——新窗口抢焦点会触发主面板 HideOnBlur 自动收起；
-			// 只更新页脚版本号 badge，用户点击 badge 或关于页再打开独立更新窗口
+			// r133：自动检查发现新版本不直接弹独立更新窗口（新窗口抢焦点会触发主面板 HideOnBlur 自动收起），只更新页脚版本号 badge 由用户点击再打开
 			if silent {
 				return
 			}
-			// 手动检查（关于窗口内发起）发现新版本时打开更新对话框
 			if res.Release != nil {
 				p.openUpdateDialog(res.Release)
 			}
@@ -248,7 +237,6 @@ func (p *PopupState) checkUpdate(silent bool) {
 	}()
 }
 
-// autoCheckUpdate 面板每次显示时的自动检查（设置开启才检查，静默模式）。
 func (p *PopupState) autoCheckUpdate() {
 	if p.s.CheckForUpdatesAuto {
 		p.checkUpdate(true)
@@ -282,12 +270,10 @@ func currentVersionFrom(app core.AppInfo) string {
 	return embeddedVersion
 }
 
-// newerSemver 判断 latest 是否比 cur 更新（委托给 updater 包）。
 func newerSemver(latest, cur string) bool {
 	return updater.NewerSemver(latest, cur)
 }
 
-// semverParts 版本号拆为 [major, minor, patch]；委托给 updater 包。
 func semverParts(v string) [3]int {
 	return updater.SemverParts(v)
 }

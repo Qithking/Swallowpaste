@@ -5,14 +5,12 @@ import (
 	"testing"
 )
 
-// TestNewerSemver 版本比较：有新版报新、相等或更旧不报、空基准任何已发布版本都算新。
-// beta 排序：0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.3 > 0.1.2
+// TestNewerSemver 版本比较：有新版报新、相等或更旧不报、空基准任何已发布版本都算新，排序 0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2（stable 优先于同号 beta）。
 func TestNewerSemver(t *testing.T) {
 	for _, tc := range []struct {
 		latest, cur string
 		want        bool
 	}{
-		// 基础比较
 		{"v0.1.2", "0.1.0", true},
 		{"v0.1.2", "0.1.2", false},
 		{"v0.1.2", "0.2.0", false},
@@ -25,12 +23,10 @@ func TestNewerSemver(t *testing.T) {
 		{"v0.1.3-beta.1", "0.1.3", false},
 		{"v0.1.3", "0.1.3-beta.1", true},
 		{"v0.1.3-beta", "0.1.3", false},
-		// beta 数字比较
 		{"v0.1.3-beta.2", "0.1.3-beta.1", true},
 		{"v0.1.3-beta.1", "0.1.3-beta.2", false},
 		{"v0.1.3-beta.1", "0.1.3-beta.1", false},
 		{"v0.1.3-beta", "0.1.3-beta.0", false}, // -beta 等价 -beta.0
-		// beta 跨主版本号
 		{"v0.1.3-beta.1", "0.1.2", true},
 		{"v0.1.2", "0.1.3-beta.1", false},
 		// 非 beta 预发布后缀按 beta.0 兜底：主段定胜负不漏弹，不新于同号 stable
@@ -39,7 +35,6 @@ func TestNewerSemver(t *testing.T) {
 		{"v0.1.4-alpha", "0.1.3", true},
 		// beta 序号带尾巴截断（beta.2-rc → beta.2）
 		{"v0.1.3-beta.2-rc", "0.1.3-beta.1", true},
-		// 完整排序验证：0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2
 		{"v0.1.3", "0.1.3-beta.2", true},
 		{"v0.1.3-beta.2", "0.1.3-beta.1", true},
 		{"v0.1.3-beta.1", "0.1.2", true},
@@ -104,7 +99,6 @@ func TestSelectAsset(t *testing.T) {
 	if !ok {
 		t.Fatal("应找到当前平台的资产")
 	}
-	// 在 macOS 测试环境下应选中 macos_universal
 	want := currentPlatformAsset()
 	if asset.Platform != want {
 		t.Errorf("选中平台 %q，want %q", asset.Platform, want)
@@ -127,14 +121,12 @@ func TestSelectAssetNotFound(t *testing.T) {
 
 // TestFormatProgress 进度文本格式化。
 func TestFormatProgress(t *testing.T) {
-	// 已知值断言
 	if got := FormatProgress(0, 0); got != "0 B" {
 		t.Errorf("FormatProgress(0,0) = %q，want %q", got, "0 B")
 	}
 	if got := FormatProgress(1024, 0); got != "1.0 KB" {
 		t.Errorf("FormatProgress(1024,0) = %q，want %q", got, "1.0 KB")
 	}
-	// 带百分比
 	got := FormatProgress(5*1024*1024, 20*1024*1024)
 	if got != "5.0 MB / 20.0 MB (25%)" {
 		t.Errorf("FormatProgress(5MB,20MB) = %q，want %q", got, "5.0 MB / 20.0 MB (25%)")

@@ -69,8 +69,7 @@ func TestCheckBetaIncludesPrerelease(t *testing.T) {
 	}
 }
 
-// TestCheckPicksHighestVersionNotFirst 列表顺序不可靠（gh-proxy 会重排），
-// 应取版本号最大的一条而非第一条。
+// TestCheckPicksHighestVersionNotFirst 列表顺序不可靠（gh-proxy 会重排），应取版本号最大的一条而非第一条。
 func TestCheckPicksHighestVersionNotFirst(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("[" + releaseJSON("v0.1.16-beta.7", true) + "," + releaseJSON("v0.1.16-beta.11", true) + "," + releaseJSON("v0.1.16-beta.6", true) + "]"))
@@ -156,7 +155,6 @@ func TestCheckETagNotModified(t *testing.T) {
 }
 
 func TestCheckErrorBranches(t *testing.T) {
-	// 非 200
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -165,7 +163,6 @@ func TestCheckErrorBranches(t *testing.T) {
 		t.Fatalf("非 200 应报错含状态码，got %v", err)
 	}
 
-	// 非法 JSON
 	invalid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("not-json"))
 	}))
@@ -258,8 +255,6 @@ func TestPlatformAssetAllBranches(t *testing.T) {
 		}
 	}
 }
-
-// ─── Downloader ───
 
 func TestDownloadSuccessWithChecksum(t *testing.T) {
 	body := []byte("hello-package-bytes")
@@ -387,7 +382,6 @@ func TestVerifySHA256Branches(t *testing.T) {
 
 // TestCheckLatestErrorBranches 覆盖 stable 回退端点的非 200 与网络错误分支。
 func TestCheckLatestErrorBranches(t *testing.T) {
-	// 非 200
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))

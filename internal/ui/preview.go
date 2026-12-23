@@ -14,15 +14,13 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// preloadImages 预加载全部图片条目进缓存：items 为主循环预先取好的快照（r105 竞态修复：后台 goroutine 不读响应式 Signal）；
-// 信号量限流 4 并发避免几十张同时读盘解码瞬时推高堆，完成后去抖 bump 触发行补画。
+// preloadImages 预加载全部图片条目进缓存：items 为主循环预先取好的快照（r105 竞态修复：后台 goroutine 不读响应式 Signal），信号量限流 4 并发避免几十张同时读盘解码瞬时推高堆，完成后去抖 bump 触发行补画。
 func (p *PopupState) preloadImages(items []history.Item) {
 	// 预载取消标记（r103 H1）：面板隐藏后置位，后台 goroutine 每轮检查退出，防跨 Clear 的循环用新代数重填缓存
 	if p.preloadStop.Load() {
 		return
 	}
-	// 图片预载并发度：4 并发在 SSD 上足够（磁盘 IO 非瓶颈），同时限制 4 张图片同时解码
-	// 的内存峰值（单张 512×512 PNG 解码后约 1MB NRGBA，4 张约 4MB 可接受）。
+	// 4 并发：SSD 上磁盘 IO 非瓶颈，同时限制解码内存峰值（单张 512×512 PNG 约 1MB NRGBA，4 张约 4MB）
 	sem := make(chan struct{}, 4)
 	for i := range items {
 		if p.preloadStop.Load() {
@@ -64,8 +62,7 @@ func (p *PopupState) preloadImages(items []history.Item) {
 	}
 }
 
-// scheduleImageBump 合并图片就绪信号（主循环内执行）：100ms 窗口内多张图完成只 bump 一次，
-// 避免逐张 bump 引发的全列表重建风暴（r100 H2）。image.pendingBump 与 image.bumpTimer 仅主循环访问，无需加锁。
+// scheduleImageBump 合并图片就绪信号（主循环内执行）：100ms 窗口内多张图完成只 bump 一次，避免逐张 bump 的全列表重建风暴（r100 H2）；pendingBump/bumpTimer 仅主循环访问无需加锁。
 func (p *PopupState) scheduleImageBump() {
 	p.image.pendingBump++
 	if p.image.bumpTimer != nil {
@@ -82,7 +79,6 @@ func (p *PopupState) scheduleImageBump() {
 	})
 }
 
-// fireImageBump 统一触发一次 imgBump 递增（主循环内执行）。
 func (p *PopupState) fireImageBump() {
 	if p.image.pendingBump == 0 {
 		return
@@ -97,7 +93,6 @@ func (p *PopupState) schedulePreviewAuto() {
 	if !p.s.OpenPreviewAutomatically {
 		return
 	}
-	// 取消上一个定时器
 	if p.previewTimer != nil {
 		p.previewTimer()
 		p.previewTimer = nil
@@ -133,7 +128,6 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 		p.previewReveal.Set(false)
 	}
 
-	// 预览面板结构：不显示标题内容直接显示，顶部为复制+删除操作工具栏
 	return core.View{
 		TestID: "previewPanel",
 		Style: core.Style{
@@ -142,8 +136,7 @@ func (p *PopupState) buildPreview(cx *core.Scope, filtered *core.Memo[[]history.
 			Padding:   core.Symmetric(10, 10),
 			Gap:       8,
 		},
-		// 预览列自然高钳制在面板当前内容高内（previewColStyle 跟踪读 panelNowH，样式级更新不重建子树）：
-		// FitContent 测量高不被预览内容撑高，开合预览与拖高把手时面板高度稳定（高度闪动根因）
+		// 预览列自然高钳制在面板当前内容高内（previewColStyle 跟踪读 panelNowH，样式级更新不重建子树），FitContent 测量高不被内容撑高，避免开合预览/拖把手时面板高度闪动
 		StyleFunc: p.previewColStyle,
 		Children: []core.Node{
 			// 上：操作工具栏（固定，右对齐）

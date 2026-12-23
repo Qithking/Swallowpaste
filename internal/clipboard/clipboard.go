@@ -1,4 +1,4 @@
-// Package clipboard 轮询系统剪贴板并把新条目写入历史库（文件/图片提取在 file.go、image.go）。轮询以 ClipboardChangeCount 序列号门控：内容未变的 tick 零数据读取；序列号不可用（-1）时回退每 tick 读取并以内容哈希判重。
+// Package clipboard 轮询系统剪贴板并把新条目写入历史库：ClipboardChangeCount 序列号门控去重，序列号不可用时回退全量读取 + 内容哈希判重。
 package clipboard
 
 import (
@@ -17,29 +17,24 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// countGate 跟踪剪贴板序列号判断内容是否变化；-1（不可用）恒视为变化回退全量读取，首个有效序列号建立基线。
-//
-// 线程安全：无锁仅限单 goroutine 访问（watcher 与轮询均经 cx.Post 串行排队），并发化须加锁（P1-2.4 注释）。
+// countGate 跟踪剪贴板序列号判断内容是否变化（-1 恒视为变化）：无锁仅限单 goroutine 访问（watcher/轮询经 cx.Post 串行），并发化须加锁（P1-2.4）。
 type countGate struct {
 	last int64
 	seen bool
 }
 
-// changed 报告本 tick 是否需要完整读取剪贴板；count 有效时记录基线。
 func (g *countGate) changed(count int64) bool {
 	if count < 0 {
-		return true // 序列号不可用：回退全量读取
+		return true
 	}
 	if g.seen && count == g.last {
-		return false // 内容未变：跳过读取
+		return false
 	}
 	g.last, g.seen = count, true
 	return true
 }
 
-// StartPoller 检查剪贴板变化并仅在内容变化时读取入库，新条目入库后回调 onRecord 刷新列表。paused / consumeIgnoreNext / ignoreSource / ignoreTypes / ignoreContent 由 UI 侧提供（§3 暂停、「仅忽略下一次复制」、r132 ①忽略来源应用与 r139 忽略生成器类型/内容正则，回调读最新名单避免快照过期）。
-// 文档第 12 项：支持事件驱动的平台用原生事件监听替代轮询压低 CPU；不支持的平台回退纯轮询。
-// P7-8.2：通过 ClipboardReader 接口抽象剪贴板读取，默认使用 autoReader（nsgo 原生 API 出错时自动回退分离 API），测试可注入 mock。
+// StartPoller 仅在内容变化时读取入库并回调刷新；paused / consumeIgnoreNext / ignoreSource / ignoreTypes / ignoreContent 由 UI 侧提供（§3 暂停与「仅忽略下一次复制」、r132 ① 忽略来源、r139 忽略类型/内容正则），回调读最新名单避免快照过期。支持事件驱动的平台停轮询压低 CPU（文档第 12 项），读取经 ClipboardReader 抽象、默认 autoReader（P7-8.2）。
 func StartPoller(cx *core.Scope, s settings.Settings, store *history.Store,
 	onRecord func(), paused func() bool, consumeIgnoreNext func() bool, ignoreSource func(srcID string) bool,
 	ignoreTypes func(types []string) bool, ignoreContent func(it history.Item) bool,
@@ -120,8 +115,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 				got[i].SourceName = src.Name
 			}
 		}
-		// 敏感数据防护（能力扩展 15）：在忽略链之后、入库之前。命中后按动作处置：
-		// drop=true 丢弃该条目（不入库、不更新判重基线）；否则标记 Sensitive 入库（展示层打码）。
+		// 敏感数据防护（能力扩展 15）：位于忽略链之后、入库之前，drop=true 丢弃该条目（不入库、不更新判重基线），否则标记 Sensitive 入库交展示层打码。
 		if sensitive != nil && len(got) > 0 {
 			kept := make([]history.Item, 0, len(got))
 			for i := range got {
@@ -152,7 +146,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 			return
 		}
 
-		// Record the new items（Record 内 ON CONFLICT(hash) 兜底去重）
+		// Record 内 ON CONFLICT(hash) 已兜底去重
 		for i := range got {
 			if _, err := store.Record(&got[i]); err != nil {
 				log.Printf("[clipboard] 记录条目 %d/%d 失败: %v", i+1, len(got), err)
@@ -163,8 +157,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 		}
 	}
 
-	// checkAndProcess 执行一次剪贴板检查（序列号门控 → 读取 → processItems）。
-	// watcher 事件和轮询超时都调用此函数；序列号门控去重避免重复读取（P7-8.2：通过 reader 接口抽象）。
+	// checkAndProcess 执行一次检查（序列号门控 → 读取 → processItems），watcher 事件与轮询超时共用此函数，门控去重避免重复读取（P7-8.2）。
 	checkAndProcess := func() {
 		if cx.Disposed() {
 			return
@@ -183,7 +176,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 			}
 			reader.ReadItems(func(items []core.ClipboardItem, err error) {
 				if err != nil {
-					return // 读取器内部已处理回退（autoReader）
+					return
 				}
 				processItems(items, src)
 			})
@@ -222,8 +215,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 	}
 }
 
-// startWatcher 启动平台剪贴板监听器，返回是否轮询兜底：
-// 不可用（nil）或初始化失败回退轮询（true）；成功则事件独占（false，轮询不启动）。
+// startWatcher 启动平台剪贴板监听器，返回是否轮询兜底：不可用（nil）或初始化失败回退轮询（true），成功则事件独占（false，轮询不启动）。
 func startWatcher(cx *core.Scope, onChange func()) bool {
 	w := newClipboardWatcher()
 	if w == nil {
@@ -232,7 +224,6 @@ func startWatcher(cx *core.Scope, onChange func()) bool {
 	if err := w.Start(cx, onChange); err != nil {
 		return true
 	}
-	// 作用域销毁时停止监听（应用退出 / 测试清理）
 	cx.Cleanup(w.Stop)
 	return false
 }
@@ -258,13 +249,11 @@ func BuildItem(text string) history.Item {
 	}
 }
 
-// contentHash 返回数据的十六进制 SHA-256 哈希。
 func contentHash(data []byte) string {
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 
-// truncate 把 s 截断到 maxChars 并加省略号。
 func truncate(s string, maxChars int) string {
 	runes := []rune(s)
 	if len(runes) <= maxChars {
@@ -273,14 +262,12 @@ func truncate(s string, maxChars int) string {
 	return string(runes[:maxChars-1]) + "…"
 }
 
-// FilterItems 按搜索模式过滤条目（§6.3）：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次尝试子串→正则→模糊。
-// r100 L3：匹配全部走免分配的 fold 比较，条目侧不再逐条 ToLower。
+// FilterItems 按模式过滤：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次尝试（§6.3）；全走免分配 fold 比较（r100）。
 func FilterItems(items []history.Item, query, mode string) []history.Item {
 	q := query
 	if q == "" {
 		return items
 	}
-	// mixed：任一模式命中即返回，按子串 → 正则 → 模糊顺序尝试
 	if mode == "mixed" {
 		if r := FilterItems(items, query, "exact"); len(r) > 0 {
 			return r
@@ -321,7 +308,7 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 	return result
 }
 
-// fuzzyMatchFold 检查 qi 的字符是否按序全部出现在 s 中（大小写不敏感，r100 L3；qi 由调用方一次转 rune，匹配过程免重复分配）。空 query 恒命中（与原实现一致）。
+// fuzzyMatchFold 判断 qi 字符是否按序出现于 s（大小写不敏感；空 query 恒命中）。
 func fuzzyMatchFold(s string, qi []rune) bool {
 	if len(qi) == 0 {
 		return true
@@ -351,16 +338,11 @@ func foldEqualRune(a, b rune) bool {
 	return false
 }
 
-// foldContains 判断 sub 是否作为子串出现在 s 中（大小写不敏感），滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）。
-// 按 rune 而非字节窗口切片：EqualFold 两侧 UTF-8 字节长度可能不同（如 KELVIN SIGN 与 'k' 折叠相等），截断窗口会漏匹配。
-//
-// 优化：对纯 ASCII 文本走快速路径 strings.Contains + strings.ToLower（内部用 SIMD 优化），
-// 非文本包含非 ASCII 字符时回退到逐 rune foldEqualRune 滑动窗口。
+// foldContains 大小写不敏感子串判定：按 rune 滑窗（UTF-8 折叠后长度可能不同），纯 ASCII 走快速路径。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
 	}
-	// 快速路径：s 和 sub 均为纯 ASCII 时，ToLower + Contains 足够（ASCII fold = ToLower）
 	if isASCII(s) && isASCII(sub) {
 		return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 	}
@@ -385,7 +367,6 @@ func foldContains(s, sub string) bool {
 	return false
 }
 
-// isASCII 报告 s 是否全部为 ASCII 字符（字节值 < 128）。
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 128 {

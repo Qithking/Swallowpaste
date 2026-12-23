@@ -49,8 +49,7 @@ func TestLoadKeepsValidCustomValues(t *testing.T) {
 	}
 }
 
-// TestSaveBacksUpCorruptFile 覆盖前发现盘上文件损坏且无备份：先备份到 .corrupt 再原子替换；
-// 备份已存在时不重复备份（保留首个损坏内容，便于用户恢复最初现场）。
+// TestSaveBacksUpCorruptFile 覆盖前发现盘上文件损坏且无备份时先备份到 .corrupt 再原子替换；备份已存在则不重复备份，保留首个损坏内容便于用户恢复最初现场。
 func TestSaveBacksUpCorruptFile(t *testing.T) {
 	isolateConfigDir(t)
 	if err := os.MkdirAll(filepath.Dir(configPath()), 0o755); err != nil {

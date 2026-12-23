@@ -14,12 +14,10 @@ import (
 	"sync"
 )
 
-// pngFromDesktop macOS 占位（编译期符号，运行时不可达）。
 func pngFromDesktop(id string) []byte {
 	return nil
 }
 
-// appDirs 本地应用目录（扫描范围）。
 func appDirs() []string {
 	dirs := []string{"/Applications", "/System/Applications"}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -28,7 +26,6 @@ func appDirs() []string {
 	return dirs
 }
 
-// listApps 列出目录下的 .app 路径（含一层子目录，如 /Applications/Microsoft/）。
 func listApps(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -110,8 +107,7 @@ type scanEntry struct {
 	path, id, name string
 }
 
-// scanApps 一次目录遍历 + 单并发框架：每应用 1~4 个 plutil（主 plist 单进程 JSON 化 + 中文本地化补名），
-// 同批结果供 buildScanTable 与 appsFromDirs 投影（r160 立项阶段 1/2 合并双链）。
+// scanApps 一次目录遍历 + 按 CPU 数并发的单并发框架：每应用 1~4 个 plutil（主 plist 单进程 JSON 化 + 中文本地化补名），同批结果供 buildScanTable 与 appsFromDirs 投影（r160 立项阶段 1/2 合并双链）。
 func scanApps(dirs []string) []scanEntry {
 	var apps []string
 	for _, dir := range dirs {
