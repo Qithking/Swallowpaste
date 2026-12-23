@@ -9,9 +9,7 @@ import (
 	"github.com/thking/swallowpaste/internal/lru"
 )
 
-// imageCache 线程安全的图片二进制 LRU 缓存（内部复用 lru.Cache）；failed 防止加载失败条目重复查询。
-// gen 代数：Clear 时递增，后台加载完成的写入凭代数校验，清空后完成的旧加载不再入缓存（r100 H1 幽灵驻留）。
-// inflight 进行中加载登记（r100 M2）：同一图片并发加载去重，等待者复用 leader 的结果。
+// imageCache 线程安全的图片二进制 LRU 缓存（内部复用 lru.Cache）：failed 防止失败条目重复查询，gen 代数使 Clear 之后才完成的后台加载不再入缓存（r100 H1 幽灵驻留），inflight 登记进行中加载以去重并发请求（r100 M2）。
 type imageCache struct {
 	mu       sync.Mutex
 	cache    *lru.Cache[int64, []byte]
@@ -20,7 +18,6 @@ type imageCache struct {
 	inflight map[int64]chan struct{}
 }
 
-// newImageCache 创建上限为 max 的缓存。
 func newImageCache(max int) *imageCache {
 	return &imageCache{
 		cache:    lru.New[int64, []byte](max),
@@ -29,8 +26,7 @@ func newImageCache(max int) *imageCache {
 	}
 }
 
-// beginLoad 登记进行中加载：首个调用者为 leader（负责发起 GetImage），后续等待者拿到同一 channel
-// 待 endLoad 唤醒后读缓存补画（r100 M2 并发去重）。
+// beginLoad 登记进行中加载：首个调用者为 leader 负责发起 GetImage，后续等待者拿到同一 channel，待 endLoad 唤醒后读缓存补画（r100 M2 并发去重）。
 func (c *imageCache) beginLoad(id int64) (done chan struct{}, leader bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -104,14 +100,11 @@ func (c *imageCache) size() int {
 	return c.cache.Len()
 }
 
-// Clear 清空全部条目与失败标记并递增代数（面板隐藏时调用，图片不再驻留内存，下次显示按需重载）。
-// 同时关闭所有 inflight channel：残留等待者 goroutine 被唤醒后不会永久阻塞（D8）。
+// Clear 清空全部条目与失败标记并递增代数（面板隐藏时调用，图片不再驻留内存，下次显示按需重载），同时关闭所有 inflight channel 唤醒残留等待者（D8）。
 func (c *imageCache) Clear() {
 	c.mu.Lock()
 	c.cache.Reset()
 	c.failed = make(map[int64]struct{})
-	// 关闭所有 inflight channel：leader 异常退出或 Clear 在 leader goroutine 中途触发时，
-	// 等待者不能永远卡在 <-done
 	for id, ch := range c.inflight {
 		close(ch)
 		delete(c.inflight, id)
@@ -120,8 +113,7 @@ func (c *imageCache) Clear() {
 	c.mu.Unlock()
 }
 
-// waitFor 阻塞等指定 id 的 inflight load 完成或超时；超时返回 false，调用方可选择放弃等待。
-// 不改 inflight map，仅给等待者侧加兜底（D8）。
+// waitFor 阻塞等指定 id 的 inflight load 完成或超时，超时返回 false 供调用方放弃等待：不改 inflight map，仅给等待者侧加兜底（D8）。
 func (c *imageCache) waitFor(id int64, timeout time.Duration) bool {
 	c.mu.Lock()
 	ch, ok := c.inflight[id]

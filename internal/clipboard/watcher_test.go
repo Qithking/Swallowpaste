@@ -1,7 +1,6 @@
 package clipboard
 
-// watcher 接口层行为测试（r126，spec: .work/specs/linux-event-watcher.md）：
-// startWatcher 决策（独占停轮询/失败与不支持回退）、Cleanup→Stop 链、事件路径入库与去重。
+// watcher 接口层行为测试（r126，spec: .work/specs/linux-event-watcher.md）：startWatcher 决策（独占停轮询/失败与不支持回退）、Cleanup→Stop 链、事件路径入库与去重。
 
 import (
 	"errors"
@@ -112,8 +111,7 @@ func TestStartWatcherNilFallsBackPolling(t *testing.T) {
 	}
 }
 
-// TestStartPollerEventIngestDedup 事件路径入库与去重：fire 入库新内容，同内容重复复制被门控跳过。
-// nsgotest 的 SetClipboard（graph 命令）与 cx.Post（回调入队）都需 Settle 推进引擎才生效。
+// TestStartPollerEventIngestDedup 事件路径入库与去重：fire 入库新内容，同内容重复复制被门控跳过；nsgotest 的 SetClipboard（graph 命令）与 cx.Post（回调入队）都需 Settle 推进引擎才生效。
 func TestStartPollerEventIngestDedup(t *testing.T) {
 	fw := &fakeWatcher{}
 	withHook(t, fw)
@@ -173,8 +171,7 @@ func TestStartPollerPausedSkips(t *testing.T) {
 	}
 }
 
-// TestStartPollerIgnoreSourceSkips 来源应用命中忽略名单时整批不入库（r132 ①），
-// 且不污染判重基线：名单移除后同内容可正常入库。
+// TestStartPollerIgnoreSourceSkips 来源应用命中忽略名单时整批不入库（r132 ①），且不污染判重基线：名单移除后同内容可正常入库。
 func TestStartPollerIgnoreSourceSkips(t *testing.T) {
 	fw := &fakeWatcher{}
 	withHook(t, fw)

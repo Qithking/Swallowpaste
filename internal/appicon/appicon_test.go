@@ -1,5 +1,4 @@
-// appicon.go 测试：cachePath 路径安全（拒绝路径穿越）、findIconFile 取最大 .icns、扫描定位与持久化、PNG 集成测试（本机专用）。
-// 用 setTableForTest/resetTableForTest 操控全局扫描表，避免测试触发真实扫描。
+// appicon.go 测试：cachePath 路径安全（拒绝路径穿越）、findIconFile 取最大 .icns、扫描定位与持久化、PNG 集成测试（本机专用）；用 setTableForTest/resetTableForTest 操控全局扫描表，避免测试触发真实扫描。
 package appicon
 
 import (
@@ -52,8 +51,7 @@ func TestCachePathValid(t *testing.T) {
 	}
 }
 
-// TestIconCacheKey（r83）Windows 图标缓存键：exe 路径含 : \ 等字符不能作文件名，
-// 键必须是路径哈希且稳定、无冲突前缀。
+// TestIconCacheKey（r83）Windows 图标缓存键：exe 路径含 : \ 等字符不能作文件名，键必须是路径哈希且稳定、无冲突前缀。
 func TestIconCacheKey(t *testing.T) {
 	a := `C:\Program Files\Google\Chrome\Application\chrome.exe`
 	b := `C:\Program Files\Mozilla Firefox\firefox.exe`
@@ -71,7 +69,6 @@ func TestIconCacheKey(t *testing.T) {
 }
 
 func TestFindIconFile(t *testing.T) {
-	// 构造伪 .app：Resources 下两个 icns，取最大的
 	root := t.TempDir()
 	res := filepath.Join(root, "Test.app", "Contents", "Resources")
 	if err := os.MkdirAll(res, 0o755); err != nil {
@@ -128,14 +125,12 @@ func TestScanTablePersistence(t *testing.T) {
 		t.Errorf("round-trip mismatch: %v", got)
 	}
 
-	// 损坏文件：返回空表不 panic
 	if err := os.WriteFile(p, []byte("not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadScanTableFrom(p); len(got) != 0 {
 		t.Errorf("corrupt file should yield empty table, got %v", got)
 	}
-	// 不存在的文件：返回空表
 	if got := loadScanTableFrom(filepath.Join(t.TempDir(), "missing.json")); len(got) != 0 {
 		t.Errorf("missing file should yield empty table, got %v", got)
 	}

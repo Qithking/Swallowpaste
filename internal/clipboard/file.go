@@ -16,19 +16,14 @@ import (
 	"github.com/thking/swallowpaste/internal/lru"
 )
 
-// FileURL 把本地绝对路径转为 file:// URL 字符串（百分号编码），即 public.file-url 表示的 UTF-8 字节内容。
-// Windows 路径含反斜杠，url.URL.String() 会将其百分号编码为 %5C 导致接收端无法解析；
-// 先统一转为正斜杠（RFC 8089 file URL 路径分隔符始终为正斜杠）。
+// FileURL 把本地绝对路径转为 file:// URL 字符串（即 public.file-url 表示的 UTF-8 字节内容）：须先 filepath.ToSlash，否则 Windows 反斜杠被 url.URL.String() 编成 %5C 使接收端无法解析（RFC 8089 分隔符恒为正斜杠）。
 func FileURL(path string) string {
 	path = filepath.ToSlash(path)
 	u := url.URL{Scheme: "file", Path: path}
 	return u.String()
 }
 
-// parseFileURL 判断 text 是否为指向本地绝对路径的单行 file:// URL，返回解码后的本地路径。
-// 路径有效性检查用 strings.HasPrefix(path, "/") 而非 filepath.IsAbs：
-// file:// URL 路径始终以正斜杠开头（RFC 8089），但 filepath.IsAbs 在 Windows 上
-// 对 "/tmp/a.txt" 返回 false（需要盘符前缀），会导致 Unix 格式的 file:// URL 全部被误拒。
+// parseFileURL 判断 text 是否为指向本地绝对路径的单行 file:// URL 并返回解码路径：有效性用 strings.HasPrefix(path, "/") 而非 filepath.IsAbs，后者在 Windows 上对 "/tmp/a.txt" 返回 false（需盘符），会误拒全部 Unix 格式 URL。
 func parseFileURL(text string) (string, bool) {
 	if !strings.HasPrefix(text, "file://") || strings.ContainsAny(text, "\n\r") {
 		return "", false
@@ -293,12 +288,10 @@ func textIsFileNames(text string, paths []string) bool {
 	return textIsConcatenatedNames(text, names)
 }
 
-// textIsConcatenatedNamesMax 文件名拼接判定的文本长度上限：超过此值直接返回 false，
-// 避免回溯匹配在极端场景（长文本 + 短文件名）下的指数级复杂度（P2-3.2 修复）。
+// textIsConcatenatedNamesMax 文件名拼接判定的文本长度上限：超过直接返回 false，避免回溯匹配在长文本 + 短文件名下的指数级复杂度（P2-3.2 修复）。
 const textIsConcatenatedNamesMax = 200
 
-// textIsConcatenatedNames 判定文本能否由文件名无分隔符拼接而成（回溯匹配，长名优先）。
-// 长度超过 textIsConcatenatedNamesMax 直接返回 false，避免指数级最坏复杂度（P2-3.2 修复）。
+// textIsConcatenatedNames 判定文本能否由文件名无分隔符拼接而成（回溯匹配，长名优先），长度上限见 textIsConcatenatedNamesMax。
 func textIsConcatenatedNames(text string, names []string) bool {
 	if text == "" || len(text) > textIsConcatenatedNamesMax {
 		return false
@@ -326,7 +319,6 @@ func textIsConcatenatedNames(text string, names []string) bool {
 	return match(text)
 }
 
-// containsString 判断切片中是否含指定字符串。
 func containsString(list []string, s string) bool {
 	for _, v := range list {
 		if v == s {
@@ -336,13 +328,10 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-// ─── 内核文件引用 URL 解析 ───
-
 // fileRefCacheMax 文件引用路径缓存条目上限（P1-2.3 修复：防止无限增长）
 const fileRefCacheMax = 256
 
-// fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）。
-// LRU 缓存，上限 fileRefCacheMax 条，超限淘汰最久未访问（P1-2.3 修复：原 sync.Map 无上限无清理）。
+// fileRefCache 缓存 /.file/id=... → 真实路径的解析结果（旧条目每次渲染都会解析，避免重复调用 Foundation）：LRU 上限 fileRefCacheMax 条超限淘汰最久未访问（P1-2.3：原 sync.Map 无上限无清理）。
 var fileRefCache = lru.New[string, string](fileRefCacheMax)
 
 // resolveFileReferencePathCached 解析文件引用路径并缓存；普通路径直接返回。

@@ -1,5 +1,4 @@
-// Package ui 的菜单栏图标切换：按 MenuIcon 设置切换托盘图标（应用图标/剪切板图标/剪刀图标）。
-// main 内嵌图标字节 ui 不可导入，由 app.go 经 ApplyMenuIcon 传入；剪切板/剪刀图标由 ASCII 掩码渲染成 18×18 模板 PNG。
+// Package ui 的菜单栏图标切换：按 MenuIcon 设置切换托盘图标；main 内嵌图标字节 ui 不可导入由 app.go 经 ApplyMenuIcon 传入，剪切板/剪刀图标由 ASCII 掩码渲染成 18×18 模板 PNG。
 package ui
 
 import (

@@ -39,8 +39,7 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 	// 上下渐变阴影条（r92 修正）：inset box-shadow 的 blur 会四边晕开，改为两条全宽渐变条叠加在列表上层，只有上下边缘有暗晕。
 	shade := core.RGBA(0x000000, 0.15)
 	fade := core.RGBA(0xffffff, 0) // 全透明（非零 RGB 避开 Color 0 = currentColor 语义）
-	// rowSelectPress 带修饰键的行按下 → 选择动作：⇧ 从锚点连选到本行过滤区间；⌘/⌃ 切换本行。
-	// 行内容视图自带 OnPress 且是按压命中的最内层（nsgo press 只派发最内层、不冒泡），List cell 上的原生 k.press 收不到事件，故在此自行实现选择语义（对齐 base.List k.press）。
+	// rowSelectPress 带修饰键的行按下 → 选择动作：⇧ 从锚点连选到本行过滤区间；⌘/⌃ 切换本行。行内容视图自带 OnPress 且是按压命中的最内层（nsgo press 只派发最内层、不冒泡），List cell 上的原生 k.press 收不到事件，故在此自行实现选择语义（对齐 base.List k.press）。
 	rowSelectPress := func(i int, e core.PressEvent) {
 		items := filtered.Get()
 		if i < 0 || i >= len(items) {
@@ -232,12 +231,7 @@ func (p *PopupState) rowCopyAction(cx *core.Scope, it history.Item) {
 	}
 }
 
-// ─── 右键上下文菜单（r132 ① / ③）───
-
-// withContextMenu 给行包一层右键上下文菜单（r132 ①）。菜单项经 Dynamic 延迟到菜单打开时构建：
-// 行渲染期不读选择状态（selector.Len/Has 为跟踪读取），避免悬停/⌘ 点选的版本号变更触发全行重建（r96 闪动回归）。
-// 行 StyleFunc 跟踪读 menuRow：菜单弹出层接管指针致 List 原生 Hover 子样式失效，据此叠回同款蓝底高亮。
-// ContextMenu 受控（Open 非 nil）：menuRow 是菜单开合真值源；opened 门控本实例实际右键，防行实例重建（滚动回收/设置变更）后残留 menuRow 使 request 早退或高亮残留。
+// withContextMenu 给行包一层受控右键菜单（r132 ①/③）：菜单项经 Dynamic 延迟到打开时构建，行渲染期不读选择状态避免全行重建闪动（r96）；StyleFunc 跟踪读 menuRow 叠回蓝底高亮（菜单接管指针使原生 Hover 失效）；opened 门控本实例右键，防行重建后残留 menuRow 使 request 早退或高亮残留。
 func (p *PopupState) withContextMenu(cx *core.Scope, it history.Item, row core.View) core.Node {
 	opened := core.NewSignal(cx, false)
 	menuOpen := func() bool { return opened.Get() && p.menuRow.Get() == it.ID }
@@ -419,7 +413,7 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 		AlignItems: core.AlignCenter,
 		Padding:    core.Symmetric(0, 4), // 左右边距 4
 		Gap:        6,
-		Cursor:     core.CursorPointer, // 行可点击：手型指针
+		Cursor:     core.CursorPointer,
 	}
 	if h > 0 {
 		st.Height = core.Pt(core.Points(h))
@@ -477,7 +471,6 @@ func (p *PopupState) trackRowMouseMove(it history.Item) func(core.MouseEvent) {
 // hoverFollow 返回行悬停回调：悬停即高亮该行并显示预览（Maccy 语义），同时重置鼠标推动锚点。
 func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 	return func(e core.MouseEvent) {
-		// 锚点重置
 		p.mouseAnchorValid = true
 		p.mouseAnchorRowID = it.ID
 		p.mouseAnchorX = float64(e.PagePosition.X)
@@ -525,8 +518,7 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	return nil
 }
 
-// sourceIcon 返回来源应用图标节点（16pt）；设置关闭返回 nil；找不到图标返回默认占位图标使行左缘对齐。
-// 缓存未命中时触发异步加载（WarmPNG），完成后经 iconBump 信号刷新；渲染路径绝不执行子进程。
+// sourceIcon 返回来源应用图标节点（16pt）：设置关闭返回 nil，找不到图标返回默认占位图标使行左缘对齐；缓存未命中触发 WarmPNG 异步加载，完成后经 iconBump 信号刷新，渲染路径绝不执行子进程。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
 	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
 	p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时触发行重渲染
@@ -540,7 +532,7 @@ func (p *PopupState) sourceIcon(it history.Item) core.Node {
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
 		}
-		appicon.WarmPNG(it.SourceApp) // 异步加载，完成后回调刷新
+		appicon.WarmPNG(it.SourceApp)
 	}
 	// 默认占位图标（16pt，与其他行对齐）
 	return core.Icon{
@@ -623,8 +615,6 @@ func fileDisplayURL(path string) string {
 	}
 	return "file://" + resolved
 }
-
-// ─── 路径显示截断 ───
 
 // mixedTextMaxChars 混合条目显示的文本最大字符数。
 const mixedTextMaxChars = 30

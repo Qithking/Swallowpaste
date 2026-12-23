@@ -11,28 +11,18 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// macOS 面板毛玻璃：走**窗口级**材质（NSVisualEffectView，material=popover，blendingMode=behindWindow），
-// 它由窗口 contentView 的 layer 圆角裁剪——圆角是逻辑点，各屏幕缩放比例不同也不会错位。
-//
-// 不用视图级 BackdropMaterial 的原因：nsgo 给视图级材质裁圆角用的是 roundedMask()，
-// 它以 NSImage.lockFocus 光栅化，密度取**创建时**屏幕的 backing scale，面板移到另一块
-// 缩放比例不同的屏幕后 mask 的物理半径与视图自身圆角不重合，四角出现双层轮廓。
-//
-// 视图层因此不设 BackdropMaterial/BackdropFilters（视图级材质才会走那条 mask）。
+// 毛玻璃走窗口级材质（NSVisualEffectView popover/behindWindow），圆角由 contentView 的 layer 裁剪；视图级 BackdropMaterial 的 roundedMask 用创建时 backing scale 光栅化，面板换到不同缩放比例的屏幕后四角错位，故弃用。
 func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 	return core.BackdropUltraThin, nil
 }
 
-// 面板窗口级材质：popover（NSVisualEffectMaterial.popover），跟随系统外观，
-// 深色外观下即深色半透明玻璃，与 Maccy 面板一致。
+// 面板窗口级材质用 popover：跟随系统外观，深色外观下即深色半透明玻璃，与 Maccy 面板一致。
 func panelWindowMaterial() core.WindowMaterial { return core.WindowMaterialPopover }
 
 // panelWindowHandle 是面板原生窗口句柄（macOS 为 NSWindow 指针）。
 type panelWindowHandle = objc.ID
 
-// capturePanelWindowHandle 在面板**自己的 scope** 里取原生窗口句柄：
-// core.Window.NativeHandle 读的是 root（app 级）的 env，对面板无效（会拿到 app 主窗口），
-// 面板的 scope 才是它的窗口所在，Env().NativeWindow 才是它的 NSWindow。
+// capturePanelWindowHandle 在面板自己的 scope 里取原生窗口句柄：core.Window.NativeHandle 读的是 root（app 级）env，对面板无效会拿到主窗口，须用 Env().NativeWindow。
 func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle {
 	if cx == nil {
 		return 0
@@ -43,10 +33,7 @@ func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle {
 	return 0
 }
 
-// applyPanelWindowShape 给窗口 contentView 设圆角裁剪：nsgo 只在**不透明**面板时给 contentView 设圆角，
-// 透明面板的圆角原本由视图级材质的 mask 负责（那条路有跨屏错位问题）。
-// 圆角设在 contentView 的 layer 上：材质视图（NSVisualEffectView）默认非 layer-backed，
-// 设它的 layer.cornerRadius 不生效。视图层自身的 CornerRadius 与此一致（12pt），两者重合为单层轮廓。
+// applyPanelWindowShape 给窗口 contentView 设圆角裁剪：nsgo 只给不透明面板设圆角；圆角须设在 contentView 的 layer 上（材质视图 NSVisualEffectView 默认非 layer-backed，设它的 cornerRadius 无效），与视图层 12pt 圆角重合为单层轮廓。
 func applyPanelWindowShape(h panelWindowHandle) {
 	if h == 0 {
 		return

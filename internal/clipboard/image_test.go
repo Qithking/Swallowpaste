@@ -1,5 +1,4 @@
-// image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、PNG 优先于 TIFF、不支持格式跳过。
-// 全部用内存构造的图片字节，不依赖系统剪贴板。
+// image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、PNG 优先于 TIFF、不支持格式跳过；全部用内存构造的图片字节，不依赖系统剪贴板。
 package clipboard
 
 import (
@@ -79,11 +78,9 @@ func TestExtractPNGItem(t *testing.T) {
 	if len(it.ImageData) == 0 {
 		t.Fatal("expected non-empty ImageData")
 	}
-	// 64x32 小图不应被降采样
 	if it.ImageW != 64 || it.ImageH != 32 {
 		t.Errorf("expected 64x32, got %dx%d", it.ImageW, it.ImageH)
 	}
-	// 入库数据必须是合法 PNG
 	cfg, err := png.DecodeConfig(bytes.NewReader(it.ImageData))
 	if err != nil {
 		t.Fatalf("ImageData is not valid PNG: %v", err)
@@ -178,8 +175,7 @@ func TestExtractImagePrefersPNGOverTIFF(t *testing.T) {
 	}
 }
 
-// TestFlattenWhiteOpaqueShortCircuit r100 H3：全不透明输入零拷贝短路（返回原对象），
-// 含透明像素的输入仍合成白底且结果不透明。
+// TestFlattenWhiteOpaqueShortCircuit r100 H3：全不透明输入零拷贝短路（返回原对象），含透明像素的输入仍合成白底且结果不透明。
 func TestFlattenWhiteOpaqueShortCircuit(t *testing.T) {
 	opq := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	for i := 0; i < 16; i++ {

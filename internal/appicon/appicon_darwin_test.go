@@ -1,7 +1,6 @@
 //go:build darwin
 
-// macOS 专属集成测试（r85 自 appicon_test.go 拆出）：依赖 osascript/sips/本机安装的应用，
-// 仅 darwin 构建执行，不影响 Linux/Windows 测试运行。
+// macOS 专属集成测试（r85 自 appicon_test.go 拆出）：依赖 osascript/sips/本机安装的应用，仅 darwin 构建执行，不影响 Linux/Windows 测试运行。
 package appicon
 
 import (
@@ -70,17 +69,14 @@ waiting:
 		case <-deadline:
 			t.Fatal("timeout waiting for icon resolution")
 		case <-time.After(50 * time.Millisecond):
-			// 轮询重试（条件等待，非固定 sleep）：表/图标就绪后必然命中
 		}
 	}
 	if len(data) == 0 {
 		t.Fatal("expected non-empty PNG data")
 	}
-	// PNG 魔数校验
 	if string(data[:8]) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("not a PNG file")
 	}
-	// 二次调用应命中缓存
 	data2, err := PNG("com.apple.finder")
 	if err != nil {
 		t.Fatalf("PNG cached: %v", err)

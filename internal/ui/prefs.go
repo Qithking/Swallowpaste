@@ -20,8 +20,6 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// ─── 偏好设置窗口（nsgo ui.Settings 标准设置界面）───
-
 // pastePermitted 辅助功能授权状态三态值。
 const (
 	pastePermUnknown = iota // 探测中，状态指示不显示
@@ -34,8 +32,7 @@ var pastePermDot = core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/
 
 func pastePermDotSVG() *core.SVG { return pastePermDot }
 
-// prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）。
-// 注：debugPrefs 全局变量已移至 openperf_debug.go（仅 -tags openperf 构建编译），避免生产包泄漏状态。
+// prefsState 持有偏好设置窗口打开期间的编辑状态（信号在应用作用域创建，不随内容重渲染重置）；debugPrefs 全局变量已移至 openperf_debug.go 仅 -tags openperf 构建编译，避免生产包泄漏状态。
 
 type prefsState struct {
 	// 窗口作用域：快捷键录制控件信号挂载用（newPrefsState 赋值）
@@ -46,7 +43,7 @@ type prefsState struct {
 	// 顶部 tab 选中分类 ID（general/appearance/storage/shortcuts/advanced），重开窗口随新状态重置回通用
 	tab *core.Signal[string]
 
-	// ─── 忽略分类（r139）：子 tab + 统一列表 ───
+	// 忽略分类（r139）：子 tab + 统一列表
 	ignoreTab          *core.Signal[string] // 分类内子 tab（apps/types/patterns），默认忽略应用
 	ignoreErr          *core.Signal[string] // 清单操作错误提示（空=隐藏，非法/重复条目回退并提示）
 	ignoreAddOpen      *core.Signal[string] // 草稿行所在子 tab（空=无草稿行）：点「+ 添加」追加草稿行进入编辑态
@@ -54,7 +51,7 @@ type prefsState struct {
 	ignoreAddCommitted bool                 // 草稿行提交标志（跨 Dynamic 重建共享，防止旧闭包 OnBlur 重复提交）
 	ignoreDrafts       map[string]string    // 已有条目行内编辑缓冲：key "子tab:索引" → 编辑中值，提交后清除
 
-	// ─── 选择应用对话框（r139）───
+	// 选择应用对话框（r139）
 	appPickerOpen   *core.Signal[bool]               // 对话框开关
 	appPickerApps   *core.Signal[[]appicon.AppEntry] // 扫描结果（后台 goroutine 写入）
 	appPickerScan   *core.Signal[bool]               // 扫描进行中
@@ -62,7 +59,7 @@ type prefsState struct {
 	appPickerTarget *core.Signal[string]             // 目标名单（ignore=忽略来源 / sensitive=敏感来源）
 	appPickerPicked *core.Signal[[]string]           // 对话框多选勾选的 bundle id（r156）
 
-	// ─── 通用 ───
+	// 通用
 	launchAtLogin        *core.Signal[bool]
 	checkForUpdatesAuto  *core.Signal[bool]
 	updateTrack          *core.Signal[string]
@@ -71,7 +68,7 @@ type prefsState struct {
 	clearHistoryDays     *core.Signal[string]
 	clearSystemClipboard *core.Signal[bool]
 
-	// ─── 敏感数据防护（能力扩展 15）───
+	// 敏感数据防护（能力扩展 15）
 	sensitiveEnabled    *core.Signal[bool]
 	sensitiveDrop       *core.Signal[bool]
 	sensitiveMask       *core.Signal[bool]
@@ -79,7 +76,7 @@ type prefsState struct {
 	// 5 条内置规则各自的 Signal：避免 sensitiveRulesSection 每次 Dynamic 重建时新建（D6）
 	sensitiveRules map[string]*core.Signal[bool]
 
-	// ─── 外观 ───
+	// 外观
 	theme                    *core.Signal[string]
 	menuIcon                 *core.Signal[string]
 	imageHeight              *core.Signal[string]
@@ -87,14 +84,14 @@ type prefsState struct {
 	openPreviewAutomatically *core.Signal[bool]
 	showFooter               *core.Signal[bool]
 
-	// ─── 存储 ───
+	// 存储
 	saveFiles  *core.Signal[bool]
 	saveImages *core.Signal[bool]
 	saveText   *core.Signal[bool]
 	sortBy     *core.Signal[string]
 	maxItems   *core.Signal[string]
 
-	// ─── 快捷键设置 ───
+	// 快捷键设置
 	hotkey        *core.Signal[string]
 	pinHotkey     *core.Signal[string]
 	deleteHotkey  *core.Signal[string]
@@ -230,8 +227,7 @@ func (p *PopupState) openPreferences() {
 	p.cx.Run(func() { scope = p.cx.Child() }) // 窗口 scope 挂应用根，避免主面板重建级联销毁
 	prefs := newPrefsState(scope, settings.Load())
 	setDebugPrefs(prefs) // openperf 构建中赋值给全局变量，生产构建为空操作（见 openperf_debug.go / openperf_noop.go）
-	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil
-	// 子进程风暴拖慢本窗口首帧渲染
+	// 显示名表已由应用启动阶段预热（见 app.go）：此处不再触发全盘扫描，避免秒级 plutil 子进程风暴拖慢本窗口首帧渲染
 	prefs.probePastePermission()
 	// P1：打开偏好页时回读系统真实开机自启状态校正开关，避免用户在系统里手动关掉后偏好页仍显示「开」。
 	prefs.syncLaunchAtLoginFromSystem(p)
@@ -246,8 +242,6 @@ func (p *PopupState) openPreferences() {
 		prefs.closed.Store(true)
 	})
 }
-
-// ─── 样式化控件辅助（nsgo ui 包）───
 
 // switchControl macOS 原生样式开关（v0.6.0 起自动用系统开关，无则回退内置样式）；SizeSmall 行内更小巧。
 func (ps *prefsState) switchControl(sig *core.Signal[bool], testID, label string) ui.Switch {
@@ -336,8 +330,7 @@ func (ps *prefsState) watchSleep(d time.Duration) bool {
 	return !ps.closed.Load()
 }
 
-// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点；窗口关闭（closed）立即退出。
-// 设 5 分钟超时上限（100 轮 × 3 秒），超时后停止轮询，用户需重新点击「去授权」（P1-2.6 修复）。
+// watchPastePermission 「去授权」后后台轮询：授权完成自动刷新为绿点，窗口关闭（closed）立即退出；设 5 分钟超时上限（100 轮 × 3 秒），超时后停止轮询，用户需重新点击「去授权」（P1-2.6 修复）。
 func (ps *prefsState) watchPastePermission() {
 	// 单飞去重：已有轮询进行中时直接返回，防止连点叠加 goroutine
 	if !ps.pasteWatchRunning.CompareAndSwap(false, true) {
@@ -464,8 +457,6 @@ func (ps *prefsState) inputControl(sig *core.Signal[string], testID, hint, label
 		TestID:      testID,
 	}
 }
-
-// ─── 忽略分类（r139）：子 tab + 统一列表 ───
 
 // ignoreOps 忽略清单统一编辑操作绑定：三小类共用列表行控件与底部按钮，仅数据源与回调不同。
 type ignoreOps struct {
@@ -627,8 +618,7 @@ func (ps *prefsState) ignoreListCard(p *PopupState, sub string) core.Node {
 	return core.View{StyleFunc: func() core.Style { return core.Style{Direction: core.Column, Gap: core.Points(12)} }, Children: children}
 }
 
-// ignoreRow 忽略清单行：apps=图标+显示名（不可编辑，− 在行尾）；types/patterns=无边框 Input 行内编辑（失焦/回车提交，失败提示并回退）。
-// 行间分隔线由 FormSection 的 divided 统一绘制，行自身不再画线避免双线。
+// ignoreRow 忽略清单行：apps=图标+显示名（不可编辑，− 在行尾）；types/patterns=无边框 Input 行内编辑（失焦/回车提交，失败提示并回退）；行间分隔线由 FormSection 的 divided 统一绘制，行自身不再画线避免双线。
 func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int) core.Node {
 	key := sub + ":" + strconv.Itoa(i)
 	removeBtn := ui.Button{Icon: lucide.Minus, Variant: ui.ButtonGhost, Label: "移除",
@@ -691,8 +681,7 @@ func (ps *prefsState) ignoreRow(p *PopupState, ops ignoreOps, sub string, i int)
 	}
 }
 
-// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭、成功清草稿保持开启、失败保留并提示。
-// committed 存 prefsState 跨 Dynamic 重建共享防旧闭包重复提交（P4-5.4）；OnChange（新输入）时重置，OnSubmit 后的 OnBlur 不重复提交也不因空草稿关闭。
+// ignoreAddRow 草稿行（点「+ 添加」出现在列表尾部）：无边框 Input，回车/失焦提交——空值关闭、成功清草稿保持开启、失败保留并提示；committed 存 prefsState 跨 Dynamic 重建共享防旧闭包重复提交（P4-5.4），OnChange（新输入）时重置，OnSubmit 后的 OnBlur 不重复提交也不因空草稿关闭。
 func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
 	commit := func() {
 		if ps.ignoreAddCommitted {
@@ -710,8 +699,7 @@ func (ps *prefsState) ignoreAddRow(ops ignoreOps, sub string) core.Node {
 		}
 		ps.ignoreAddDraft = ""
 		ps.ignoreErr.Set("")
-		// 不重置 ignoreAddCommitted：防止 OnSubmit 后的 OnBlur 再次触发 commit。
-		// 用户开始输入新内容时通过 OnChange 重置（见下）。
+		// 不重置 ignoreAddCommitted：防止 OnSubmit 后的 OnBlur 再次触发 commit，用户开始输入新内容时通过 OnChange 重置（见下）
 	}
 	return core.View{
 		StyleFunc: func() core.Style {
@@ -761,10 +749,7 @@ func (ps *prefsState) ignoreAppPickerButton(p *PopupState, sub string) core.Node
 		OnPress: func() { ps.openAppPicker("ignore") }}
 }
 
-// ─── 选择应用对话框（r139）───
-
-// openAppPicker 打开应用选择对话框：列表优先读启动预热的缓存秒开；未就绪时先让对话框完成首帧渲染，
-// 再后台全盘扫描并经 Prime 回填缓存（启动预热失败的兜底）。target 为目标名单："ignore"=忽略来源，"sensitive"=敏感来源（能力扩展 15）。
+// openAppPicker 打开应用选择对话框：列表优先读启动预热的缓存秒开；未就绪时先让对话框完成首帧渲染，再后台全盘扫描并经 Prime 回填缓存（启动预热失败的兜底）。target 为目标名单："ignore"=忽略来源，"sensitive"=敏感来源（能力扩展 15）。
 func (ps *prefsState) openAppPicker(target string) {
 	ps.appPickerTarget.Set(target)
 	ps.appPickerQuery.Set("")
@@ -886,9 +871,7 @@ func (ps *prefsState) appPickerList(p *PopupState) core.Node {
 	return core.View{StyleFunc: func() core.Style { return core.Style{Direction: core.Column} }, Children: rows}
 }
 
-// appPickerRow 单个候选应用行（普通 View 行，非按钮：避免按钮默认边框/背景叠出表格框观感）：
-// 图标 + 名称 + bundle id，底部分隔线，悬停淡背景；点击为多选勾选（r156），已加入名单行置灰不可选。
-// target 为 "ignore"=忽略来源 / "sensitive"=敏感来源（能力扩展 15），决定「添加」写入哪个名单。
+// appPickerRow 单个候选应用行（普通 View 行，非按钮：避免按钮默认边框/背景叠出表格框观感）：图标 + 名称 + bundle id，底部分隔线，悬停淡背景，点击为多选勾选（r156），已加入名单行置灰不可选；target 为 "ignore"=忽略来源 / "sensitive"=敏感来源，决定「添加」写入哪个名单。
 func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry, picked []string) core.Node {
 	p.settingsSig.Get() // 名单变化（添加后）重建刷新置灰态
 	target := ps.appPickerTarget.Get()
@@ -966,8 +949,7 @@ func (ps *prefsState) appPickerRow(p *PopupState, a appicon.AppEntry, picked []s
 	}
 }
 
-// appPickerIcon 候选应用图标（20pt）：复用来源图标缓存读取，找不到返回占位图标。
-// 缓存未命中时触发异步加载（WarmPNG），完成后经回调刷新；渲染路径绝不执行子进程。
+// appPickerIcon 候选应用图标（20pt）：复用来源图标缓存读取，找不到返回占位图标，缓存未命中触发异步加载（WarmPNG）完成后经回调刷新，渲染路径绝不执行子进程。
 func (ps *prefsState) appPickerIcon(p *PopupState, bundleID string) core.Node {
 	if data, err := appicon.PNG(bundleID); err == nil && len(data) > 0 {
 		return core.Image{Source: core.ImageSource{Data: data}, Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}}
@@ -1109,8 +1091,7 @@ func (ps *prefsState) cardStyleFunc(p *PopupState) func() core.Style {
 	}
 }
 
-// categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用）。
-// 各分类由独立的构建器方法提供（P4-5.2 可读性改进：从内联声明拆分为按分类方法）。
+// categories 偏好设置分类（通用/外观/存储/快捷键设置/高级；原关于内容并入通用），各分类由独立的构建器方法提供（P4-5.2：从内联声明拆分为按分类方法）。
 func (ps *prefsState) categories(p *PopupState) []ui.SettingsCategory {
 	return []ui.SettingsCategory{
 		ps.generalCategory(p),
@@ -1410,10 +1391,7 @@ func (ps *prefsState) advancedCategory() ui.SettingsCategory {
 	}
 }
 
-// ─── 敏感数据防护 UI（能力扩展 15）───
-
-// sensitiveSourceSection 敏感来源应用名单：标题 + 只读行（图标+显示名+−）+ 底部「选择应用…/重置」。
-// 复用忽略名单的展示与操作模式，数据源独立（p.s.SensitiveSourceApps）。
+// sensitiveSourceSection 敏感来源应用名单：标题 + 只读行（图标+显示名+−）+ 底部「选择应用…/重置」，复用忽略名单的展示与操作模式，数据源独立（p.s.SensitiveSourceApps）。
 func (ps *prefsState) sensitiveSourceSection(p *PopupState) core.Node {
 	p.settingsSig.Get() // 名单变化后重建
 	apps := p.s.SensitiveSourceApps

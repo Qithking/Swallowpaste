@@ -117,8 +117,7 @@ func TestAutoReaderFallbackOnError(t *testing.T) {
 	}
 }
 
-// TestFallbackReaderReadItemsSynthesis 在测试作用域内验证分离 API 读取合成：
-// 空剪贴板回调 (nil, nil)；写入文本后回调合成的 ClipboardItem。
+// TestFallbackReaderReadItemsSynthesis 在测试作用域内验证分离 API 读取合成：空剪贴板回调 (nil, nil)，写入文本后回调合成的 ClipboardItem。
 func TestFallbackReaderReadItemsSynthesis(t *testing.T) {
 	var cx *core.Scope
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node { cx = scope; return nil })
@@ -257,8 +256,6 @@ func TestResolveFileReferencePathCachedAliasStable(t *testing.T) {
 		t.Fatalf("引用路径两次解析应一致（缓存稳定），got %q / %q", first, second)
 	}
 }
-
-// ─── 轮询器忽略分支（复用 watcher_test.go 的 fakeWatcher/withHook；经真实测试剪贴板驱动） ───
 
 // settleUntil 反复推进引擎直到 cond 满足或超出尝试上限（异步嵌套回调需要多轮 drain）。
 func settleUntil(app interface{ Settle() }, cond func() bool) {

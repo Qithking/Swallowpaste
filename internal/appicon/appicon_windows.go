@@ -92,7 +92,6 @@ func pngFromExe(src string) []byte {
 	if !strings.EqualFold(filepath.Ext(src), ".exe") {
 		return nil
 	}
-	// 缓存命中直接返回（跨启动复用）
 	dst := iconCachePath(src)
 	if dst == "" {
 		return nil

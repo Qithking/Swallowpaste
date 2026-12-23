@@ -1,5 +1,4 @@
-// clipboard.go 纯逻辑单元测试：内容哈希、预览截断（Unicode 安全）、搜索过滤四模式、条目构造、轮询序列号门控与间隔解析。
-// 全部内存构造输入，不依赖系统剪贴板。
+// clipboard.go 纯逻辑单元测试：内容哈希、预览截断（Unicode 安全）、搜索过滤四模式、条目构造、轮询序列号门控与间隔解析；全部内存构造输入，不依赖系统剪贴板。
 package clipboard
 
 import (
@@ -274,12 +273,10 @@ func TestBuildItemLongText(t *testing.T) {
 	if len([]rune(item.Preview)) > 80 {
 		t.Errorf("preview should be <= 80 chars, got %d", len([]rune(item.Preview)))
 	}
-	// 最后一个字符应为省略号
 	runes := []rune(item.Preview)
 	if runes[len(runes)-1] != '…' {
 		t.Errorf("expected last char to be ellipsis, got %q", runes[len(runes)-1])
 	}
-	// 完整文本应保留
 	if item.Text != long {
 		t.Error("full text should be preserved in Text field")
 	}
@@ -293,25 +290,21 @@ func TestCountGate(t *testing.T) {
 	if !g.changed(10) {
 		t.Fatal("首次序列号应触发读取")
 	}
-	// 未变：跳过
 	if g.changed(10) {
 		t.Error("同序列号应跳过读取")
 	}
-	// 变化：读取
 	if !g.changed(11) {
 		t.Error("序列号变化应触发读取")
 	}
 	if g.changed(11) {
 		t.Error("同序列号应跳过读取")
 	}
-	// -1（平台不支持）：恒为变化
 	if !g.changed(-1) {
 		t.Error("不支持时应回退为读取")
 	}
 	if !g.changed(-1) {
 		t.Error("持续不支持时应持续回退读取")
 	}
-	// 恢复有效值后继续门控
 	if !g.changed(12) {
 		t.Error("恢复支持后首次应读取")
 	}

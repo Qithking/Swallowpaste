@@ -27,9 +27,8 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// ─── 配色常量（Maccy 用系统强调色做选中背景，这里用 macOS 默认蓝色 #0a84ff）───
+// 配色常量：Maccy 用系统强调色做选中背景，这里用 macOS 默认蓝色 #0a84ff。
 var (
-	// 亮色模式
 	textPrimaryLight          = core.RGBA(0x1d1d1f, 1)   // 近黑
 	textSecondaryLight        = core.RGBA(0x86868b, 1)   // 灰色辅助文字
 	textBadgeLight            = core.RGBA(0x86868b, 1)   // 快捷键徽章
@@ -37,7 +36,6 @@ var (
 	emptyTextLight            = core.RGBA(0x86868b, 1)
 	panelTintLightHex  uint32 = 0xf2f2f4 // 配合 BackdropRegular 压底但不盖 vibrancy（alpha 来自外观设置）
 
-	// 暗色模式
 	textPrimaryDark          = core.RGBA(0xf5f5f7, 1)
 	textSecondaryDark        = core.RGBA(0x98989d, 1)
 	textBadgeDark            = core.RGBA(0x98989d, 1)
@@ -45,14 +43,12 @@ var (
 	emptyTextDark            = core.RGBA(0x98989d, 1)
 	panelTintDarkHex  uint32 = 0x1e1e20 // 同上
 
-	// 选中样式（强调色）
 	accentBg     = core.RGBA(0x0a84ff, 0.8) // 系统蓝色 0.8 透明度
 	accentText   = core.RGBA(0xffffff, 1)   // 白色前景
 	accentRadius = core.Points(4)           // 选中圆角 4pt
 )
 
-// popupDragState 面板拖动把手的手势会话状态：起点快照 + 节流器 + 方向标记。
-// 仅在 panel.go 的 buildResizeHandle/dragY/dragDeltaY/targetH 中引用。
+// popupDragState 面板拖动把手的手势会话状态：起点快照 + 节流器 + 方向标记，仅 panel.go 的 buildResizeHandle/dragY/dragDeltaY/targetH 引用。
 type popupDragState struct {
 	// dragStartPage/dragStartH 把手手势会话起点快照：PagePosition.Y 参照值与面板起始高度。任何随面板高度移动的参照系都会反馈振荡。
 	startPage float64
@@ -63,8 +59,7 @@ type popupDragState struct {
 	throttle dragThrottle
 }
 
-// popupQueueState 序列粘贴队列状态：队内条目 + 信号 + 推进中暂存。
-// 仅在 popup.go 的 queue* 方法中引用。
+// popupQueueState 序列粘贴队列状态：队内条目 + 信号 + 推进中暂存，仅 popup.go 的 queue* 方法引用。
 type popupQueueState struct {
 	// queue 队内条目（仅主循环访问）
 	items []history.Item
@@ -75,8 +70,7 @@ type popupQueueState struct {
 	takenAt time.Time
 }
 
-// popupUpdateState 更新窗口状态：更新对话/窗口生命周期与代次管理。
-// 仅在 update_dialog.go 中引用（P4-5.1 拆分，P7-8.3 使用 auxiliaryWindow 管理窗口生命周期）。
+// popupUpdateState 更新窗口状态：更新对话/窗口生命周期与代次管理，仅 update_dialog.go 引用（P4-5.1 拆分，P7-8.3 用 auxiliaryWindow 管理生命周期）。
 type popupUpdateState struct {
 	// dialog 更新窗口状态（非 nil 时窗口已打开）
 	dialog *updateDialogState
@@ -88,8 +82,7 @@ type popupUpdateState struct {
 	gen int
 }
 
-// popupImageState 图片缓存与预载状态：图片二进制就绪 bump 信号、去抖定时器、显示代次、LRU 缓存。
-// 在 rows.go / preview.go / panel.go / popup.go 中引用（P4-5.1 拆分）。
+// popupImageState 图片缓存与预载状态：图片二进制就绪 bump 信号、去抖定时器、显示代次、LRU 缓存，rows.go/preview.go/panel.go/popup.go 引用（P4-5.1 拆分）。
 type popupImageState struct {
 	// bump 图片二进制就绪 bump 计数：图片按需经 store.GetImage 异步加载，完成后 +1 触发行/预览重渲染
 	bump *core.Signal[int]
@@ -102,10 +95,7 @@ type popupImageState struct {
 	cache *imageCache
 }
 
-// PopupState holds the UI state for the clipboard popup.
-//
-// 设计改进备注（P4-5.1）：结构体按职责拆分为子结构体——drag（拖动会话状态）、
-// queue（序列粘贴队列）和 update（更新窗口状态）已拆出，后续迭代可继续拆分 ignoreState 等。
+// PopupState 剪贴板弹窗 UI 状态；P4-5.1 按职责拆出 drag（拖动会话）、queue（序列粘贴队列）、update（更新窗口）子结构体，后续可继续拆分 ignoreState 等。
 type PopupState struct {
 	cx       *core.Scope
 	store    *history.Store
@@ -144,7 +134,6 @@ type PopupState struct {
 	about auxiliaryWindow
 	prefs auxiliaryWindow
 
-	// Signals
 	items   *core.Signal[[]history.Item]
 	search  *core.Signal[string]
 	preview *core.Signal[bool] // 左侧预览面板开关
@@ -202,8 +191,7 @@ type PopupState struct {
 	// appearanceSig 外观类设置变更信号（P7-8.1）：外观字段变化时递增，供样式级响应更新（见 reloadSettings）。
 	appearanceSig *core.Signal[int]
 
-	// cycle 模式状态（规范 §11）
-	cycleActive bool      // 弹窗已打开且修饰键仍按住
+	cycleActive bool      // cycle 模式状态（规范 §11）：弹窗已打开且修饰键仍按住
 	cycleMods   modifiers // 进入 cycle 时的修饰键状态
 
 	// shownFired 面板显示钩子已触发标记：preview/search/settings 等信号变化会重建整棵面板树并重新执行 watchShown，不去重会把刚展开的预览经 onPanelShown→resetForShow 立即关闭
@@ -218,8 +206,7 @@ type PopupState struct {
 	// storeClosed 数据库已关闭标记：quitCleanup 多次调用时只关闭一次
 	storeClosed bool
 
-	// 暂停状态（规范 §3）：ignoreEvents 开启时图标呈禁用态
-	paused     *core.Signal[bool] // 暂停记录（⌥单击语义）
+	paused     *core.Signal[bool] // 暂停状态（规范 §3，⌥单击语义）：ignoreEvents 开启时图标呈禁用态
 	ignoreNext *core.Signal[bool] // 仅忽略下一次复制（⌥⇧单击语义）
 
 	// skipNextPoll 用户从列表点击复制时置位，让 poller 跳过下一次剪贴板变化检测——避免覆盖原条目的 source_app/source_name；atomic（UI goroutine 写、poller goroutine 读+清），存 Unix 毫秒时间戳按 skipNextPollWindow 过期。
@@ -273,23 +260,19 @@ func (p *PopupState) reloadSettings() {
 	if p.s.LaunchAtLogin != old.LaunchAtLogin {
 		p.deps.SetLaunchAtLogin(p.cx, p.s.LaunchAtLogin)
 	}
-	// 更新通道/版本轨道保存后即时生效：按新配置重建检查器（下载 URL 由检查结果携带通道前缀）。
-	// 修复 r80：此前 Checker 仅在应用启动时创建，运行中改通道需重启才生效。
+	// 更新通道/版本轨道变更即时重建检查器（下载 URL 由检查结果携带通道前缀；修复 r80：此前 Checker 仅启动时创建，改通道需重启才生效）。
 	if p.updater != nil {
 		p.updater.Channel = p.s.UpdateChannel
 		p.updater.Checker = updater.NewChecker(p.s.UpdateChannel, p.s.UpdateTrack)
 	}
-	// 主题切换即时生效：cx.SetAppearance 设置应用级外观（影响原生控件：标题栏、滚动条、Switch/Select/Input 等），
-	// 须在 settingsSig.Set 触发 UI 重建之前调用，使重建后的原生控件以新外观渲染。
+	// 主题切换须在 settingsSig.Set 触发重建之前调 SetAppearance，使重建后的原生控件（标题栏、滚动条、Switch/Select/Input）以新外观渲染。
 	p.cx.SetAppearance(themeAppearance(p.s.Theme))
-	// 菜单栏图标切换即时生效
 	p.applyMenuIcon()
 	// 热键设置变更即时生效：整体重建热键注册作用域实现运行时重注册
 	if old.Hotkey() != p.s.Hotkey() || old.PasteQueue != p.s.PasteQueue || old.PasteQueueHotkey != p.s.PasteQueueHotkey {
 		p.registerHotkeys(p.cx)
 	}
-	// P7-8.1：外观字段变化时额外触发 appearanceSig 供样式级响应更新（衬底色等）；
-	// settingsSig 收窄为仅 UI 结构/内容字段变化时 bump，其余字段由外观 restyle 或副作用直接生效。
+	// P7-8.1：外观字段变化 bump appearanceSig 供样式级响应（衬底色等）；settingsSig 收窄为仅 UI 结构/内容字段变化时 bump，其余字段由 restyle 或副作用直接生效。
 	if p.appearanceSig != nil && (old.Theme != p.s.Theme || old.PanelOpacity != p.s.PanelOpacity ||
 		old.MenuIcon != p.s.MenuIcon || old.ImageHeight != p.s.ImageHeight ||
 		old.PopupWidth != p.s.PopupWidth || old.PopupHeight != p.s.PopupHeight ||
@@ -309,8 +292,7 @@ func (p *PopupState) reloadSettings() {
 	p.refresh()
 }
 
-// themeAppearance 将主题设置值映射为 nsgo Appearance 常量：
-// dark→AppearanceDark、light→AppearanceLight、system 及未知值→AppearanceSystem。
+// themeAppearance 主题设置值映射为 nsgo Appearance 常量：dark/light 映射同名常量，system 及未知值→AppearanceSystem。
 func themeAppearance(theme string) core.Appearance {
 	switch theme {
 	case "dark":
@@ -322,14 +304,9 @@ func themeAppearance(theme string) core.Appearance {
 	}
 }
 
-// ─── 面板高度拖动 ───
-
 // NewPopupPanel creates and opens (hidden) the popup panel.
 func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *PopupPanel {
-	// 启动即应用主题设置到 nsgo（与 reloadSettings 保存后的调用同口径）。
-	// 否则树级外观缺省跟随系统：系统暗色 + 应用浅色主题时，nsgo 原生控件
-	// （Input/Select/文字色等按 cx.Palette 在 Theme.Light/Dark 中选取）按暗色
-	// 调色板渲染，叠在自绘亮色界面（p.dark=false 的灰底白卡等）上明暗混搭。
+	// 启动即应用主题设置到 nsgo（与 reloadSettings 同口径）：否则树级外观跟随系统，系统暗色+应用浅色时 nsgo 原生控件（Input/Select/文字色按 cx.Palette 取值）按暗色调色板渲染，叠在自绘亮色界面上明暗混搭。
 	cx.SetAppearance(themeAppearance(s.Theme))
 	state := &PopupState{
 		cx:       cx,
@@ -349,33 +326,25 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.expandTop = core.NewSignal(cx, false)
 	state.menuRow = core.NewSignal(cx, int64(-1))
 	state.settingsSig = core.NewSignal(cx, 1)
-	// 设置页专用重建信号（P7-8.1）
 	state.prefsSig = core.NewSignal(cx, 1)
-	// 外观类设置变更信号（P7-8.1）
 	state.appearanceSig = core.NewSignal(cx, 1)
-	// 敏感条目「显示原文」临时切换（能力扩展 15）
 	state.previewReveal = core.NewSignal(cx, false)
-	// 暂停状态信号（规范 §3）
 	state.paused = core.NewSignal(cx, s.IgnoreEvents)
 	state.ignoreNext = core.NewSignal(cx, s.IgnoreOnlyNextEvent)
 	// 图标表就绪信号 + 回调注册：回调可能在后台扫描 goroutine 触发，必须经 cx.Post 回主循环再 Set（Set 仅限主循环调用）
 	state.iconReady = core.NewSignal(cx, false)
 	state.namesReady = core.NewSignal(cx, false)
 	state.hotkeyWarn = core.NewSignal(cx, "")
-	// 单应用图标异步加载就绪 bump：WarmPNG 完成后 +1 触发行重渲染
 	state.iconBump = core.NewSignal(cx, 0)
 	state.updResult = core.NewSignal(cx, updateResult{})
 	state.update.sig = core.NewSignal(cx, false)
-	// 序列粘贴队列徽标信号（r108 ⑧）
 	state.queue.sig = core.NewSignal(cx, 0)
 	// 模拟粘贴按键（r108 ⑥）：真实环境走平台实现，测试经 newTestPopupState 注入空操作
 	state.pasteFn = paste.Paste
-	// 平台依赖注入（P7-8.4）：生产走真实调用，测试注入 mock
 	state.deps = defaultPlatformDeps{}
 	state.deps.SetIconReadyCallback(func() {
 		cx.Post(func() { state.iconReady.Set(true) })
 	})
-	// 单应用图标异步加载就绪回调：WarmPNG 完成后 bump 触发行重渲染
 	state.deps.SetPNGReadyCallback(func(string) {
 		cx.Post(func() { state.iconBump.Set(state.iconBump.Get() + 1) })
 	})
@@ -383,12 +352,9 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.deps.SetNamesReadyCallback(func() {
 		cx.Post(func() { state.namesReady.Set(true) })
 	})
-	// 图片二进制就绪 bump 信号 + LRU 缓存
 	state.image.bump = core.NewSignal(cx, 0)
 	state.image.cache = newImageCache(imageCacheMax)
-	// 面板最大高度：启动取设置值并钳制到可拖动区间
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
-	// 面板当前内容高：根容器 OnLayout 实测回填（见字段注释）
 	state.panelNowH = core.NewSignal[float64](cx, 0)
 
 	content := func(cx *core.Scope) core.Node {
@@ -399,8 +365,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 		return state.buildContent(cx)
 	}
 
-	// Width/Height 是 FitContent 的尺寸上限：预览开时内容宽 = 主列 + 预览列，上限必须抬到两者之和否则预览开被钳回挤压主界面；Height 传 panelMaxH 宽松上限（不引用启动快照，运行时高度由内容根 MaxHeight/panelH 信号驱动）。两者另加阴影边距（panelShadowPad×2），无边距上限会挤掉阴影留白。
-	// Material 必须在面板创建时指定：Windows 的 DWM backdrop 需窗口创建即带材质，之后无法再变透明。
+	// Width/Height 是 FitContent 上限：内容宽须抬到主列+预览列之和并各加阴影边距（panelShadowPad×2），否则预览展开被钳回、阴影留白被挤掉；Material 必须面板创建时指定（Windows DWM backdrop 之后无法再变透明）。
 	panel := desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width:       core.Points(s.PopupWidth + previewWidthPt + 2*panelShadowPad),
 		Height:      core.Points(panelMaxH + 2*panelShadowPad),
@@ -425,9 +390,7 @@ func (p *PopupState) refresh() {
 	p.clearMenuRow() // 菜单受控于 menuRow：刷新重列后复位同时卸载弹层
 }
 
-// ─── 颜色辅助方法 ───
 // 暗色判定统一走 dark()：系统外观变化只下发到窗口 surface 树环境，面板须读自身窗口环境。
-
 func (p *PopupState) dark() bool {
 	if p.panelScope != nil {
 		return p.panelScope.Dark()
@@ -484,9 +447,7 @@ func (p *PopupState) panelEdgeShadow() bool {
 	return panelHasEdgeShadow() && !panelTintOpaqueFallback(p.cx)
 }
 
-// panelTint 面板衬底色：叠加在毛玻璃上让列表区域更有实体感；
-// alpha 来自外观设置「主界面透明度」（默认 0.35）× 平台系数（仅 Linux 视图级模糊较弱需提高不透明感，macOS/Windows 为 1.0 完全跟随设置）；
-// 平台不支持透明窗口时（无合成器等）退化为不透明，浅底浅字会看不清。
+// panelTint 面板衬底色：alpha = 外观设置「主界面透明度」× 平台系数（Linux 视图级模糊较弱需提高不透明感，macOS/Windows 为 1.0 完全跟随设置）；平台不支持透明窗口时退化为不透明，否则浅底浅字看不清。
 func (p *PopupState) panelTint() core.Color {
 	alpha := p.panelOpacity() * panelTintScale()
 	if alpha > 1 {
@@ -500,8 +461,6 @@ func (p *PopupState) panelTint() core.Color {
 	}
 	return core.RGBA(panelTintLightHex, alpha)
 }
-
-// ─── 内容构建 ───
 
 // buildContent constructs the popup's view tree: Header（搜索区）→ 历史列表 → Footer（页脚）；preview/alignRight 不在 Dynamic 中直接读取（会触发整树重建），改由 rootStyleFunc 跟踪读只做 restyle 不重建子树，外层 Dynamic 只跟踪 settingsSig。
 func (p *PopupState) buildContent(cx *core.Scope) core.Node {
@@ -517,9 +476,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			return clipboard.FilterItems(all, q, p.s.SearchMode)
 		}, nil)
 
-		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）→ 拖动把手（按展开方向放拉伸边）：
-		// PlaceTop（图标下半屏、向上拖变高）把手在面板顶部；PlaceBottom（图标上半屏、向下拖变高）把手在面板底部（r88）。
-		// expandTop 在 Dynamic 内读取：仅方向翻转时整树重建（图标跨半屏移动才发生，低频可接受）。
+		// 主列：Header（搜索区）→ 历史列表 → Footer（页脚）→ 拖动把手；把手按展开方向放拉伸边（PlaceTop 图标在下半屏放顶部，PlaceBottom 放底部，r88），expandTop 在 Dynamic 内读取，仅方向翻转时整树重建（低频可接受）。
 		resizeHandle := p.buildResizeHandle()
 		mainChildren := []core.Node{
 			p.buildHeader(cx),
@@ -545,7 +502,6 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			Children: mainChildren,
 		}
 
-		// 预览分支：divider + 预览列
 		divider := core.View{Style: core.Style{
 			Width:      core.Pt(1),
 			AlignSelf:  core.AlignStretch,
@@ -559,9 +515,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			},
 		}
 
-		// 内层磨砂卡片：毛玻璃配置按平台分化（panel_glass_*.go）——
-		// macOS 走 NSVisualEffectView material（behindWindow 模糊桌面），Windows/Linux 走视图级 BackdropFilters 模糊窗口内内容。
-		// panelTint 叠在毛玻璃上压色，alpha 含平台系数，保证文字对比度。
+		// 内层磨砂卡片：毛玻璃按平台分化（panel_glass_*.go，macOS 用 NSVisualEffectView 模糊桌面，Windows/Linux 用视图级 BackdropFilters 模糊窗口内内容），panelTint 叠压其上保证文字对比度。
 		glassMaterial, glassFilters := panelGlassStyle()
 		card := core.View{
 			Style: core.Style{
@@ -618,7 +572,6 @@ func (p *PopupState) rootStyleFunc() core.Style {
 func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 	children := []core.Node{}
 
-	// 可选标题「Swallowpaste」
 	if p.s.ShowTitle {
 		children = append(children, core.Text{
 			Content: "Swallowpaste",
@@ -632,7 +585,6 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 		})
 	}
 
-	// 放大镜图标（继承辅助文字色）
 	children = append(children, core.Icon{
 		SVG:   lucide.Search(),
 		Label: "搜索",
@@ -681,8 +633,6 @@ func (p *PopupState) buildHeader(cx *core.Scope) core.Node {
 	}
 }
 
-// ─── 鼠标横向推动自动展开预览 ───
-
 const (
 	// mouseMoveExpandDistance 触发自动展开预览所需的净水平位移（pt）：以进入该行时的位置为基准朝预览将要出现的一侧推动这么远才展开；60pt ≈ 主列宽的 1/6，是「明确意图」而非随手晃动的量级
 	mouseMoveExpandDistance = 60.0
@@ -690,8 +640,6 @@ const (
 	// mouseMoveVerticalTolerance 允许的垂直偏移（pt）：判定期间上下漂移超过此值说明在纵向浏览列表（或滚动），重新锚定不再累计
 	mouseMoveVerticalTolerance = 20.0
 )
-
-// ─── 预览面板 ───
 
 // previewWidthPt 预览面板列宽。
 const previewWidthPt = 280
@@ -714,8 +662,7 @@ func (p *PopupState) selectedItem(filtered []history.Item) *history.Item {
 	return nil
 }
 
-// footerMenuItem 构造页脚一行菜单项：左文字（按钮）右快捷键，trailing 为右侧附加节点（如更新版本 badge）。
-// 从 buildFooter 内联闭包提取为独立方法（P4-5.2 可读性改进）。
+// footerMenuItem 构造页脚一行菜单项（P4-5.2 从 buildFooter 内联闭包提取）：左文字（按钮）右快捷键，trailing 为右侧附加节点（如更新版本 badge）。
 func (p *PopupState) footerMenuItem(label string, labelColor core.Color, shortcut string, onPress func(core.PressEvent), trailing ...core.Node) core.Node {
 	// nsgo 的 Button 外观由 Style+Children 决定，Label 仅无障碍用，菜单文字必须作为 Children 提供
 	row := []core.Node{
@@ -784,9 +731,7 @@ func (p *PopupState) buildFooter(cx *core.Scope) core.Node {
 			Gap:     0,
 		},
 		Children: append(footerItems, []core.Node{
-			// 清除 / 全部清除（修饰键互换）
 			p.footerMenuItem(clearLabel, footerColor, clearShortcut, clearAction),
-			// 偏好设置... ⌘, — 打开偏好设置窗口
 			p.footerMenuItem("偏好设置...", footerColor, "⌘,", func(core.PressEvent) {
 				p.openPreferences()
 			}),
@@ -831,17 +776,15 @@ func (p *PopupState) footerVersionNode() core.Node {
 	})
 }
 
-// ─── 选择语义（规范 §10）───
-
 // action 是选中条目时执行的动作（规范 §10：由当前按住的修饰键与两个设置开关共同决定）。
 type action int
 
 const (
-	actionCopy                   action = iota // 复制
-	actionPaste                                // 复制并粘贴
-	actionPasteWithoutFormatting               // 复制并粘贴纯文本
-	actionQueueAdd                             // 加入序列粘贴队列（r108 ⑧）
-	actionNone                                 // 未定义组合：不生效
+	actionCopy action = iota
+	actionPaste
+	actionPasteWithoutFormatting // 复制并粘贴纯文本
+	actionQueueAdd               // 加入序列粘贴队列（r108 ⑧）
+	actionNone                   // 未定义组合：不生效
 )
 
 // modifiers 是当前按住的修饰键状态（仅关心 ⌥ 与 ⇧）。
@@ -878,7 +821,6 @@ func (p *PopupState) clearAllChordHeld() bool {
 func (p *PopupState) actionFor(m modifiers) action {
 	s := p.s
 	if !m.alt && !m.shift {
-		// 无修饰键：由两个设置开关决定
 		switch {
 		case s.PasteAutomatically && s.PasteWithoutFormatting:
 			return actionPasteWithoutFormatting
@@ -893,7 +835,6 @@ func (p *PopupState) actionFor(m modifiers) action {
 
 	// 有修饰键：按矩阵（行 = 开关组合，列 = 修饰键），矩阵定义见交互文档 §10
 	if m.alt && m.shift {
-		// ⌥⇧
 		switch {
 		case !s.PasteAutomatically && !s.PasteWithoutFormatting:
 			return actionPasteWithoutFormatting
@@ -906,7 +847,6 @@ func (p *PopupState) actionFor(m modifiers) action {
 		}
 	}
 	if m.alt {
-		// ⌥
 		switch {
 		case !s.PasteAutomatically && !s.PasteWithoutFormatting:
 			return actionPaste
@@ -987,9 +927,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 			}
 			return
 		}
-		// 图片文件：写图片内容表示——粘贴到聊天/文档得到图片本身。
-		// 大文件（>1MB）异步读取防阻塞主循环，读完后回主循环写板并重置跳过窗口（异步耗时可能超过 1 秒窗口）；
-		// 小文件保持同步读，交互即时。
+		// 图片文件写图片内容表示（粘贴到聊天/文档得到图片本身）：>1MB 异步读图防阻塞主循环，读完回主循环写板并重置跳过窗口（异步耗时可能超过 1 秒窗口）；小文件同步读保交互即时。
 		if shouldAsyncCopyImageFiles(paths) {
 			id := target.ID
 			go func() {
@@ -1057,8 +995,7 @@ func (p *PopupState) performAction(cx *core.Scope, target *history.Item, act act
 		return
 	}
 
-	// 无格式粘贴：剥离富文本格式（当前仅纯文本，直接复制）
-	// 敏感数据防护（能力扩展 15）：开启「复制也打码」时写掩码而非原文
+	// 敏感数据防护（能力扩展 15）：开启「复制也打码」时写掩码而非原文；无格式粘贴当前仅纯文本故直接复制。
 	text := target.Text
 	if target.Sensitive && p.s.SensitiveMask && p.s.SensitiveMaskOnCopy {
 		text = clipboard.MaskText(text)
@@ -1090,8 +1027,6 @@ func (p *PopupState) queueReinsert() {
 	p.queue.items = append([]history.Item{it}, p.queue.items...)
 	p.queue.sig.Set(len(p.queue.items))
 }
-
-// ─── 序列粘贴队列（r108 ⑧）───
 
 // queueAdd 把条目加入序列队列尾并刷新页脚徽标；队内已有同 ID 条目时跳过（去重）。
 func (p *PopupState) queueAdd(it history.Item) {
@@ -1242,10 +1177,10 @@ func imageFileClipboardItems(paths []string) ([]core.ClipboardItem, bool) {
 }
 
 // imageFileMaxBytes 读为图片内容写入剪贴板的体积上限：超大文件只写文件引用（整份图片塞进剪贴板会拖慢写入与粘贴）。
-const imageFileMaxBytes = 32 << 20 // 32MB
+const imageFileMaxBytes = 32 << 20
 
 // asyncImageFileMinBytes 图片文件异步读取阈值：超过时读图移出主循环，避免大文件 IO 卡 UI。
-const asyncImageFileMinBytes = 1 << 20 // 1MB
+const asyncImageFileMinBytes = 1 << 20
 
 // shouldAsyncCopyImageFiles 判断图片文件复制是否走异步读图路径：任一文件超过阈值即异步。
 func shouldAsyncCopyImageFiles(paths []string) bool {
@@ -1285,10 +1220,9 @@ func imageDataUTI(data []byte) string {
 	return ""
 }
 
-// ─── 条目操作（规范 §12.2 / §12.4）───
+// 条目操作（规范 §12.2 / §12.4）。
 
-// extendSelection 把选择从锚点连选到 items[index]：锚点为空时以当前光标为锚（无光标则只选该行）；
-// 锚点不在当前列表（如搜索过滤变化）退化为单选。鼠标 ⇧ 点击与键盘 ⇧↓/⇧↑ 共用此语义（对齐交互文档 §12.3）。
+// extendSelection 从锚点连选到 items[index]：锚点为空时以当前光标为锚（无光标只选该行），锚点不在当前列表则退化为单选；鼠标 ⇧ 点击与键盘 ⇧↓/⇧↑ 共用此语义（交互文档 §12.3）。
 func (p *PopupState) extendSelection(items []history.Item, index int) {
 	if index < 0 || index >= len(items) {
 		return
@@ -1371,7 +1305,6 @@ func (p *PopupState) deleteSelected() {
 		return
 	}
 	p.refresh()
-	// 光标移到删除位置的第一条
 	p.cursorToFirst()
 }
 
@@ -1410,8 +1343,7 @@ func (p *PopupState) batchPinSelected() {
 	p.refresh()
 }
 
-// batchCopySelected 批量复制（r132 ③，决策 b：拼接且入库）：按列表顺序换行拼接选中文本，作为新条目入库并写回剪贴板；
-// 混合选区跳过非文本条目时底部提示（1.2s 提示窗口后自动关面板），全文本与单条复制一致立即关面板。
+// batchCopySelected 批量复制（r132 ③，决策 b：拼接且入库）：按列表顺序换行拼接选中文本，作为新条目入库并写回剪贴板；混合选区跳过非文本条目时底部提示（1.2s 提示窗口后自动关面板），全文本与单条复制一致立即关面板。
 func (p *PopupState) batchCopySelected(cx *core.Scope) {
 	items := p.selectedItems()
 	if len(items) == 0 {
@@ -1435,8 +1367,7 @@ func (p *PopupState) batchCopySelected(cx *core.Scope) {
 		return
 	}
 	newItem.ID = id
-	// 直接写剪贴板而非走 performAction：Record 已计 copy_count=1，performAction 的 markCopied 会再 +1 导致双计数
-	// skipNextPoll 置位让 poller 跳过自写变化
+	// 直接写剪贴板而非走 performAction（Record 已计 copy_count=1，performAction 的 markCopied 会再 +1 导致双计数）；skipNextPoll 置位让 poller 跳过自写变化
 	p.skipNextPoll.Store(time.Now().UnixMilli())
 	p.cx.SetClipboard(newItem.Text)
 	p.refresh()
@@ -1506,7 +1437,7 @@ func (p *PopupState) clearUnpinned() {
 	})
 }
 
-// ─── 忽略来源应用（r132 ①）───
+// 忽略来源应用（r132 ①）。
 
 // IgnoredSource 报告来源应用是否命中忽略名单：供轮询器在入库前过滤（app.go 传入 StartPoller，后台 goroutine 读与 UI 写并发，加锁）。
 func (p *PopupState) IgnoredSource(srcID string) bool {
@@ -1574,7 +1505,7 @@ func (p *PopupState) saveSettingsBump() {
 	p.prefsSig.Set(p.prefsSig.Get() + 1)
 }
 
-// ─── 忽略生成器类型与内容正则（r139）───
+// 忽略生成器类型与内容正则（r139）。
 
 // 忽略清单编辑错误（r139）：UI 据此显示提示文案。
 var (
@@ -1600,8 +1531,7 @@ func (p *PopupState) IgnoredContent(it history.Item) bool {
 	return clipboard.ContentMatches(it, p.patternsCache)
 }
 
-// Sensitive 报告条目是否命中敏感规则并给出处置动作（能力扩展 15）：丢弃优先（SensitiveDrop），否则打码入库；
-// 两动作开关都关闭时即使命中也不处置。供轮询器在忽略链之后、入库之前调用（并发同 IgnoredSource 加锁）。
+// Sensitive 报告条目是否命中敏感规则并给出处置动作（能力扩展 15）：丢弃优先（SensitiveDrop），否则打码入库，两开关都关时即使命中也不处置；供轮询器在忽略链之后、入库之前调用（并发同 IgnoredSource 加锁）。
 func (p *PopupState) Sensitive(it history.Item) (hit bool, drop bool) {
 	p.ignoreMu.Lock()
 	defer p.ignoreMu.Unlock()
@@ -1614,7 +1544,6 @@ func (p *PopupState) Sensitive(it history.Item) (hit bool, drop bool) {
 	if !matched {
 		return false, false
 	}
-	// 丢弃优先：SensitiveDrop 开启时丢弃；否则若 SensitiveMask 开启则打码入库；两者都关则不处置
 	if p.s.SensitiveDrop {
 		return true, true
 	}
@@ -1711,7 +1640,7 @@ func (p *PopupState) resetIgnoredSourceApps() {
 	p.saveSettingsBump()
 }
 
-// ─── 敏感数据防护名单与规则（能力扩展 15）───
+// 敏感数据防护名单与规则（能力扩展 15）。
 
 // addSensitiveSourceApp 把应用加入敏感来源名单并保存。
 func (p *PopupState) addSensitiveSourceApp(v string) error {
@@ -1802,8 +1731,6 @@ func (p *PopupState) resetIgnoredPatterns() {
 	p.saveSettingsBump()
 }
 
-// ─── 退出清理与排序/主题辅助 ───
-
 // quitCleanup 退出前清理钩子：按设置清除历史与系统剪贴板；在所有 desktop.RequestQuit 调用点（⌘Q / Footer「退出」/ 托盘菜单 Quit）之前调用。
 func (p *PopupState) quitCleanup() {
 	p.quitCleanupAt(time.Now())
@@ -1821,7 +1748,6 @@ func (p *PopupState) CloseStore() {
 func (p *PopupState) quitCleanupAt(now time.Time) {
 	if p.s.ClearHistoryOnQuit {
 		if p.s.ClearHistoryDays <= 0 {
-			// 0 天 = 全部清除（未置顶）
 			if err := p.store.Clear(); err != nil {
 				log.Printf("退出清理历史失败: %v", err)
 			}
@@ -1836,8 +1762,7 @@ func (p *PopupState) quitCleanupAt(now time.Time) {
 	}
 }
 
-// clearSystemPasteboard 清空系统剪贴板：nsgo 无 Clear API，经 WriteClipboardItems（内部先 clearContents）写一个空文本 item——写入前旧内容已全部清掉，跨进程表现为剪贴板被清空。
-// 写入前设置 skipNextPoll 标记，防止 poller 把空内容入库。
+// clearSystemPasteboard 清空系统剪贴板：nsgo 无 Clear API，经 WriteClipboardItems（内部先 clearContents）写一个空文本 item，跨进程表现为剪贴板被清空；写入前置 skipNextPoll 防 poller 把空内容入库。
 func (p *PopupState) clearSystemPasteboard() {
 	p.skipNextPoll.Store(time.Now().UnixMilli())
 	items := []core.ClipboardItem{{
@@ -1854,7 +1779,6 @@ func sortItemsForDisplay(items []history.Item, sortBy string) []history.Item {
 	copy(out, items)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		// 置顶条目始终排在未置顶之前
 		if a.Pinned != b.Pinned {
 			return a.Pinned
 		}
@@ -1897,9 +1821,7 @@ func (p *PopupState) clearAll() {
 	})
 }
 
-// confirmClear 弹出清除确认对话框，用户点「清除」后执行 onConfirm；已抑制（SuppressClearAlert）直接执行。
-// base.ShowAlertDialog 是异步回调：done 经 answerAlert 在用户点击后才送达，无法同步等待返回值
-// （同步收集 confirmed 的写法恒返回 false，表现为清除按钮点击无效）。
+// confirmClear 弹出清除确认对话框，用户点「清除」后执行 onConfirm；已抑制（SuppressClearAlert）直接执行。base.ShowAlertDialog 是异步回调，done 经 answerAlert 在点击后才送达，同步收集 confirmed 的写法恒返回 false。
 func (p *PopupState) confirmClear(all bool, onConfirm func()) {
 	if p.s.SuppressClearAlert {
 		onConfirm()

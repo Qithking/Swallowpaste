@@ -81,8 +81,7 @@ func newPlatformWatcher() clipboardWatcher {
 	return &winWatcher{}
 }
 
-// Start 同步创建监听窗口并注册剪贴板监听：成功返回 nil（事件独占），失败返回 error 由 StartPoller 回退轮询。
-// 窗口创建与消息循环必须同线程，故在锁定 OS 线程的 goroutine 内创建，经就绪 channel 等待结果。
+// Start 同步创建监听窗口并注册剪贴板监听：成功返回 nil（事件独占），失败返回 error 由 StartPoller 回退轮询；窗口创建与消息循环必须同线程，故在锁定 OS 线程的 goroutine 内创建并经就绪 channel 等待结果。
 func (w *winWatcher) Start(cx *core.Scope, onChange func()) error {
 	w.mu.Lock()
 	w.onChange = onChange
@@ -122,8 +121,7 @@ func (w *winWatcher) setupWindow() (uintptr, error) {
 	return hwnd, nil
 }
 
-// messageLoop 在窗口所属线程泵消息；GetMessageW 仅 >0 继续（MSDN：0=WM_QUIT、-1=错误均退出，
-// 避免窗口被外部销毁后持续 -1 忙循环）。
+// messageLoop 在窗口所属线程泵消息；GetMessageW 仅 >0 继续（MSDN：0=WM_QUIT、-1=错误均退出），避免窗口被外部销毁后 -1 忙循环。
 func (w *winWatcher) messageLoop(hwnd uintptr) {
 	var m msg
 	for {
@@ -138,8 +136,7 @@ func (w *winWatcher) messageLoop(hwnd uintptr) {
 	}
 }
 
-// createClipboardWindow 与 Stop 用同一把锁序列化「停止检查/窗口发布」：
-// 消灭 hwnd 就绪前 Stop 导致消息循环永久阻塞的泄漏路径。
+// createClipboardWindow 与 Stop 用同一把锁序列化「停止检查/窗口发布」，消灭 hwnd 就绪前 Stop 导致消息循环永久阻塞的泄漏路径。
 func (w *winWatcher) createClipboardWindow(className *uint16) (uintptr, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -175,7 +172,7 @@ func (w *winWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		w.mu.Lock()
 		w.stopped = true
-		w.onChange = nil // 清空回调：Stop 后 wndProc 可能仍收到 WM_CLIPBOARDUPDATE，置 nil 使 fireOnChange 跳过
+		w.onChange = nil
 		hwnd := w.hwnd
 		w.mu.Unlock()
 		if hwnd != 0 {

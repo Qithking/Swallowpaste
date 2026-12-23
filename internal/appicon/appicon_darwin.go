@@ -110,8 +110,7 @@ type scanEntry struct {
 	path, id, name string
 }
 
-// scanApps 一次目录遍历 + 单并发框架：每应用 1~4 个 plutil（主 plist 单进程 JSON 化 + 中文本地化补名），
-// 同批结果供 buildScanTable 与 appsFromDirs 投影（r160 立项阶段 1/2 合并双链）。
+// scanApps 一次目录遍历 + 按 CPU 数并发的单并发框架：每应用 1~4 个 plutil（主 plist 单进程 JSON 化 + 中文本地化补名），同批结果供 buildScanTable 与 appsFromDirs 投影（r160 立项阶段 1/2 合并双链）。
 func scanApps(dirs []string) []scanEntry {
 	var apps []string
 	for _, dir := range dirs {

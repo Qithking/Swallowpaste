@@ -7,9 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// 面板毛玻璃：GTK 的 backdrop 只快照 widget 树内内容（snapshotBehind），
-// 无法模糊窗口外的桌面，因此视图级 Blur 只对窗口内内容生效；
-// 桌面透出依赖面板透明（需合成器，desktop.Capabilities.Transparent 报告）。
+// 面板毛玻璃：GTK backdrop 只快照 widget 树内内容，无法模糊窗口外桌面，故视图级 Blur 仅对窗口内生效，桌面透出依赖面板透明（desktop.Capabilities.Transparent 报告）。
 func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 	return core.BackdropUltraThin, []core.Filter{core.Blur(20)}
 }
@@ -34,6 +32,5 @@ func panelTintOpaqueFallback(cx *core.Scope) bool {
 	return !desktop.Capabilities(cx).Transparent
 }
 
-// panelHasEdgeShadow：Linux 无窗口级材质（只有视图级模糊），与 Windows 无 Acrylic 时一致自绘四边阴影；
-// 无合成器不可透明时由 panelEdgeShadow 短路，不留无意义的透明边距。
+// panelHasEdgeShadow：Linux 无窗口级材质（只有视图级模糊），与 Windows 无 Acrylic 时一致自绘四边阴影，无合成器不可透明时由 panelEdgeShadow 短路不留透明边距。
 func panelHasEdgeShadow() bool { return true }

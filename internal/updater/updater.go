@@ -1,5 +1,4 @@
-// Package updater 提供应用自动更新的核心逻辑：检查新版本、下载安装包、安装并重启。
-// 所有外部依赖（HTTP、文件系统、进程管理）通过接口抽象，UI 层注入实例，测试注入 mock。
+// Package updater 提供应用自动更新的核心逻辑（检查新版本、下载安装包、安装并重启），所有外部依赖（HTTP、文件系统、进程管理）通过接口抽象，UI 层注入实例、测试注入 mock。
 package updater
 
 import (
@@ -23,16 +22,16 @@ import (
 
 // ReleaseInfo GitHub 发布信息。
 type ReleaseInfo struct {
-	TagName string  // 版本 tag（如 v0.1.3）
-	HTMLURL string  // 发布页 URL
-	Assets  []Asset // 下载资产列表
-	Body    string  // 更新说明（release notes）
+	TagName string // 版本 tag（如 v0.1.3）
+	HTMLURL string
+	Assets  []Asset
+	Body    string // 更新说明（release notes）
 }
 
 // Asset 单个下载资产。
 type Asset struct {
-	Name     string // 文件名
-	URL      string // 下载 URL
+	Name     string
+	URL      string
 	Size     int64  // 字节数
 	Platform string // macos_universal / windows_x64 / windows_arm64 / linux_x64 / linux_arm64
 }
@@ -83,8 +82,7 @@ type githubRelease struct {
 // ErrNotModified 表示 ETag 命中 304：发布内容未变化，调用方按「已是最新」处理。
 var ErrNotModified = errors.New("发布内容未变化")
 
-// githubChecker 直连 GitHub API 的检查器。
-// 缓存上次检查的 ETag，利用 GitHub 的 If-None-Match 机制减少 API 消耗（P3-4.6 修复）。
+// githubChecker 直连 GitHub API 的检查器，缓存上次响应的 ETag 走 If-None-Match 以减少 API 消耗（P3-4.6 修复）。
 type githubChecker struct {
 	apiURL string
 	track  string // stable / beta
@@ -93,8 +91,7 @@ type githubChecker struct {
 	etag   string     // 上次响应的 ETag，用于 If-None-Match 请求头
 }
 
-// NewChecker 创建默认 GitHub API 检查器。track 决定版本轨道：
-// stable 仅取最新非 prerelease；beta 取最新 release（含 prerelease）。
+// NewChecker 创建默认 GitHub API 检查器；track 决定版本轨道：stable 仅取最新非 prerelease，beta 取最新 release（含 prerelease）。
 func NewChecker(channel, track string) Checker {
 	apiURL := "https://api.github.com/repos/Qithking/Swallowpaste/releases"
 	if channel == "proxy" {
@@ -116,7 +113,6 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	// ETag 缓存：携带上次响应的 ETag，GitHub 返回 304 Not Modified 时不消耗 API 配额（P3-4.6 修复）
 	g.etagMu.Lock()
 	lastETag := g.etag
 	g.etagMu.Unlock()
@@ -135,20 +131,16 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
 	}
-	// 保存 ETag 供下次检查使用
 	if etag := resp.Header.Get("ETag"); etag != "" {
 		g.etagMu.Lock()
 		g.etag = etag
 		g.etagMu.Unlock()
 	}
-	// /releases 返回数组（按创建时间倒序），需按 track 过滤后取第一条
 	var rels []githubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&rels); err != nil {
 		return nil, err
 	}
-	// 按 track 过滤：stable 跳过 prerelease，beta 含 prerelease。
-	// 取版本号最大的那条，而非列表第一条：/releases 顺序不可靠——gh-proxy 代理
-	// 会重排返回顺序（实测 beta.7 排在 beta.11 之前），取第一条会永远停在旧版本。
+	// 按 track 过滤（stable 跳过 prerelease）后取版本号最大的一条，而非列表首条：/releases 顺序不可靠，gh-proxy 代理会重排（实测 beta.7 排在 beta.11 之前），取首条会永远停在旧版本。
 	var best *githubRelease
 	for i := range rels {
 		r := &rels[i]
@@ -162,8 +154,7 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	if best != nil {
 		return g.buildReleaseInfo(*best)
 	}
-	// stable 通道在列表中未找到非 prerelease（分页限制内全为 beta）：
-	// 回退到 /releases/latest 端点，由 GitHub 服务端保证返回最新稳定版
+	// stable 在列表中未找到非 prerelease（分页限制内全为 beta）时回退 /releases/latest，由 GitHub 服务端保证返回最新稳定版
 	if g.track == "stable" {
 		return g.checkLatest()
 	}
@@ -360,7 +351,6 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 			return "", err
 		}
 	}
-	// 校验完整性：下载同名 .sha256 文件（存在时）比对哈希
 	if err := verifySHA256(ctx, d.client, url, hasher.Sum(nil)); err != nil {
 		closeAndRemove()
 		return "", fmt.Errorf("校验失败: %w", err)
@@ -368,9 +358,7 @@ func (d *httpDownloader) Download(ctx context.Context, url, filename string, pro
 	return dst, nil
 }
 
-// verifySHA256 下载 url 同名 .sha256 文件并比对哈希。
-// 返回 nil 代表「通过或无法校验」（后者会打 log，便于运维追溯）。
-// 返回 error 代表「哈希不匹配」（必须阻断安装）。
+// verifySHA256 下载 url 同名 .sha256 文件并比对哈希：不匹配返回 error 阻断安装，「无法校验」（缺失、网络或读取失败）只打 log 返回 nil 便于运维追溯。
 func verifySHA256(ctx context.Context, client *http.Client, downloadURL string, actualHash []byte) error {
 	checkURL := downloadURL + ".sha256"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
@@ -406,17 +394,15 @@ func verifySHA256(ctx context.Context, client *http.Client, downloadURL string, 
 	return nil
 }
 
-// NewerSemver 判断 latest 是否比 cur 更新：先比主段数字，相同时 stable > beta（beta 间比序号）。
-// 完整排序：0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2；非 beta 预发布后缀按 beta.0 兜底。
+// NewerSemver 判断 latest 是否比 cur 更新：先比主段数字，相同时 stable > beta、beta 间比序号，完整排序 0.1.3 > 0.1.3-beta.2 > 0.1.3-beta.1 > 0.1.2，非 beta 预发布后缀按 beta.0 兜底。
 func NewerSemver(latest, cur string) bool {
 	lv, cv := parseSemver(latest), parseSemver(cur)
-	// 先比较主版本号
 	for i := 0; i < 3; i++ {
 		if lv.nums[i] != cv.nums[i] {
 			return lv.nums[i] > cv.nums[i]
 		}
 	}
-	// 主版本号相同：stable 优先于 beta（beta 用户可升至正式版）；beta 之间比较序号
+	// 主版本号相同：stable 优先于 beta（beta 用户可升至正式版，消除停更死区）；beta 之间比较序号
 	switch {
 	case !lv.isPre && cv.isPre:
 		return true
@@ -427,8 +413,7 @@ func NewerSemver(latest, cur string) bool {
 	}
 }
 
-// SemverParts 版本号拆为 [major, minor, patch]；缺段补 0，段内非数字后缀截断（如 3-beta → 3）。
-// 保留供外部调用（about.go 等仅需要主版本号的场景）。
+// SemverParts 版本号拆为 [major, minor, patch]：缺段补 0、段内非数字后缀截断（如 3-beta → 3），保留供 about.go 等只需主版本号的场景调用。
 func SemverParts(v string) [3]int {
 	return parseSemver(v).nums
 }
@@ -445,8 +430,7 @@ type semverInfo struct {
 	preNum int    // 预发布序号（-beta.N → N；其他后缀或无号时为 0）
 }
 
-// parseSemver 解析版本号：主段 [major,minor,patch] + 预发布信息（-beta.N 或其他后缀按 beta.0 兜底）。
-// 主段缺段补 0，段内非数字截断；beta 序号后多余尾巴忽略（如 beta.2-rc → 2）。
+// parseSemver 解析版本号为主段 [major,minor,patch] + 预发布信息：主段缺段补 0、段内非数字截断，-beta.N 取 N，其他后缀按 beta.0 兜底，beta 序号后多余尾巴忽略（如 beta.2-rc → 2）。
 func parseSemver(v string) semverInfo {
 	v = strings.TrimPrefix(v, "v")
 	var info semverInfo

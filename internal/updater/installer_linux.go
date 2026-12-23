@@ -21,11 +21,8 @@ func NewInstaller() Installer {
 	return &linuxInstaller{}
 }
 
-// Install 解压 zip → 替换二进制文件。
-// 跨文件系统（/tmp → 安装目录）os.Rename 触发 EXDEV 时用 copy 替代；
-// symlink 解析真实路径再替换，避免把链接本身变成普通文件。
+// Install 解压 zip → 替换二进制文件：跨文件系统（/tmp → 安装目录）os.Rename 触发 EXDEV 时用 copy 替代，并先解析 symlink 真实路径再替换，避免把链接本身变成普通文件。
 func (linuxInstaller) Install(zipPath string) error {
-	// 解压到临时目录
 	tmpDir := filepath.Join(os.TempDir(), "swallowpaste-update")
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return fmt.Errorf("创建临时目录失败: %w", err)
@@ -36,7 +33,6 @@ func (linuxInstaller) Install(zipPath string) error {
 		return fmt.Errorf("解压失败: %w", err)
 	}
 
-	// 查找解压后的可执行文件
 	matches, _ := filepath.Glob(filepath.Join(tmpDir, "swallowpaste-*", "swallowpaste"))
 	if len(matches) == 0 {
 		matches, _ = filepath.Glob(filepath.Join(tmpDir, "**", "swallowpaste"))
@@ -45,7 +41,6 @@ func (linuxInstaller) Install(zipPath string) error {
 		return fmt.Errorf("解压后未找到 swallowpaste 可执行文件")
 	}
 
-	// 获取当前可执行文件路径，解析 symlink 后取真实目标
 	currentExe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("获取当前路径失败: %w", err)
@@ -54,7 +49,6 @@ func (linuxInstaller) Install(zipPath string) error {
 		currentExe = resolved
 	}
 
-	// 同目录 copy 到 .new（避免跨 EXDEV）→ 同目录 rename 覆盖
 	tmpDst := currentExe + ".new"
 	if err := copyFile(matches[0], tmpDst); err != nil {
 		_ = os.Remove(tmpDst)
@@ -162,7 +156,7 @@ func (linuxRestarter) Restart() error {
 		return fmt.Errorf("获取可执行路径失败: %w", err)
 	}
 	cmd := exec.Command(exe)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // 脱离会话组
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动新版本失败: %w", err)
 	}

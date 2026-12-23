@@ -19,7 +19,6 @@ func decodeCFUnicodeText(data []byte) string {
 	if len(data) < 2 {
 		return ""
 	}
-	// 截掉尾部双 NUL（Go 的 utf16.Decode 不需要）
 	n := len(data) / 2
 	units := make([]uint16, n)
 	for i := range units {
@@ -63,7 +62,6 @@ func decodeCFHDrop(data []byte) []string {
 				paths = append(paths, path)
 			}
 			body = body[end+2:]
-			// 双 NUL = 结束
 			if len(body) >= 2 && body[0] == 0 && body[1] == 0 {
 				break
 			}
@@ -92,9 +90,7 @@ func decodeUTF16LE(data []byte) string {
 	return string(utf16.Decode(units))
 }
 
-// decodeCFDib 把 CF_DIB（BITMAPINFO 结构）转换为 PNG 字节。CF_DIB 格式 = BITMAPINFOHEADER + 可选调色板 + 像素数据，不含 BITMAPFILEHEADER。
-//
-// 已知限制（P2-3.4 注释）：x/image/bmp 不支持 RLE4/RLE8 与 BI_BITFIELDS，此类 CF_DIB 解码失败不入库；多数截图工具为未压缩 BI_RGB，可接受。
+// decodeCFDib 把 CF_DIB（BITMAPINFOHEADER + 可选调色板 + 像素数据，不含 BITMAPFILEHEADER）转为 PNG 字节；已知限制（P2-3.4）：x/image/bmp 不支持 RLE4/RLE8 与 BI_BITFIELDS，此类解码失败不入库，多数截图为未压缩 BI_RGB 可接受。
 func decodeCFDib(data []byte) ([]byte, bool) {
 	if len(data) < 40 {
 		return nil, false

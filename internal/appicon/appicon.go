@@ -25,8 +25,8 @@ var bundleIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.\-]*$`)
 var table struct {
 	mu      sync.RWMutex
 	m       map[string]string // 就绪表；nil = 尚未就绪
-	loading bool              // 后台构建进行中
-	onReady func()            // 表就绪回调（构建完成后触发一次）
+	loading bool
+	onReady func() // 表就绪回调（构建完成后触发一次）
 }
 
 // tableCachePath 扫描表持久化路径；解析失败返回 ""（不持久化）。
@@ -74,7 +74,7 @@ func ensureTable() map[string]string {
 		return table.m
 	}
 	if table.loading {
-		return nil // 已在后台构建
+		return nil
 	}
 	table.loading = true
 	// 先试持久化表：跨进程复用上一次全盘扫描结果（毫秒级读盘）
@@ -83,7 +83,6 @@ func ensureTable() map[string]string {
 		table.loading = false
 		return m
 	}
-	// 无持久化表：后台全盘扫描（秒级），完成后持久化并通知
 	go func() {
 		fillTable(buildScanTable())
 	}()
@@ -150,15 +149,13 @@ func cachePath(bundleID string) (string, error) {
 	return filepath.Join(base, cacheDirName, bundleID+".png"), nil
 }
 
-// memIcons 进程内图标字节缓存（r100 M1）：图标应用启动后不变、条目数有限（几十个，驻留 <1MB），
-// 行重建的高频 PNG() 调用避免重复读盘/资源提取分配。键为入参 id（bundle id / exe 路径 / AUMID）。
-var memIcons sync.Map // id string -> []byte
+// memIcons 进程内图标字节缓存（r100 M1）：图标应用启动后不变、条目数有限（几十个，驻留 <1MB），行重建的高频 PNG() 调用避免重复读盘/资源提取分配；键为入参 id（bundle id / exe 路径 / AUMID）。
+var memIcons sync.Map
 
 // pngFailed 解析失败负缓存：无图标应用每次行重渲染都会重派 locateApp/sips 子进程，失败后进程内永久跳过（图标不会中途出现）。
-var pngFailed sync.Map // id string -> struct{}
+var pngFailed sync.Map
 
-// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1）。
-// 渲染路径安全：磁盘缓存未命中时返回 nil（不执行子进程），由 WarmPNG 异步加载后回调刷新。
+// PNG 返回来源应用图标 PNG 字节，无法解析返回 nil；进程内缓存命中直接返回（r100 M1）。渲染路径安全：磁盘缓存未命中时返回 nil（不执行子进程），由 WarmPNG 异步加载后回调刷新。
 func PNG(id string) ([]byte, error) {
 	if v, ok := memIcons.Load(id); ok {
 		return v.([]byte), nil
@@ -166,7 +163,6 @@ func PNG(id string) ([]byte, error) {
 	if _, failed := pngFailed.Load(id); failed {
 		return nil, nil
 	}
-	// 渲染路径只读磁盘缓存，绝不执行 locateApp/sips 子进程
 	if b := pngFromCache(id); b != nil {
 		memIcons.Store(id, b)
 		return b, nil
@@ -196,8 +192,7 @@ func pngFromCache(id string) []byte {
 // pngWarming 正在异步加载的图标 id 集合：并发去重，避免列表重建时重复派生子进程。
 var pngWarming sync.Map
 
-// WarmPNG 异步加载图标（后台执行 locateApp + sips），完成后回调通知 UI 刷新。
-// 渲染路径调用 PNG 未命中时由 UI 层触发此函数。
+// WarmPNG 异步加载图标（后台执行 locateApp + sips），完成后回调通知 UI 刷新；渲染路径调用 PNG 未命中时由 UI 层触发此函数。
 func WarmPNG(id string) {
 	if _, ok := memIcons.Load(id); ok {
 		return
@@ -242,11 +237,9 @@ var (
 
 // pngUncached 无缓存解析链路（macOS 入参为 bundle id；Windows 入参为 exe 绝对路径；Linux 入参为 _GTK_APPLICATION_ID 或 WM_CLASS class）。
 func pngUncached(bundleID string) ([]byte, error) {
-	// Windows：走 SHDefExtractIcon 从 exe 资源提取（无 bundle id 概念）
 	if runtime.GOOS == "windows" {
 		return pngFromExe(bundleID), nil
 	}
-	// Linux：查 .desktop 扫描表读取 hicolor PNG（r85）
 	if runtime.GOOS == "linux" {
 		return pngFromDesktop(bundleID), nil
 	}
@@ -305,7 +298,6 @@ func locateApp(bundleID string) string {
 	if err != nil {
 		return ""
 	}
-	// mdfind 返回多行路径：取第一个 .app 结尾的命中
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasSuffix(line, ".app") {

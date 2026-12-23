@@ -1,6 +1,4 @@
-// appicon_desktop.go 测试（r85）：.desktop 键解析、hicolor 图标查找顺序、扫描表构建
-// （含 StartupWMClass 索引）。纯逻辑跨平台测试：t.TempDir 构造伪 .desktop 与伪图标
-// 文件，不依赖 Linux 环境，macOS 本机即可验证 Linux 扫描核心。
+// appicon_desktop.go 测试（r85）：.desktop 键解析、hicolor 图标查找顺序、扫描表构建（含 StartupWMClass 索引）；纯逻辑跨平台测试，用 t.TempDir 构造伪 .desktop 与伪图标文件，macOS 本机即可验证 Linux 扫描核心。
 package appicon
 
 import (
@@ -9,8 +7,7 @@ import (
 	"testing"
 )
 
-// TestParseDesktopKeys 解析 [Desktop Entry] 节：Icon/StartupWMClass 提取正确，其余节
-// （Desktop Action）不污染，注释与空行跳过。
+// TestParseDesktopKeys 解析 [Desktop Entry] 节：Icon/StartupWMClass 提取正确，其余节（Desktop Action）不污染，注释与空行跳过。
 func TestParseDesktopKeys(t *testing.T) {
 	data := []byte(`[Desktop Entry]
 Type=Application
@@ -31,21 +28,18 @@ Icon=should-not-leak
 		t.Errorf("StartupWMClass = %q, want Navigator", wm)
 	}
 
-	// 无 StartupWMClass：返回空串
 	icon, wm = parseDesktopKeys([]byte("[Desktop Entry]\nIcon=org.gnome.Nautilus\n"))
 	if icon != "org.gnome.Nautilus" || wm != "" {
 		t.Errorf("got (%q, %q), want (org.gnome.Nautilus, \"\")", icon, wm)
 	}
 
-	// 无 [Desktop Entry] 节（损坏文件）：全空
 	icon, wm = parseDesktopKeys([]byte("[Other Section]\nIcon=x\n"))
 	if icon != "" || wm != "" {
 		t.Errorf("损坏文件应返回空串，got (%q, %q)", icon, wm)
 	}
 }
 
-// TestResolveDesktopIcon hicolor 查找顺序（小尺寸优先）、pixmaps 兜底、名字带扩展名
-// 剥离、绝对路径限 .png、SVG/XPM 跳过。
+// TestResolveDesktopIcon hicolor 查找顺序（小尺寸优先）、pixmaps 兜底、名字带扩展名剥离、绝对路径限 .png、SVG/XPM 跳过。
 func TestResolveDesktopIcon(t *testing.T) {
 	root := t.TempDir()
 	dirs := []string{root}
@@ -59,7 +53,6 @@ func TestResolveDesktopIcon(t *testing.T) {
 		}
 	}
 
-	// 多尺寸共存：按 hicolorSizes 顺序 32x32 最优先
 	want32 := "icons/hicolor/32x32/apps/app.png"
 	want48 := "icons/hicolor/48x48/apps/app.png"
 	mk(want32, "png32")
@@ -68,62 +61,52 @@ func TestResolveDesktopIcon(t *testing.T) {
 		t.Errorf("应优先 32x32，got %s", got)
 	}
 
-	// 仅大尺寸：回退命中
 	mk("icons/hicolor/256x256/apps/big.png", "png256")
 	if got := resolveDesktopIcon(dirs, "big"); got != filepath.Join(root, "icons/hicolor/256x256/apps/big.png") {
 		t.Errorf("仅大尺寸应命中 256x256，got %s", got)
 	}
 
-	// pixmaps 兜底：icons 下无同名时查 pixmaps
 	mk("pixmaps/legacy.png", "pngpix")
 	if got := resolveDesktopIcon(dirs, "legacy"); got != filepath.Join(root, "pixmaps/legacy.png") {
 		t.Errorf("pixmaps 兜底失败，got %s", got)
 	}
 
-	// 名字带扩展名（firefox.svg）：剥离后仍查 .png
 	mk("icons/hicolor/48x48/apps/withext.png", "png")
 	if got := resolveDesktopIcon(dirs, "withext.svg"); got != filepath.Join(root, "icons/hicolor/48x48/apps/withext.png") {
 		t.Errorf("名字带扩展名应剥离后查找，got %s", got)
 	}
 
-	// 绝对路径 .png：直接返回
 	abs := filepath.Join(root, "custom.png")
 	mk("custom.png", "pngabs")
 	if got := resolveDesktopIcon(dirs, abs); got != abs {
 		t.Errorf("绝对路径应直接返回，got %s", got)
 	}
 
-	// 绝对路径 .svg：跳过
 	if got := resolveDesktopIcon(dirs, filepath.Join(root, "icon.svg")); got != "" {
 		t.Errorf("绝对路径 SVG 应返回空，got %s", got)
 	}
 
-	// 名字只存在 .svg：无 PNG 可查返回空
 	mk("icons/hicolor/32x32/apps/only.svg", "svg")
 	if got := resolveDesktopIcon(dirs, "only"); got != "" {
 		t.Errorf("仅 SVG 应返回空，got %s", got)
 	}
 
-	// 空值：直接返回空
 	if got := resolveDesktopIcon(dirs, ""); got != "" {
 		t.Errorf("空 Icon 应返回空，got %s", got)
 	}
 }
 
-// TestBuildScanTableFrom 扫描表构建：basename 键 + StartupWMClass 索引键、Icon 解析
-// 失败不入表、子目录一层扫描。
+// TestBuildScanTableFrom 扫描表构建：basename 键 + StartupWMClass 索引键、Icon 解析失败不入表、子目录一层扫描。
 func TestBuildScanTableFrom(t *testing.T) {
 	root := t.TempDir()
 	dirs := []string{root}
 	appDir := filepath.Join(root, "applications")
 
-	// 伪 PNG 图标（绝对路径形式）
 	nautilusIcon := filepath.Join(root, "nautilus.png")
 	if err := os.WriteFile(nautilusIcon, []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	// hicolor 内的 firefox 图标（名字形式）
 	fireIcon := filepath.Join(appDir, "..", "icons", "hicolor", "32x32", "apps", "firefox.png")
 	if err := os.MkdirAll(filepath.Dir(fireIcon), 0o755); err != nil {
 		t.Fatal(err)
@@ -145,13 +128,10 @@ func TestBuildScanTableFrom(t *testing.T) {
 	// GTK 应用：_GTK_APPLICATION_ID 即 desktop basename（org.gnome.Nautilus）
 	mk("org.gnome.Nautilus.desktop",
 		"[Desktop Entry]\nType=Application\nName=Files\nIcon="+nautilusIcon+"\n")
-	// WM_CLASS 应用：StartupWMClass 提供第二索引键
 	mk("firefox.desktop",
 		"[Desktop Entry]\nType=Application\nName=Firefox\nIcon=firefox\nStartupWMClass=Navigator\n")
-	// 一层子目录内的 .desktop
 	mk("kde/org.kde.kate.desktop",
 		"[Desktop Entry]\nType=Application\nName=Kate\nIcon="+nautilusIcon+"\n")
-	// Icon 解析失败（不存在的图标名）：不入表
 	mk("broken.desktop",
 		"[Desktop Entry]\nType=Application\nName=Broken\nIcon=no-such-icon-anywhere\n")
 

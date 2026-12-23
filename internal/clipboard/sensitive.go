@@ -1,5 +1,4 @@
-// Package clipboard 的敏感数据防护（能力扩展 15）：在忽略链之上叠加启发式识别，
-// 命中后可丢弃或打码展示。规则为编译期常量，运行期只读启用开关；纯函数便于单测。
+// Package clipboard 的敏感数据防护（能力扩展 15）：在忽略链之上叠加启发式识别，命中后可丢弃或打码展示；规则为编译期常量，运行期只读启用开关，纯函数便于单测。
 package clipboard
 
 import (
@@ -50,19 +49,16 @@ type SensitiveConfig struct {
 	EnabledRules map[string]bool
 }
 
-// SensitiveMatch 报告条目是否命中敏感规则，返回命中与否与规则 id（"source" 为来源命中）。
-// 先来源后内容；内容目标同 ContentMatches（文本取 Text、文件取路径、图片不参与），未启用恒不命中。
+// SensitiveMatch 报告条目是否命中敏感规则并返回规则 id（"source" 为来源命中）：先来源后内容，内容目标同 ContentMatches（文本取 Text、文件取路径、图片不参与），未启用恒不命中。
 func SensitiveMatch(it history.Item, cfg SensitiveConfig) (bool, string) {
 	if !cfg.Enabled {
 		return false, ""
 	}
-	// 来源命中
 	for _, id := range cfg.SourceApps {
 		if id != "" && id == it.SourceApp {
 			return true, "source"
 		}
 	}
-	// 内容命中
 	var targets []string
 	switch it.Kind {
 	case history.KindText:
@@ -131,8 +127,7 @@ func (c SensitiveConfig) ruleEnabled(id string) bool {
 	return RuleEnabled(c.EnabledRules, id)
 }
 
-// MaskText 把文本渲染为按长度按比例的掩码圆点（不泄露任何字符），空串返回空。
-// 圆点数量 = rune 数 / 3，下限 3、上限 20（P3-4.2 修复：原固定 6 圆点无法区分短密码与长 token）。
+// MaskText 把文本渲染为按长度按比例的掩码圆点（不泄露任何字符），空串返回空：圆点数 = rune 数 / 3，下限 3、上限 20（P3-4.2：原固定 6 圆点无法区分短密码与长 token）。
 func MaskText(s string) string {
 	if s == "" {
 		return ""

@@ -1,8 +1,6 @@
 package ui
 
-// 更新窗口 UI 测试：默认不自动下载（「更新」按钮）、点击开始下载、取消中断、
-// 下载完成后「安装并重启」、关闭清理。通过注入 mock Checker/Downloader/Installer/
-// Restarter 隔离网络和文件系统；窗口内容直接挂测试根树渲染验证。
+// 更新窗口 UI 测试：注入 mock Checker/Downloader/Installer/Restarter 隔离网络与文件系统，把窗口内容直接挂测试根树渲染，验证不自动下载、点击开始、取消中断、安装重启与关闭清理。
 
 import (
 	"context"
@@ -197,8 +195,7 @@ func TestCheckUpdateDevBuild(t *testing.T) {
 	}
 }
 
-// TestUpdateDialogAppears 发现新版本后打开更新窗口：显示版本号，且默认
-// 不自动下载——处于 phaseIdle 并显示「更新」按钮。
+// TestUpdateDialogAppears 验证发现新版本后打开更新窗口显示版本号，且默认不自动下载（处于 phaseIdle 并显示「更新」按钮）。
 func TestUpdateDialogAppears(t *testing.T) {
 	app, st := startUpdateTestApp(t, &mockDownloader{path: "/tmp/test.dmg"}, nil, nil)
 
@@ -220,8 +217,7 @@ func TestUpdateDialogAppears(t *testing.T) {
 	}
 }
 
-// TestUpdateDialogStartButton 点击「更新」按钮才开始下载，完成后进入 phaseReady
-// 并显示「安装并重启」按钮。
+// TestUpdateDialogStartButton 验证点击「更新」按钮才开始下载，完成后进入 phaseReady 并显示「安装并重启」。
 func TestUpdateDialogStartButton(t *testing.T) {
 	dl := &mockDownloader{path: "/tmp/test.dmg"}
 	app, st := startUpdateTestApp(t, dl, nil, nil)
@@ -254,13 +250,11 @@ func updateSizeText() string {
 	return fmt.Sprintf("下载大小: %s", updater.FormatProgress(0, 14000000))
 }
 
-// TestCancelDownload 下载中点「取消」应真正中断下载 goroutine 并回到
-// phaseIdle（重新显示「更新」按钮，可再次下载）。
+// TestCancelDownload 验证下载中点「取消」真正中断下载 goroutine 并回到 phaseIdle（重新显示「更新」按钮，可再次下载）。
 func TestCancelDownload(t *testing.T) {
 	dl := &blockingDownloader{started: make(chan struct{}), done: make(chan struct{})}
 	app, st := startUpdateTestApp(t, dl, nil, nil)
 
-	// 点击「更新」开始下载
 	app.Press("id:updateStart")
 	select {
 	case <-dl.started:
@@ -269,7 +263,6 @@ func TestCancelDownload(t *testing.T) {
 	}
 	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseDownloading })
 
-	// 点击「取消」：下载 goroutine 应退出，状态回到 phaseIdle
 	app.Press("id:cancelDownload")
 	select {
 	case <-dl.done:
@@ -281,7 +274,6 @@ func TestCancelDownload(t *testing.T) {
 		t.Fatal("取消后应回到「更新」按钮")
 	}
 
-	// 取消后可重新发起下载
 	app.Press("id:updateStart")
 	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseDownloading })
 }
@@ -304,13 +296,11 @@ func TestUpdateDialogClosesAndCleans(t *testing.T) {
 	}
 }
 
-// TestUpdateWinHeightFollowsContent r99/r122：窗口高度随内容收紧（说明短时消除按钮下方留白）。
-// 模拟引擎下 OnLayout 可能不触发（winH 保持初始 0）；真机下由 OnLayout 回填为内容高（0<winH<400）。
+// TestUpdateWinHeightFollowsContent 验证 r99/r122：窗口高度随内容收紧，说明短时不再把窗口撑到 maxHeight 上限（消除按钮下方留白）。
 func TestUpdateWinHeightFollowsContent(t *testing.T) {
 	dl := &mockDownloader{}
 	app, st := startUpdateTestApp(t, dl, nil, nil)
 
-	// 更新窗口随测试应用启动已打开
 	app.Settle()
 	ud := st.update.dialog
 	if ud == nil {
@@ -321,7 +311,6 @@ func TestUpdateWinHeightFollowsContent(t *testing.T) {
 		t.Fatalf("窗口高应在 [0, 400) 区间，实测 %v", ud.winH)
 	}
 
-	// 关闭窗口：状态清理正常
 	app.Post(func() { st.closeUpdateDialog() })
 	app.Settle()
 	if st.update.dialog != nil {
@@ -329,13 +318,11 @@ func TestUpdateWinHeightFollowsContent(t *testing.T) {
 	}
 }
 
-// TestCloseUpdateDialogAbortsDownload r98：关闭更新窗口必须真正取消下载。
-// 修复前 abortDownload 在 updateDialog 置 nil 之后调用而空跑——下载 goroutine 不中断。
+// TestCloseUpdateDialogAbortsDownload 验证 r98：关闭更新窗口必须真正取消下载（修复前 abortDownload 在 updateDialog 置 nil 之后调用而空跑）。
 func TestCloseUpdateDialogAbortsDownload(t *testing.T) {
 	dl := &blockingDownloader{started: make(chan struct{}), done: make(chan struct{})}
 	app, st := startUpdateTestApp(t, dl, nil, nil)
 
-	// 开始下载
 	app.Press("id:updateStart")
 	select {
 	case <-dl.started:
@@ -343,7 +330,6 @@ func TestCloseUpdateDialogAbortsDownload(t *testing.T) {
 		t.Fatal("点击「更新」后应开始下载")
 	}
 
-	// 关闭窗口：下载 goroutine 应被真正取消（收到 ctx 取消信号）
 	app.Post(func() { st.closeUpdateDialog() })
 	app.Settle()
 	select {
@@ -365,22 +351,19 @@ func TestFormatProgressFromUpdater(t *testing.T) {
 	}
 }
 
-// TestInstallAndRestart 下载完成后点击「安装并重启」：应调用 Installer、
-// 在引擎线程清理临时文件并触发重启。
+// TestInstallAndRestart 验证下载完成后点击「安装并重启」调用 Installer、在引擎线程清理临时文件并触发重启。
 func TestInstallAndRestart(t *testing.T) {
 	inst := &mockInstaller{}
 	rs := &mockRestarter{}
 	app, st := startUpdateTestApp(t, &mockDownloader{path: "/tmp/test.dmg"}, inst, rs)
 
-	// phaseIdle：点「更新」开始下载
 	app.Press("id:updateStart")
 	settleFor(app, func() bool { return st.update.dialog.phase.Get() == phaseReady })
 	if st.update.dialog.tmpFile == "" {
 		t.Fatal("下载完成后应记录临时文件路径")
 	}
 
-	// phaseReady：点击「安装并重启」执行安装重启；Install 在 goroutine、回调经 Post 回引擎线程，
-	// 单次 Settle 可能早于 goroutine 入队（同 v0.1.3 CI 调度竞争），settleFor 轮询等待
+	// Install 在 goroutine、回调经 Post 回引擎线程，单次 Settle 可能早于 goroutine 入队（同 v0.1.3 CI 调度竞争），故用 settleFor 轮询等待
 	app.Press("id:installAndRestart")
 	settleFor(app, func() bool {
 		rs.mu.Lock()

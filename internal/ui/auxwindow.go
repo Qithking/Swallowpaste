@@ -1,5 +1,4 @@
-// Package ui 的附属窗口生命周期管理器：统一管理关于/偏好设置/更新窗口的 scope+window 创建、复用、关闭释放。
-// 消除 about.go / prefs.go / update_dialog.go 中重复的 showFront→Dispose旧scope→Child→OpenWindow→OnClosing 模式（P7-8.3）。
+// Package ui 的附属窗口生命周期管理器：统一管理关于/偏好设置/更新窗口的 scope+window 创建、复用、关闭释放，消除 about.go / prefs.go / update_dialog.go 中重复的 showFront→Dispose旧scope→Child→OpenWindow→OnClosing 模式（P7-8.3）。
 package ui
 
 import (
@@ -7,14 +6,12 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// auxiliaryWindow 管理附属窗口的 scope+window 生命周期：已开则前置复用，OnClosing 自动释放作用域。
-// 使用：aw.open(parent, opts, contentFn, onClosingFn)；外部预建 scope 场景用 aw.openWithScope(...)。
+// auxiliaryWindow 管理附属窗口的 scope+window 生命周期：已开则前置复用，OnClosing 自动释放作用域；外部预建 scope 的场景用 openWithScope。
 type auxiliaryWindow struct {
 	win   *core.Window // 窗口引用（nil 表示未打开）
 	scope *core.Scope  // 窗口内容作用域（随窗口关闭 Dispose 释放）
 }
 
-// isOpen 报告窗口是否已打开且未关闭。
 func (aw *auxiliaryWindow) isOpen() bool {
 	return aw.win != nil && !aw.win.Closed()
 }
@@ -31,8 +28,7 @@ func (aw *auxiliaryWindow) showFront() bool {
 	return true
 }
 
-// open 打开窗口：已打开时前置复用返回 false，否则创建新作用域+窗口返回 true。
-// onClosing 是窗口关闭时的额外回调（在作用域释放之前调用，与原各窗口 OnClosing 时序一致），可为 nil。
+// open 已打开时前置复用返回 false，否则新建作用域+窗口返回 true；onClosing 是窗口关闭时的额外回调（先于作用域释放调用，与原各窗口 OnClosing 时序一致），可为 nil。
 func (aw *auxiliaryWindow) open(parent *core.Scope, opts desktop.WindowOptions, content func(*core.Scope) core.Node, onClosing func()) bool {
 	if aw.showFront() {
 		return false
@@ -46,8 +42,7 @@ func (aw *auxiliaryWindow) open(parent *core.Scope, opts desktop.WindowOptions, 
 	return aw.openWithScope(scope, opts, content, onClosing)
 }
 
-// openWithScope 使用外部预创建的 scope 打开窗口（偏好设置等需在 open 前创建 scope 初始化编辑状态的场景）。
-// 调用方负责 scope 已创建但未 Dispose；本方法接管后续生命周期管理。
+// openWithScope 用外部预创建的 scope 打开窗口（偏好设置等需在 open 前建 scope 初始化编辑状态）：调用方负责 scope 已创建但未 Dispose，本方法接管后续生命周期。
 func (aw *auxiliaryWindow) openWithScope(scope *core.Scope, opts desktop.WindowOptions, content func(*core.Scope) core.Node, onClosing func()) bool {
 	if aw.showFront() {
 		return false

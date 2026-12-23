@@ -1,8 +1,6 @@
 package ui
 
-// 更新流程回归测试（r61）：①结果行点击打开更新对话框 ②检查失败结果可见（不卡「检查中」）
-// ③内嵌 nsgo.yaml 版本显示 ④面板显示自动检查 + 页脚更新 badge。
-// 复用 update_dialog_test.go 的 mock 基建。
+// 更新流程回归测试（r61）：结果行点击打开更新对话框、检查失败结果可见（不卡「检查中」）、内嵌 nsgo.yaml 版本显示、面板静默自动检查 + 页脚 badge；复用 update_dialog_test.go 的 mock 基建。
 
 import (
 	"errors"
@@ -32,11 +30,7 @@ func releaseFixture() *updater.ReleaseInfo {
 	}
 }
 
-// settleFor 等待异步 goroutine 完成并消化 Post 回调（至条件满足或超时）。
-// 每轮带真实 sleep 让出调度：checkUpdate 在后台 goroutine 里跑 Check 并经 Post
-// 回主线程，CI 慢调度下纯 Settle 循环全速空转可能先于 goroutine 完成耗尽（v0.1.3
-// CI 上 TestAutoCheckOnPanelShown 偶发零值失败即此因），sleep 给 goroutine 调度机会。
-// 等不到时直接返回，由调用方断言给出具体失败原因。
+// settleFor 轮询等待异步 goroutine 完成并消化 Post 回调（至条件满足或超时）：每轮带真实 sleep 让出调度，否则 CI 慢调度下纯 Settle 全速空转可能先于后台 goroutine 耗尽（v0.1.3 CI 上 TestAutoCheckOnPanelShown 偶发零值失败即此因）。
 func settleFor(app *nsgotest.App, cond func() bool) {
 	deadline := time.Now().Add(time.Second)
 	for !cond() {
@@ -48,8 +42,7 @@ func settleFor(app *nsgotest.App, cond func() bool) {
 	}
 }
 
-// TestCheckUpdateFailureShowsResult 设置页点检查更新，检查失败（网络错误）后结果行
-// 应显示失败原因而不是停留在「检查中」（用户报告：永远停在检查中）。
+// TestCheckUpdateFailureShowsResult 验证（r61②）检查失败（网络错误）后结果行显示失败原因，不停留在「检查中」。
 func TestCheckUpdateFailureShowsResult(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -71,8 +64,7 @@ func TestCheckUpdateFailureShowsResult(t *testing.T) {
 	}
 }
 
-// TestResultRowOpensUpdateDialog 发现新版本的结果行点击后应重新打开更新对话框
-// （而非打开 GitHub 发布页）。
+// TestResultRowOpensUpdateDialog 验证（r61①）点击发现新版本的结果行重新打开更新对话框，而非打开 GitHub 发布页。
 func TestResultRowOpensUpdateDialog(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -100,8 +92,7 @@ func TestResultRowOpensUpdateDialog(t *testing.T) {
 	}
 }
 
-// TestEmbeddedVersionShown 内嵌 nsgo.yaml 版本后，开发构建也应显示真实版本号
-// （与 GitHub 发布 tag 同源），而非「开发版」。
+// TestEmbeddedVersionShown 验证（r61③）内嵌 nsgo.yaml 版本后开发构建显示真实版本号（与 GitHub tag 同源），而非「开发版」。
 func TestEmbeddedVersionShown(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -118,8 +109,7 @@ func TestEmbeddedVersionShown(t *testing.T) {
 	}
 }
 
-// TestCheckUpdateWithEmbeddedVersion 内嵌版本后开发构建也具备检查更新能力
-// （版本基准与 GitHub tag 同源）。
+// TestCheckUpdateWithEmbeddedVersion 验证内嵌版本后开发构建也具备检查更新能力（版本基准与 GitHub tag 同源）。
 func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -140,8 +130,7 @@ func TestCheckUpdateWithEmbeddedVersion(t *testing.T) {
 	}
 }
 
-// TestAutoCheckOnPanelShown 开启自动检查更新后，面板显示应静默检查；发现新版本不直接弹独立更新窗口
-// （新窗口抢焦点会触发主面板 HideOnBlur 收起，r133），仅更新页脚版本号 badge。
+// TestAutoCheckOnPanelShown 验证（r61④）自动检查静默进行、发现新版本仅更新页脚 badge 而不弹独立窗口（新窗口抢焦点会触发主面板 HideOnBlur 收起，r133）。
 func TestAutoCheckOnPanelShown(t *testing.T) {
 	SetEmbeddedVersion("0.1.2")
 	t.Cleanup(func() { SetEmbeddedVersion("") })
@@ -195,7 +184,6 @@ func TestFooterUpdateBadge(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		st = newUpdateTestPopupState(cx)
 		st.s.ShowFooter = true
-		// 预置发现新版本后的状态
 		st.updResult.Set(updateResult{Text: "发现新版本 v0.1.3", Version: "v0.1.3", Release: releaseFixture()})
 		return core.View{Children: []core.Node{st.buildFooter(cx)}}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
@@ -239,9 +227,7 @@ func TestFooterVersionNoUpdate(t *testing.T) {
 	}
 }
 
-// TestUpdateChannelChangeRebuildsChecker（r80）设置中切换更新通道保存后，reloadSettings
-// 应按新通道重建检查器并同步通道快照。修复前：Checker 仅在应用启动时创建一次，
-// 运行中改通道检查/下载仍走旧通道，需重启应用才生效（下载 URL 由检查结果携带通道前缀）。
+// TestUpdateChannelChangeRebuildsChecker 验证（r80）切换更新通道保存后 reloadSettings 按新通道重建检查器并同步通道快照（修复前 Checker 仅启动时创建，运行中改通道需重启才生效）。
 func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	// 隔离 HOME 目录，避免写入真实用户配置
 	isolateUserConfigDir(t)
@@ -257,7 +243,6 @@ func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Settle()
 
-	// 模拟偏好设置把通道切为 proxy 并保存：写盘 → reloadSettings，检查器应重建
 	app.Post(func() {
 		s := settings.Load()
 		s.UpdateChannel = "proxy"
@@ -275,7 +260,6 @@ func TestUpdateChannelChangeRebuildsChecker(t *testing.T) {
 	})
 	app.Settle()
 
-	// 切回 github 同样重建
 	app.Post(func() {
 		s := settings.Load()
 		s.UpdateChannel = "github"

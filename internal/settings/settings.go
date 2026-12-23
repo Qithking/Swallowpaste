@@ -47,8 +47,7 @@ type Settings struct {
 	// PreviewDelayMS 自动展开预览的延迟（毫秒，默认 1500）。
 	PreviewDelayMS int `yaml:"preview_delay_ms"`
 
-	// ─── §13.1 General ───
-	// LaunchAtLogin 登录时自启（默认关）。
+	// LaunchAtLogin 登录时自启（默认关，§13.1 General）。
 	LaunchAtLogin bool `yaml:"launch_at_login"`
 	// CheckForUpdatesAuto 自动检查更新（默认开）。
 	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
@@ -63,16 +62,14 @@ type Settings struct {
 	// PreviewHotkey 预览开关快捷键（默认 ⌃Space）。
 	PreviewHotkey string `yaml:"preview_hotkey"`
 
-	// ─── §13.2 Appearance ───
-	// Theme 主题：dark 深色 / light 浅色 / system 跟随系统（默认 system）。
+	// Theme 主题：dark 深色 / light 浅色 / system 跟随系统（默认 system，§13.2 Appearance）。
 	Theme string `yaml:"theme"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
 	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.35）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
-	// ─── §13.3 Storage ───
-	// 	SaveFiles 保存文件条目（默认开）。
+	// SaveFiles 保存文件条目（默认开，§13.3 Storage）。
 	SaveFiles bool `yaml:"save_files"`
 	// SaveImages 保存图片条目（默认开）。
 	SaveImages bool `yaml:"save_images"`
@@ -81,8 +78,7 @@ type Settings struct {
 	// SortBy 排序依据：last_copy / first_copy / copy_count（默认 last_copy）。
 	SortBy string `yaml:"sort_by"`
 
-	// ─── §13.5 Advanced ───
-	// 	IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关）。
+	// IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关，§13.5 Advanced）。
 	IgnoreEvents bool `yaml:"ignore_events"`
 	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
@@ -93,8 +89,7 @@ type Settings struct {
 	// IgnoredPatterns 忽略内容正则清单（r139）：文本条目匹配文本、文件条目匹配全部路径，命中不入库。
 	IgnoredPatterns []string `yaml:"ignored_patterns"`
 
-	// ─── 敏感数据防护（能力扩展 15）───
-	// SensitiveEnabled 敏感数据防护总开关（默认关，用户主动启用）。
+	// SensitiveEnabled 敏感数据防护总开关（默认关，用户主动启用，能力扩展 15）。
 	SensitiveEnabled bool `yaml:"sensitive_enabled"`
 	// SensitiveDrop 命中敏感规则时不记录（默认开，与 SensitiveMask 同时开启时丢弃优先）。
 	SensitiveDrop bool `yaml:"sensitive_drop"`
@@ -130,7 +125,6 @@ func Default() Settings {
 		OpenPreviewAutomatically: true,
 		PreviewDelayMS:           1500,
 
-		// §13.1 General 默认值
 		CheckForUpdatesAuto: true,
 		UpdateTrack:         "stable",
 		UpdateChannel:       "github",
@@ -139,23 +133,19 @@ func Default() Settings {
 		PreviewHotkey:       "ctrl+space",
 		PasteQueueHotkey:    "shift+cmd+v",
 
-		// §13.2 Appearance 默认值
 		Theme:        "system",
 		MenuIcon:     "app",
 		PanelOpacity: 0.35,
 
-		// §13.3 Storage 默认值
 		SaveFiles:  true,
 		SaveImages: true,
 		SaveText:   true,
 		SortBy:     "last_copy",
 
-		// §13.5 Advanced 默认值
 		ClearHistoryDays: 1,
 		// 忽略剪贴板生成器类型默认清单（r139，对齐 Maccy）：瞬态类型不入库
 		IgnoredPasteboardTypes: []string{"de.petermaurer.TransientPasteboardType", "com.typeit4me.clipping"},
 
-		// 敏感数据防护默认值（能力扩展 15）：总开关默认关，启用后丢弃优先
 		SensitiveEnabled:    false,
 		SensitiveDrop:       true,
 		SensitiveMask:       false,
@@ -195,10 +185,9 @@ func Load() Settings {
 	path := configPath()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return s // 文件不存在：返回默认值
+		return s
 	}
 	if err := yaml.Unmarshal(data, &s); err != nil {
-		// 解析失败：备份坏文件，保留原文件不覆盖（下次保存时用户可恢复）
 		if backup := path + ".corrupt"; os.WriteFile(backup, data, 0o600) == nil {
 			fmt.Fprintf(os.Stderr, "swallowpaste: 设置文件解析失败，已备份到 %s\n", backup)
 		}
@@ -229,8 +218,7 @@ func clamp(s *Settings) {
 	}
 }
 
-// Save 将设置原子写入磁盘：先写临时文件，再 rename 替换，避免进程被杀/断电留下半截文件。
-// 覆盖前若盘上文件已损坏且尚无备份，先备份到 .corrupt 防止损坏内容丢失。
+// Save 将设置原子写入磁盘（先写临时文件再 rename），覆盖前若盘上文件已损坏且尚无备份则先备份到 .corrupt。
 func Save(s Settings) error {
 	path := configPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -250,7 +238,6 @@ func Save(s Settings) error {
 	if err != nil {
 		return err
 	}
-	// 写临时文件后原子 rename
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.tmp")
 	if err != nil {
 		return err
@@ -264,8 +251,7 @@ func Save(s Settings) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// os.CreateTemp 固定 0600 权限（不经 umask），无需额外 Chmod
-	// 临时文件与目标同目录创建，rename 不跨设备；失败由 defer os.Remove 清理（P2-3.6 注释）。
+	// os.CreateTemp 固定 0600 权限（不经 umask）无需 Chmod；临时文件与目标同目录故 rename 不跨设备，失败由 defer os.Remove 清理（P2-3.6）。
 	return os.Rename(tmpName, path)
 }
 

@@ -88,8 +88,7 @@ func (pp *PopupPanel) showAligned() {
 }
 
 func (p *PopupState) showAligned() {
-	// 打开前回收上一轮的图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，
-	// 上轮内存的回收延迟到这次打开执行
+	// 打开前回收上一轮图片缓存：blur 关闭平台不回传事件，Go 侧无法感知，回收延迟到这次打开执行
 	p.image.cache.Clear()
 	p.cx.SetImageCacheLimit(0)
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
@@ -128,13 +127,11 @@ func (p *PopupState) showAligned() {
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 	// 面板原生窗口句柄：面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取
 	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
-	// 窗口级材质的圆角补设：nsgo 首次渲染会重建 contentView 的 backing layer，
-	// 早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次。
+	// 窗口级材质的圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次
 	p.ensurePanelWindowShape(0)
 }
 
-// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，
-// 早于该时刻设置的圆角会落在旧 layer 上被丢弃，故按帧连续补设若干次（AfterFunc(0) 为下一帧）。
+// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，早于该时刻设置的圆角落在旧 layer 上被丢弃，故按帧连续补设若干次（AfterFunc(0) 为下一帧）。
 func (p *PopupState) ensurePanelWindowShape(attempt int) {
 	if p.nativeWindow == 0 {
 		return
@@ -145,8 +142,7 @@ func (p *PopupState) ensurePanelWindowShape(attempt int) {
 	}
 }
 
-// scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，
-// 后者兜底 refresh() 行变化提交冲掉首个滚动指令的情况
+// scrollToTop 把列表视口滚回顶部（打开面板必经路径）：立即滚 + 延迟一拍再滚，后者兜底 refresh() 行变化提交冲掉首个滚动指令的情况
 func (p *PopupState) scrollToTop(cx *core.Scope) {
 	if p.panel == nil || !p.panel.Visible() || p.listRef == nil {
 		return
@@ -174,7 +170,6 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 		vf := d.VisibleFrame
 		screenLeft := float64(vf.Origin.X)
 		screenRight := screenLeft + float64(vf.Size.Width)
-		// 图标在此屏幕范围内
 		if iconX >= screenLeft && iconX < screenRight {
 			// 左对齐两侧溢出量（>0 表示超出屏幕边界）
 			leftOver := screenLeft - (iconX - extend - pad)
@@ -188,8 +183,7 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 			case rLeftOver <= 0 && rRightOver <= 0:
 				p.alignRight.Set(true) // 左对齐放不下、右对齐完整可见 → 右对齐
 			default:
-				// 两侧都溢出（屏宽小于面板总宽，两个方向都无法完整显示）：
-				// 总溢出量恒等于「面板宽 - 可见区宽」，故按最坏溢出量较小的一侧取齐，相等时保持左对齐
+				// 两侧都溢出（屏宽小于面板总宽）：总溢出量恒等于「面板宽 - 可见区宽」，故按最坏溢出量较小的一侧取齐，相等时保持左对齐
 				p.alignRight.Set(max(leftOver, rightOver) > max(rLeftOver, rRightOver))
 			}
 			return
@@ -224,8 +218,7 @@ func (p *PopupState) togglePreview() {
 	p.showAligned()
 }
 
-// trayPlacement 判断托盘图标贴在所在显示器可见区的哪条横边：图标垂直中点在上半 → 上边（macOS 菜单栏）返回 PlaceBottom；
-// 在下半 → 下边（Windows 任务栏在底部）返回 PlaceTop；未命中显示器默认 PlaceBottom。
+// trayPlacement 判断托盘图标贴在所在显示器可见区的哪条横边：图标垂直中点在上半 → 上边（macOS 菜单栏）返回 PlaceBottom，在下半 → 下边（Windows 任务栏）返回 PlaceTop，未命中显示器默认 PlaceBottom。
 func trayPlacement(icon core.Bounds, displays []core.DisplayInfo) core.Placement {
 	for _, d := range displays {
 		vf := d.VisibleFrame
@@ -395,7 +388,7 @@ func (p *PopupState) buildResizeHandle() core.Node {
 			Height:         core.Pt(12),
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyCenter,
-			Cursor:         core.CursorGrab, // 拖动把手：抓手指针
+			Cursor:         core.CursorGrab,
 		},
 		OnPan: func(e core.PanEvent) {
 			switch e.Phase {
