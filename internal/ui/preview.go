@@ -79,7 +79,6 @@ func (p *PopupState) scheduleImageBump() {
 	})
 }
 
-// fireImageBump 统一触发一次 imgBump 递增（主循环内执行）。
 func (p *PopupState) fireImageBump() {
 	if p.image.pendingBump == 0 {
 		return

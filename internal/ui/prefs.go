@@ -1030,7 +1030,6 @@ func (ps *prefsState) windowScope() *core.Scope {
 	return ps.cx
 }
 
-// prefDark 偏好页暗色判定：读窗口内容作用域。
 func (ps *prefsState) prefDark(p *PopupState) bool {
 	return ps.windowScope().Dark()
 }

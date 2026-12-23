@@ -50,12 +50,10 @@ func (defaultPlatformDeps) RequestQuit(cx *core.Scope) {
 	desktop.RequestQuit(cx)
 }
 
-// SetLaunchAtLogin 走真实 desktop 注册系统登录项。
 func (defaultPlatformDeps) SetLaunchAtLogin(cx *core.Scope, on bool) {
 	desktop.SetLaunchAtLogin(cx, on)
 }
 
-// LaunchAtLogin 走真实 desktop 异步回读系统登录项状态。
 func (defaultPlatformDeps) LaunchAtLogin(cx *core.Scope, done func(on bool)) {
 	desktop.LaunchAtLogin(cx, done)
 }

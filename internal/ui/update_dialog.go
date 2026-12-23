@@ -14,7 +14,6 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// updatePhase 更新流程的阶段。
 type updatePhase int
 
 const (
@@ -118,7 +117,6 @@ func (p *PopupState) resizeUpdateWin(cx *core.Scope, h float64) {
 	desktop.SetWindowFrame(cx, f)
 }
 
-// closeUpdateDialog 关闭更新窗口并清理（取消下载、清理临时文件、释放信号作用域）。
 func (p *PopupState) closeUpdateDialog() {
 	if p.update.aw.isOpen() {
 		w := p.update.aw.win
@@ -130,7 +128,6 @@ func (p *PopupState) closeUpdateDialog() {
 	p.releaseUpdateDialog()
 }
 
-// abortDownload 取消进行中的下载并清理临时文件（主循环调用）。
 func (p *PopupState) abortDownload() {
 	if p.update.dialog == nil {
 		return
@@ -211,7 +208,6 @@ func (p *PopupState) startDownload() {
 	}()
 }
 
-// cancelDownload 取消下载：中断下载、清半成品并回到「更新」按钮状态（窗口保留）。
 func (p *PopupState) cancelDownload() {
 	if p.update.dialog == nil {
 		return
@@ -224,7 +220,6 @@ func (p *PopupState) cancelDownload() {
 	ud.errMsg.Set("")
 }
 
-// installAndRestart 执行安装并重启。
 func (p *PopupState) installAndRestart() {
 	if p.update.dialog == nil || p.updater == nil {
 		return
@@ -263,7 +258,6 @@ func (p *PopupState) installAndRestart() {
 	}()
 }
 
-// retryDownload 重新下载（出错后重试）。
 func (p *PopupState) retryDownload() {
 	if p.update.dialog == nil {
 		return
@@ -279,7 +273,6 @@ func (p *PopupState) buildUpdateWindowContent(cx *core.Scope) core.Node {
 	})
 }
 
-// buildUpdateBody 构建更新窗口主体（版本行、大小、更新说明、进度、错误、按钮）。
 func (p *PopupState) buildUpdateBody(cx *core.Scope) core.Node {
 	if p.update.dialog == nil {
 		return core.View{}

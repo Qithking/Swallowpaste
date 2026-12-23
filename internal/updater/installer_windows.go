@@ -13,10 +13,8 @@ import (
 	"time"
 )
 
-// winInstaller Windows 安装器。
 type winInstaller struct{}
 
-// NewInstaller 创建当前平台的安装器。
 func NewInstaller() Installer {
 	return &winInstaller{}
 }
@@ -36,10 +34,8 @@ func (winInstaller) Install(setupPath string) error {
 	return nil
 }
 
-// winRestarter Windows 重启器。
 type winRestarter struct{}
 
-// NewRestarter 创建当前平台的重启器。
 func NewRestarter() Restarter {
 	return &winRestarter{}
 }

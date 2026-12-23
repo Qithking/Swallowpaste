@@ -13,10 +13,8 @@ import (
 	"syscall"
 )
 
-// linuxInstaller Linux 安装器。
 type linuxInstaller struct{}
 
-// NewInstaller 创建当前平台的安装器。
 func NewInstaller() Installer {
 	return &linuxInstaller{}
 }
@@ -125,7 +123,6 @@ func goUnzip(zipPath, dstDir string) error {
 	return nil
 }
 
-// copyFile 流式复制文件（规避 os.Rename EXDEV）。
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -141,10 +138,8 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-// linuxRestarter Linux 重启器。
 type linuxRestarter struct{}
 
-// NewRestarter 创建当前平台的重启器。
 func NewRestarter() Restarter {
 	return &linuxRestarter{}
 }

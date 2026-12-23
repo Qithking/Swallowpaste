@@ -1,7 +1,6 @@
 //go:build darwin
 
-// macOS 实现：osascript 系统事件发送 ⌘V，需要用户授予辅助功能权限。
-// nsgo 桌面构建强制 CGO_ENABLED=0，原生调用必须走 purego。
+// macOS 实现：osascript 系统事件发送 ⌘V（需辅助功能权限）；CGO 关闭，原生调用走 purego。
 package paste
 
 import (
@@ -36,8 +35,8 @@ func loadAX() bool {
 	return ax.ok
 }
 
-func sel(name string) objc.SEL  { return objc.RegisterName(name) }
-func class(n string) objc.ID    { return objc.ID(objc.GetClass(n)) }
+func sel(name string) objc.SEL { return objc.RegisterName(name) }
+func class(n string) objc.ID   { return objc.ID(objc.GetClass(n)) }
 
 // axOptions 构造 {AXTrustedCheckOptionPrompt: false}，prompt=false 零弹窗查询。
 func axOptions() objc.ID {
@@ -48,8 +47,7 @@ func axOptions() objc.ID {
 	return class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), no, key)
 }
 
-// Available 报告当前进程是否已获得辅助功能权限（AXIsProcessTrustedWithOptions 进程内查询，无副作用；
-// get name 类命令走的是自动化权限，与辅助功能独立不能作为判据）。
+// Available 查询辅助功能权限（AXIsProcessTrustedWithOptions；自动化权限是另一套，不能作为判据）。
 func Available() bool {
 	if !loadAX() {
 		return false
@@ -57,8 +55,7 @@ func Available() bool {
 	return ax.ask(axOptions())
 }
 
-// Paste 向当前前台应用发送 ⌘V；调用前需确保目标内容已写入系统剪贴板。
-// 3 秒超时防 osascript 因目标应用无响应/自动化授权弹窗阻塞主循环。
+// Paste 向当前前台应用发送 ⌘V（调用前须已写板）；3s 超时防目标应用无响应阻塞主循环。
 func Paste() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

@@ -24,8 +24,7 @@ func hasPasteTool() bool {
 	return false
 }
 
-// Paste 向当前前台应用发送 Ctrl+V；调用前需确保目标内容已写入系统剪贴板。
-// 3 秒超时防 xdotool/ydotool 阻塞主循环。
+// Paste 向当前前台应用发送 Ctrl+V（调用前须已写板）；3s 超时防工具阻塞主循环。
 func Paste() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

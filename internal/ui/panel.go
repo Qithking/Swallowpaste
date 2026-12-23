@@ -16,73 +16,59 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// PopupPanel wraps the panel window and exposes Refresh/Toggle.
 type PopupPanel struct {
 	Window *core.Window
 	state  *PopupState
 }
 
-// PasteQueueNext 序列粘贴触发键回调（app.go 全局快捷键调用）：队列非空粘贴下一条并模拟粘贴，空时唤起面板收集。
 func (pp *PopupPanel) PasteQueueNext() {
 	pp.state.queueNext()
 }
 
-// SetTray 记录托盘图标，供显示面板时左对齐。
 func (pp *PopupPanel) SetTray(tray *desktop.Tray) {
 	pp.state.tray = tray
 }
 
-// SetAboutIcon 注入应用主图标 PNG（关于窗口展示用）。
 func (pp *PopupPanel) SetAboutIcon(icon []byte) {
 	pp.state.aboutIcon = icon
 }
 
-// SetUpdater 注入更新器实例（检查/下载/安装/重启）。
 func (pp *PopupPanel) SetUpdater(u *updater.Updater) {
 	pp.state.updater = u
 }
 
-// CloseStore 关闭数据库（退出流程末尾调用）。
 func (pp *PopupPanel) CloseStore() {
 	pp.state.CloseStore()
 }
 
-// Paused 返回是否暂停记录（§3 ignoreEvents）。
 func (pp *PopupPanel) Paused() bool {
 	return pp.state.Paused()
 }
 
-// CheckIntervalMS 返回当前剪贴板轮询间隔（毫秒），供轮询器后台调度动态读取。
 func (pp *PopupPanel) CheckIntervalMS() int {
 	return pp.state.CheckIntervalMS()
 }
 
-// ConsumeIgnoreNext 消费「仅忽略下一次复制」标记（§3）。
 func (pp *PopupPanel) ConsumeIgnoreNext() bool {
 	return pp.state.ConsumeIgnoreNext()
 }
 
-// IgnoredSource 报告来源应用是否命中忽略名单（r132 ①，供轮询器入库前过滤）。
 func (pp *PopupPanel) IgnoredSource(srcID string) bool {
 	return pp.state.IgnoredSource(srcID)
 }
 
-// IgnoredTypes 报告本次剪贴板原始类型名集合是否命中忽略清单（r139，提取前短路）。
 func (pp *PopupPanel) IgnoredTypes(types []string) bool {
 	return pp.state.IgnoredTypes(types)
 }
 
-// IgnoredContent 报告条目是否命中忽略正则（r139）。
 func (pp *PopupPanel) IgnoredContent(it history.Item) bool {
 	return pp.state.IgnoredContent(it)
 }
 
-// Sensitive 报告条目是否命中敏感规则并给出处置动作（能力扩展 15）。
 func (pp *PopupPanel) Sensitive(it history.Item) (hit bool, drop bool) {
 	return pp.state.Sensitive(it)
 }
 
-// showAligned 显示面板：能取到托盘图标边界时优先左对齐，左边空间不够才右对齐；之前回退主显示器可见区域右上角锚点。
 func (pp *PopupPanel) showAligned() {
 	pp.state.showAligned()
 }
@@ -118,14 +104,12 @@ func (p *PopupState) showAligned() {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
 	if p.panel.Visible() {
-		// MoveTo/ShowAt 的 error 在此上下文无法恢复（面板已创建，位置计算失败无替代方案），安全忽略
 		_ = p.panel.MoveTo(anchor, place)
 	} else {
 		_ = p.panel.ShowAt(anchor, place)
 	}
-	// 本轮显示的渲染缓存预算恢复（与开头回收同路径保证次序）
 	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
-	// 面板原生窗口句柄：面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取
+	// 面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取句柄
 	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
 	// 窗口级材质的圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次
 	p.ensurePanelWindowShape(0)
@@ -171,10 +155,8 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 		screenLeft := float64(vf.Origin.X)
 		screenRight := screenLeft + float64(vf.Size.Width)
 		if iconX >= screenLeft && iconX < screenRight {
-			// 左对齐两侧溢出量（>0 表示超出屏幕边界）
 			leftOver := screenLeft - (iconX - extend - pad)
 			rightOver := (iconX - extend) + panelW + 2*pad - screenRight
-			// 右对齐两侧溢出量（面板右缘 = iconX+iconW+extend）
 			rLeftOver := screenLeft - (iconX + iconW + extend - panelW - 2*pad)
 			rRightOver := (iconX + iconW + extend + pad) - screenRight
 			switch {
@@ -189,11 +171,9 @@ func (p *PopupState) setAlignRight(icon core.Bounds) {
 			return
 		}
 	}
-	// 未找到匹配显示器：默认左对齐
 	p.alignRight.Set(false)
 }
 
-// panelMetrics 面板当前实际宽度与预览扩展偏移：预览关 = 主列宽；预览开 = 主列宽 + 预览列宽（预览列在主列的扩展侧），extend 用于锚点偏移计算。
 func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 	if p.preview.Get() {
 		return float64(p.s.PopupWidth) + previewWidthPt, previewWidthPt
@@ -212,7 +192,6 @@ func shadowAnchorAdjust(a core.Bounds, place core.Placement) core.Bounds {
 	return a
 }
 
-// togglePreview 切换预览面板并按切换后的宽度重摆锚点：preview.Set 触发 buildContent Dynamic 重建（引擎提交阶段处理 → fitPanel 以新宽度 refit），showAligned 同步 MoveTo 更新锚点。
 func (p *PopupState) togglePreview() {
 	p.preview.Set(!p.preview.Get())
 	p.showAligned()
@@ -234,7 +213,6 @@ func trayPlacement(icon core.Bounds, displays []core.DisplayInfo) core.Placement
 	return core.PlaceBottom
 }
 
-// alignedAnchor 反推锚点使面板与图标边缘水平对齐（不居中），并按托盘所在边给出放置方向。
 func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, displays []core.DisplayInfo) (core.Bounds, core.Placement) {
 	a := icon
 	iconW := float64(icon.Size.Width)
@@ -292,7 +270,6 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 	p.selector.SetCursor(p.firstItemID())
 	p.showAligned()
 	p.scrollToTop(cx)
-	// 自动检查更新：设置开启时每次显示面板静默检查一次，发现新版本弹确认对话框
 	p.autoCheckUpdate()
 }
 
@@ -300,7 +277,6 @@ func (p *PopupState) onPanelShown(cx *core.Scope) {
 func (p *PopupState) resetForShow() {
 	p.search.Set("")
 	p.preview.Set(false)
-	// 「显示原文」仅当前预览会话：面板重开即复位（能力扩展 15）
 	p.revealItemID = 0
 	p.previewReveal.Set(false)
 	// 重开兜底重置选择（主复位在 onPanelHidden）：Clear 不动 cursor/anchor，空 SetRange 连锚点一起清
@@ -351,7 +327,6 @@ func (p *PopupState) hideCleanup() {
 	p.cx.AfterFunc(0, debug.FreeOSMemory)
 }
 
-// clampPanelH 面板高度钳制到 panelMinH..panelMaxH。
 func clampPanelH(h float64) float64 {
 	if h < panelMinH {
 		return panelMinH
@@ -370,7 +345,6 @@ type dragThrottle struct {
 	last time.Time
 }
 
-// fire 报告 now 是否放行；零值 last（GestureBegan 重置）必然放行。
 func (d *dragThrottle) fire(now time.Time) bool {
 	if now.Sub(d.last) < dragThrottleInterval {
 		return false
@@ -423,7 +397,6 @@ func (p *PopupState) buildResizeHandle() core.Node {
 	}
 }
 
-// dragY 当前手势事件的稳定参照坐标：锚定「手势起点时的窗口顶边」（顶边不随高度移动的虚拟参照系）。
 func (p *PopupState) dragY(e core.PanEvent) float64 {
 	y := float64(e.PagePosition.Y)
 	if p.drag.placeTop {
@@ -432,7 +405,6 @@ func (p *PopupState) dragY(e core.PanEvent) float64 {
 	return y
 }
 
-// dragDeltaY 本次事件相对手势起点的目标高度增量：PlaceBottom 下拖为正→变高；PlaceTop 上拖为正→变高。
 func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
 	if p.drag.placeTop {
 		return p.drag.startPage - p.dragY(e)
@@ -440,7 +412,6 @@ func (p *PopupState) dragDeltaY(e core.PanEvent) float64 {
 	return p.dragY(e) - p.drag.startPage
 }
 
-// targetH 本次事件的目标高度：起点高度 + 增量，钳制到面板高度上下限。
 func (p *PopupState) targetH(e core.PanEvent) float64 {
 	return clampPanelH(p.drag.startH + p.dragDeltaY(e))
 }
@@ -464,7 +435,6 @@ func fallbackAnchorBounds(displays []core.DisplayInfo) core.Bounds {
 	}
 }
 
-// Refresh reloads items from the store and updates the signal.
 func (pp *PopupPanel) Refresh() {
 	pp.state.refresh()
 }
@@ -487,12 +457,10 @@ func (pp *PopupPanel) Toggle() {
 	pp.state.openPanel()
 }
 
-// OnHotKey 全局快捷键 ⇧⌘C 回调（规范 §11 状态机）：弹窗关闭时按下 → 打开（opening）；打开且修饰键仍按住 → 循环下移（cycle）；打开但修饰键已松开 → 关闭（toggle）。
 func (pp *PopupPanel) OnHotKey() {
 	pp.state.onHotKey()
 }
 
-// onHotKey 热键处理主体：状态机逻辑与注册回调共用（注册失败提示时也经此重注册绑定）。
 func (p *PopupState) onHotKey() {
 	if p.panel == nil {
 		return
@@ -504,7 +472,6 @@ func (p *PopupState) onHotKey() {
 		p.startCycleWatch()
 		return
 	}
-	// 弹窗已打开
 	if p.cycleActive {
 		// cycle：下移高亮
 		p.cycleNext()
@@ -514,12 +481,10 @@ func (p *PopupState) onHotKey() {
 	}
 }
 
-// RegisterHotkeys 注册全局热键（主热键 + 序列粘贴热键）：重建注册作用域实现运行时重注册，失败状态同步托盘/关于页。
 func (pp *PopupPanel) RegisterHotkeys(cx *core.Scope) {
 	pp.state.registerHotkeys(cx)
 }
 
-// registerHotkeys 释放旧热键作用域并按当前设置重新注册。
 func (p *PopupState) registerHotkeys(cx *core.Scope) {
 	if p.hotkeyScope != nil {
 		p.hotkeyScope.Dispose()
@@ -533,7 +498,6 @@ func (p *PopupState) registerHotkeys(cx *core.Scope) {
 	p.refreshHotkeyWarn()
 }
 
-// watchHotKey 注册单个热键并跟踪状态，失败时记录原因并刷新提示。
 func (p *PopupState) watchHotKey(cx *core.Scope, key, label string, fn func()) {
 	if key == "" {
 		return
@@ -551,7 +515,6 @@ func (p *PopupState) watchHotKey(cx *core.Scope, key, label string, fn func()) {
 	})
 }
 
-// hotkeyWarning 拼接当前所有热键注册失败说明（空串表示正常）。
 func (p *PopupState) hotkeyWarning() string {
 	keys := []string{p.s.Hotkey()}
 	if p.s.PasteQueue {
@@ -566,7 +529,6 @@ func (p *PopupState) hotkeyWarning() string {
 	return strings.Join(out, "；")
 }
 
-// refreshHotkeyWarn 同步热键失败提示到关于页信号与托盘 Tooltip。
 func (p *PopupState) refreshHotkeyWarn() {
 	if p.hotkeyWarn != nil {
 		p.hotkeyWarn.Set(p.hotkeyWarning())

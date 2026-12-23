@@ -38,7 +38,6 @@ func tableCachePath() string {
 	return filepath.Join(base, cacheDirName, "scan_table.json")
 }
 
-// saveScanTableTo 持久化扫描表（JSON）。
 func saveScanTableTo(path string, m map[string]string) error {
 	if path == "" {
 		return os.ErrInvalid
@@ -53,7 +52,6 @@ func saveScanTableTo(path string, m map[string]string) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
-// loadScanTableFrom 读回扫描表；文件缺失/损坏返回 nil。
 func loadScanTableFrom(path string) map[string]string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -102,7 +100,6 @@ func fillTable(m map[string]string) {
 	}
 }
 
-// SetReadyCallback 注册表就绪回调（UI 补画图标用）；表已就绪时立即同步调用 fn。
 func SetReadyCallback(fn func()) {
 	table.mu.Lock()
 	defer table.mu.Unlock()
@@ -170,7 +167,6 @@ func PNG(id string) ([]byte, error) {
 	return nil, nil
 }
 
-// pngFromCache 只读磁盘缓存（不执行子进程），未命中返回 nil。
 func pngFromCache(id string) []byte {
 	if runtime.GOOS == "windows" || runtime.GOOS == "linux" {
 		return nil
@@ -223,7 +219,6 @@ func WarmPNG(id string) {
 	}()
 }
 
-// SetPNGReadyCallback 注册图标就绪回调（UI 刷新用）。
 func SetPNGReadyCallback(fn func(id string)) {
 	onPNGReadyMu.Lock()
 	onPNGReady = fn
@@ -307,7 +302,6 @@ func locateApp(bundleID string) string {
 	return ""
 }
 
-// scanLocateApp 在本地应用目录扫描表中查找 bundle id；找不到返回 ""。
 func scanLocateApp(bundleID string) string {
 	if !bundleIDPattern.MatchString(bundleID) {
 		return ""

@@ -17,7 +17,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// ItemKind 标识条目内容类型。
 type ItemKind int
 
 const (
@@ -26,7 +25,6 @@ const (
 	KindFile                  // file URL / path
 )
 
-// Item 是一条剪贴板历史记录。
 type Item struct {
 	ID         int64
 	Kind       ItemKind
@@ -79,7 +77,6 @@ type Store struct {
 	metaDirty     bool // 任一写操作后置位，下次 ListMeta 重建
 }
 
-// OpenWarning 返回打开失败降级内存库的原因（空串表示正常打开）。
 func (s *Store) OpenWarning() string { return s.openWarning }
 
 // MigrateWarning 返回加密迁移收尾 VACUUM 失败的告警（空串表示无告警），供关于页展示。
@@ -225,9 +222,8 @@ func (s *Store) migrate() error {
 	return nil
 }
 
-// hasColumn 报告表是否存在指定列（旧库迁移用）。
 func (s *Store) hasColumn(table, column string) bool {
-	// table 来自代码内常量，仍加白名单防护防注入
+	// table 虽来自代码内常量，仍加白名单防护 PRAGMA 注入
 	if !isValidIdentifier(table) {
 		return false
 	}
@@ -251,7 +247,6 @@ func (s *Store) hasColumn(table, column string) bool {
 	return false
 }
 
-// metaGet / metaSet 读写 meta 表键值（加密状态标记等）。
 func (s *Store) metaGet(k string) string {
 	var v string
 	s.db.QueryRow(`SELECT v FROM meta WHERE k = ?`, k).Scan(&v)
@@ -302,7 +297,7 @@ func (s *Store) encryptMigrate() {
 		probe := firstNonEmpty(r.text, r.image, r.paths, r.path, r.preview, r.app, r.name)
 		if len(probe) > 0 {
 			if _, err := decrypt(s.key, probe); err == nil {
-				continue // 已加密行
+				continue
 			}
 		}
 		s.db.Exec(`UPDATE items SET text=?, image=?, file_path=?, file_paths=?, preview=?, source_app=?, source_name=? WHERE id=?`,
@@ -327,8 +322,7 @@ func (s *Store) maintainEncryption() {
 	s.encryptVacuum()
 }
 
-// encryptVacuum 用 VACUUM 重建文件清除明文残留页；大库可能阻塞数秒故异步避免卡启动，vac_next 退避窗口内跳过。
-// enc_vac 须在 VACUUM 完成后写：先标记会把明文残留页固化。
+// encryptVacuum 用 VACUUM 重建文件清除明文残留页：大库异步避免卡启动；enc_vac 必须在完成后才写，否则明文残留页被固化。
 func (s *Store) encryptVacuum() {
 	if next, _ := strconv.ParseInt(s.metaGet("vac_next"), 10, 64); next > time.Now().Unix() {
 		return
@@ -371,7 +365,6 @@ func (s *Store) finishEncryptVacuum(vacErr error) {
 	s.mu.Unlock()
 }
 
-// dbSizeBytes 通过 PRAGMA page_count * page_size 估算数据库文件大小（字节）。
 func (s *Store) dbSizeBytes() int64 {
 	var pageCount, pageSize int64
 	s.db.QueryRow(`PRAGMA page_count`).Scan(&pageCount)
@@ -379,7 +372,6 @@ func (s *Store) dbSizeBytes() int64 {
 	return pageCount * pageSize
 }
 
-// firstNonEmpty 返回第一个非空切片。
 func firstNonEmpty(vs ...[]byte) []byte {
 	for _, v := range vs {
 		if len(v) > 0 {
@@ -417,7 +409,6 @@ func (s *Store) decBytes(b []byte) []byte {
 	return pt
 }
 
-// now 返回当前 Unix 毫秒时间。
 func now() int64 { return time.Now().UnixMilli() }
 
 // isValidIdentifier 报告 s 是否为合法 SQLite 标识符（字母数字下划线，防 PRAGMA 注入）。
@@ -433,10 +424,8 @@ func isValidIdentifier(s string) bool {
 	return true
 }
 
-// joinPaths 把路径列表序列化为入库文本（\n 分隔）。
 func joinPaths(paths []string) string { return strings.Join(paths, "\n") }
 
-// splitPaths 把入库文本反序列化为路径列表（空值返回 nil）。
 func splitPaths(s string) []string {
 	if s == "" {
 		return nil
@@ -451,7 +440,6 @@ func (s *Store) Record(it *Item) (int64, error) {
 	defer func() { s.metaDirty = true }() // 后注册先执行：锁内置脏
 
 	now := now()
-	// 条目自带时间戳则用之，否则用当前时间
 	ca := it.CreatedAt
 	if ca == 0 {
 		ca = now
@@ -484,7 +472,6 @@ func (s *Store) Record(it *Item) (int64, error) {
 	return id, nil
 }
 
-// decodeTextFields 解密并赋值六个文本字段（text/file_path/file_paths/preview/source_app/source_name）。
 func (s *Store) decodeTextFields(it *Item, text, filePath, filePaths, preview, sourceApp, sourceName []byte) {
 	it.Text = s.decStr(text)
 	it.FilePath = s.decStr(filePath)
@@ -494,13 +481,11 @@ func (s *Store) decodeTextFields(it *Item, text, filePath, filePaths, preview, s
 	it.SourceName = s.decStr(sourceName)
 }
 
-// applyPinMeta 应用置顶状态与快捷键（pinned/pin_key 为 scan 中转类型）。
 func applyPinMeta(it *Item, pinned int, pinKey sql.NullString) {
 	it.Pinned = pinned != 0
 	it.PinKey = pinKey.String
 }
 
-// applySensitiveMeta 应用敏感标记（sensitive 为 scan 中转类型）。
 func applySensitiveMeta(it *Item, sensitive int) {
 	it.Sensitive = sensitive != 0
 }
@@ -542,7 +527,6 @@ func (s *Store) List(limit int) []Item {
 	return items
 }
 
-// Get 按 ID 返回单条。
 func (s *Store) Get(id int64) (Item, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -634,7 +618,6 @@ func (s *Store) GetImage(id int64) ([]byte, bool) {
 	return img, true
 }
 
-// Delete 按 ID 删除条目。
 func (s *Store) Delete(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -655,7 +638,6 @@ func (s *Store) DeleteMany(ids []int64) error {
 	return err
 }
 
-// SetPinnedMany 批量置顶/取消置顶（r132 ③ 多选批量）。空切片直接返回。
 func (s *Store) SetPinnedMany(ids []int64, pinned bool) error {
 	if len(ids) == 0 {
 		return nil
@@ -668,7 +650,6 @@ func (s *Store) SetPinnedMany(ids []int64, pinned bool) error {
 	return err
 }
 
-// placeholders 生成 n 个 SQLite 占位符（?, ?...），n <= 0 时返回空串。
 func placeholders(n int) string {
 	if n <= 0 {
 		return ""
@@ -676,7 +657,6 @@ func placeholders(n int) string {
 	return strings.Repeat("?,", n-1) + "?"
 }
 
-// idArgs 把 id 切片转为 SQL 参数。
 func idArgs(ids []int64) []any {
 	args := make([]any, len(ids))
 	for i, id := range ids {
@@ -685,7 +665,6 @@ func idArgs(ids []int64) []any {
 	return args
 }
 
-// Clear 清除全部未置顶条目。
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -710,7 +689,6 @@ func (s *Store) ClearOlderThan(cutoffMillis int64) (int64, error) {
 	return n, nil
 }
 
-// ClearAll 清除全部条目（含置顶）。
 func (s *Store) ClearAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -719,7 +697,6 @@ func (s *Store) ClearAll() error {
 	return err
 }
 
-// TogglePin 翻转置顶状态。
 func (s *Store) TogglePin(id int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

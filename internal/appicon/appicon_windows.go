@@ -76,13 +76,10 @@ func iconCachePath(src string) string {
 	return filepath.Join(base, cacheDirName, iconCacheKey(src)+".png")
 }
 
-// buildScanTable Windows 空占位（WarmupAll 短路、图标走 exe 提取），满足编译期引用。
 func buildScanTable() map[string]string { return nil }
 
-// warmScan Windows 无扫描（图标走 exe 提取），满足编译期引用。
 func warmScan() ([]AppEntry, map[string]string) { return nil, nil }
 
-// pngFromDesktop Windows 占位（编译期符号，运行时 PNG() 的 Linux 分发不可达）。
 func pngFromDesktop(id string) []byte {
 	return nil
 }

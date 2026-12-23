@@ -18,7 +18,6 @@ import (
 	"github.com/thking/swallowpaste/internal/updater"
 )
 
-// InstallOpenPerf 安装自检驱动（openperf 构建）。
 func InstallOpenPerf(cx *core.Scope, panel *PopupPanel) {
 	p := panel.state
 	target := os.Getenv("SWALLOWPASTE_TARGET")

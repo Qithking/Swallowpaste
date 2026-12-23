@@ -16,7 +16,6 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-// kCFStringEncodingUTF8 CFString 编码常量。
 const kCFStringEncodingUTF8 = 0x08000100
 
 // cfIokitSyms 缓存 CoreFoundation / IOKit 的 Dlsym 结果；任一符号缺失整体返回 nil（按机器因子不可用处理）。

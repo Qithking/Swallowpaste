@@ -14,12 +14,10 @@ import (
 	"sync"
 )
 
-// pngFromDesktop macOS 占位（编译期符号，运行时不可达）。
 func pngFromDesktop(id string) []byte {
 	return nil
 }
 
-// appDirs 本地应用目录（扫描范围）。
 func appDirs() []string {
 	dirs := []string{"/Applications", "/System/Applications"}
 	if home, err := os.UserHomeDir(); err == nil {
@@ -28,7 +26,6 @@ func appDirs() []string {
 	return dirs
 }
 
-// listApps 列出目录下的 .app 路径（含一层子目录，如 /Applications/Microsoft/）。
 func listApps(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

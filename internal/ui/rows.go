@@ -158,7 +158,6 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int, select
 		return p.withRowCopy(cx, it, p.buildImageRow(it, index), index, selectPress)
 	}
 
-	// 文件条目：预览图标/缩略图 + 文件名
 	if it.Kind == history.KindFile {
 		return p.withRowCopy(cx, it, p.buildFileRow(it, index), index, selectPress)
 	}
@@ -303,7 +302,6 @@ func (p *PopupState) batchMenuItems(cx *core.Scope) []core.Node {
 	}
 }
 
-// pinLabel 置顶菜单文案：按条目当前置顶状态切换。
 func pinLabel(it history.Item) string {
 	if it.Pinned {
 		return "取消置顶"
@@ -411,14 +409,14 @@ func (p *PopupState) rowViewH(children []core.Node, onEnter func(core.MouseEvent
 	st := core.Style{
 		Direction:  core.Row,
 		AlignItems: core.AlignCenter,
-		Padding:    core.Symmetric(0, 4), // 左右边距 4
+		Padding:    core.Symmetric(0, 4),
 		Gap:        6,
 		Cursor:     core.CursorPointer,
 	}
 	if h > 0 {
 		st.Height = core.Pt(core.Points(h))
 	} else {
-		st.Padding = core.Symmetric(2, 4) // 自适应行上下留 2pt 间距
+		st.Padding = core.Symmetric(2, 4)
 	}
 	return core.View{
 		OnMouseEnter: onEnter,
@@ -557,7 +555,6 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 		},
 		core.View{Style: core.Style{FlexGrow: 1}},
 	}
-	// 行首来源应用图标（或默认占位图标，与其他行对齐）
 	if icon := p.sourceIcon(it); icon != nil {
 		children = append([]core.Node{icon}, children...)
 	}

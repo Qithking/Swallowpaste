@@ -1,4 +1,4 @@
-// Package clipboard 轮询系统剪贴板并把新条目写入历史库（文件/图片提取在 file.go、image.go）。轮询以 ClipboardChangeCount 序列号门控：内容未变的 tick 零数据读取；序列号不可用（-1）时回退每 tick 读取并以内容哈希判重。
+// Package clipboard 轮询系统剪贴板并把新条目写入历史库：ClipboardChangeCount 序列号门控去重，序列号不可用时回退全量读取 + 内容哈希判重。
 package clipboard
 
 import (
@@ -17,13 +17,12 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// countGate 跟踪剪贴板序列号判断内容是否变化；-1（不可用）恒视为变化回退全量读取，首个有效序列号建立基线。无锁仅限单 goroutine 访问（watcher 与轮询均经 cx.Post 串行排队），并发化须加锁（P1-2.4）。
+// countGate 跟踪剪贴板序列号判断内容是否变化（-1 恒视为变化）：无锁仅限单 goroutine 访问（watcher/轮询经 cx.Post 串行），并发化须加锁（P1-2.4）。
 type countGate struct {
 	last int64
 	seen bool
 }
 
-// changed 报告本 tick 是否需要完整读取剪贴板；count 有效时记录基线。
 func (g *countGate) changed(count int64) bool {
 	if count < 0 {
 		return true
@@ -177,7 +176,7 @@ func StartPollerWithReader(cx *core.Scope, s settings.Settings, store *history.S
 			}
 			reader.ReadItems(func(items []core.ClipboardItem, err error) {
 				if err != nil {
-					return // 读取器内部已处理回退（autoReader）
+					return
 				}
 				processItems(items, src)
 			})
@@ -250,13 +249,11 @@ func BuildItem(text string) history.Item {
 	}
 }
 
-// contentHash 返回数据的十六进制 SHA-256 哈希。
 func contentHash(data []byte) string {
 	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 
-// truncate 把 s 截断到 maxChars 并加省略号。
 func truncate(s string, maxChars int) string {
 	runes := []rune(s)
 	if len(runes) <= maxChars {
@@ -265,7 +262,7 @@ func truncate(s string, maxChars int) string {
 	return string(runes[:maxChars-1]) + "…"
 }
 
-// FilterItems 按搜索模式过滤条目（§6.3）：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次子串→正则→模糊；匹配全走免分配 fold 比较，条目侧不再逐条 ToLower（r100 L3）。
+// FilterItems 按模式过滤：exact 大小写不敏感子串 / fuzzy 字符按序 / regex 正则 / mixed 依次尝试（§6.3）；全走免分配 fold 比较（r100）。
 func FilterItems(items []history.Item, query, mode string) []history.Item {
 	q := query
 	if q == "" {
@@ -311,7 +308,7 @@ func FilterItems(items []history.Item, query, mode string) []history.Item {
 	return result
 }
 
-// fuzzyMatchFold 检查 qi 的字符是否按序全部出现在 s 中（大小写不敏感，r100 L3；qi 由调用方一次转 rune，匹配过程免重复分配）。空 query 恒命中（与原实现一致）。
+// fuzzyMatchFold 判断 qi 字符是否按序出现于 s（大小写不敏感；空 query 恒命中）。
 func fuzzyMatchFold(s string, qi []rune) bool {
 	if len(qi) == 0 {
 		return true
@@ -341,7 +338,7 @@ func foldEqualRune(a, b rune) bool {
 	return false
 }
 
-// foldContains 大小写不敏感判断 sub 是否为 s 的子串，滑动 rune 窗口逐位 foldEqualRune 比较（O(n·m)）：按 rune 而非字节切片因 EqualFold 两侧 UTF-8 长度可能不同（KELVIN SIGN 与 'k' 折叠相等），纯 ASCII 时走 ToLower + Contains 快速路径。
+// foldContains 大小写不敏感子串判定：按 rune 滑窗（UTF-8 折叠后长度可能不同），纯 ASCII 走快速路径。
 func foldContains(s, sub string) bool {
 	if sub == "" {
 		return true
@@ -370,7 +367,6 @@ func foldContains(s, sub string) bool {
 	return false
 }
 
-// isASCII 报告 s 是否全部为 ASCII 字符（字节值 < 128）。
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 128 {

@@ -24,7 +24,6 @@ func (pp *PopupPanel) WatchMenuIcon(cx *core.Scope, tray *desktop.Tray, icons Tr
 	cx.Effect(func() { pp.state.applyMenuIcon() })
 }
 
-// ApplyMenuIcon 缓存亮/暗托盘图标字节，并按当前 MenuIcon 与系统外观切换托盘图标。
 func (pp *PopupPanel) ApplyMenuIcon(tray *desktop.Tray, icons TrayIcons) {
 	if tray != nil {
 		pp.state.tray = tray

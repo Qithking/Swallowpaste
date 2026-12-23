@@ -10,17 +10,14 @@ import (
 	"github.com/thking/swallowpaste/internal/settings"
 )
 
-// Paused 返回是否暂停记录（ignoreEvents）。
 func (p *PopupState) Paused() bool {
 	return p.paused.Get()
 }
 
-// IgnoreNextCopy 返回是否仅忽略下一次复制（ignoreOnlyNextEvent）。
 func (p *PopupState) IgnoreNextCopy() bool {
 	return p.ignoreNext.Get()
 }
 
-// CheckIntervalMS 返回当前剪贴板轮询间隔（毫秒），原子读取供后台调度使用。
 func (p *PopupState) CheckIntervalMS() int {
 	return int(p.intervalMS.Load())
 }
@@ -105,7 +102,6 @@ func (pp *PopupPanel) TrayMenu() []desktop.MenuItem {
 	}
 }
 
-// UpdateTrayIcon 记录基础 Tooltip 并刷新托盘提示（含暂停/热键注册失败提示）。
 func (pp *PopupPanel) UpdateTrayIcon(tray *desktop.Tray, baseTooltip string) {
 	st := pp.state
 	if tray != nil {
@@ -115,7 +111,6 @@ func (pp *PopupPanel) UpdateTrayIcon(tray *desktop.Tray, baseTooltip string) {
 	st.refreshTrayTooltip()
 }
 
-// refreshTrayTooltip 按暂停与热键注册状态刷新托盘 Tooltip（主循环调用）。
 func (p *PopupState) refreshTrayTooltip() {
 	if p.tray == nil {
 		return

@@ -17,10 +17,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// macInstaller macOS 安装器。
 type macInstaller struct{}
 
-// NewInstaller 创建当前平台的安装器。
 func NewInstaller() Installer {
 	return &macInstaller{}
 }
@@ -124,7 +122,6 @@ func bundlePath() string {
 	return path
 }
 
-// sel 构造 Objective-C selector，供 purego 发送消息。
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
 
 // nsString 将 NSString（objc.ID）转为 Go 字符串：UTF8String 是 malloc 堆上的 C 串，用 unsafe.Slice 一次性映射读取，避免循环内 uintptr→unsafe.Pointer 转换。
@@ -143,10 +140,8 @@ func nsString(ns objc.ID) string {
 	return ""
 }
 
-// macRestarter macOS 重启器。
 type macRestarter struct{}
 
-// NewRestarter 创建当前平台的重启器。
 func NewRestarter() Restarter {
 	return &macRestarter{}
 }

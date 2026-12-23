@@ -20,7 +20,6 @@ import (
 	"time"
 )
 
-// ReleaseInfo GitHub 发布信息。
 type ReleaseInfo struct {
 	TagName string // 版本 tag（如 v0.1.3）
 	HTMLURL string
@@ -28,7 +27,6 @@ type ReleaseInfo struct {
 	Body    string // 更新说明（release notes）
 }
 
-// Asset 单个下载资产。
 type Asset struct {
 	Name     string
 	URL      string
@@ -36,7 +34,6 @@ type Asset struct {
 	Platform string // macos_universal / windows_x64 / windows_arm64 / linux_x64 / linux_arm64
 }
 
-// Checker 查询 GitHub 最新发布。
 type Checker interface {
 	Check() (*ReleaseInfo, error)
 }
@@ -46,17 +43,14 @@ type Downloader interface {
 	Download(ctx context.Context, url string, filename string, progress func(downloaded, total int64)) (string, error)
 }
 
-// Installer 安装指定路径的安装包（平台特定）。
 type Installer interface {
 	Install(path string) error
 }
 
-// Restarter 退出当前进程并启动新版本。
 type Restarter interface {
 	Restart() error
 }
 
-// Updater 组合检查、下载、安装、重启四个接口，驱动完整更新流程。
 type Updater struct {
 	Checker    Checker
 	Downloader Downloader
@@ -161,7 +155,6 @@ func (g *githubChecker) Check() (*ReleaseInfo, error) {
 	return nil, fmt.Errorf("没有符合当前版本轨道（%s）的 release", g.track)
 }
 
-// checkLatest 调用 /releases/latest 端点获取最新稳定版（stable 通道回退路径）。
 func (g *githubChecker) checkLatest() (*ReleaseInfo, error) {
 	latestURL := strings.TrimSuffix(g.apiURL, "/releases") + "/releases/latest"
 	req, err := http.NewRequest("GET", latestURL, nil)
@@ -184,7 +177,6 @@ func (g *githubChecker) checkLatest() (*ReleaseInfo, error) {
 	return g.buildReleaseInfo(rel)
 }
 
-// buildReleaseInfo 把 GitHub release 结构转为 ReleaseInfo，按通道前缀处理下载 URL。
 func (g *githubChecker) buildReleaseInfo(rel githubRelease) (*ReleaseInfo, error) {
 	if rel.TagName == "" {
 		return nil, fmt.Errorf("GitHub 返回的 tag_name 为空")
@@ -240,7 +232,6 @@ func classifyAsset(name string) string {
 	return ""
 }
 
-// SelectAsset 从发布信息中选择当前平台的下载资产。
 func SelectAsset(info *ReleaseInfo) (Asset, bool) {
 	want := currentPlatformAsset()
 	for _, a := range info.Assets {
@@ -251,7 +242,6 @@ func SelectAsset(info *ReleaseInfo) (Asset, bool) {
 	return Asset{}, false
 }
 
-// currentPlatformAsset 返回当前运行时对应的平台标识。
 func currentPlatformAsset() string { return platformAsset(runtime.GOOS, runtime.GOARCH) }
 
 // platformAsset 是 currentPlatformAsset 的可注入实现：按 GOOS/GOARCH 选择平台标识，便于单测覆盖全部分支。
@@ -274,12 +264,10 @@ func platformAsset(goos, goarch string) string {
 	}
 }
 
-// httpDownloader 基于 http.Get 的下载器，下载到 os.TempDir()。
 type httpDownloader struct {
 	client *http.Client
 }
 
-// NewDownloader 创建默认 HTTP 下载器。
 func NewDownloader() Downloader {
 	return &httpDownloader{
 		client: &http.Client{Timeout: 10 * time.Minute},
@@ -413,17 +401,14 @@ func NewerSemver(latest, cur string) bool {
 	}
 }
 
-// SemverParts 版本号拆为 [major, minor, patch]：缺段补 0、段内非数字后缀截断（如 3-beta → 3），保留供 about.go 等只需主版本号的场景调用。
 func SemverParts(v string) [3]int {
 	return parseSemver(v).nums
 }
 
-// semverParts 别名（内部调用）。
 func semverParts(v string) [3]int {
 	return SemverParts(v)
 }
 
-// semverInfo 解析后的版本信息。
 type semverInfo struct {
 	nums   [3]int // major, minor, patch
 	isPre  bool   // 是否预发布（带 - 后缀，beta/rc 等）
@@ -456,7 +441,6 @@ func parseSemver(v string) semverInfo {
 	return info
 }
 
-// FormatProgress 把已下载/总字节数格式化为可读文本。
 func FormatProgress(downloaded, total int64) string {
 	if total <= 0 {
 		return formatBytes(downloaded)
@@ -465,7 +449,6 @@ func FormatProgress(downloaded, total int64) string {
 	return fmt.Sprintf("%s / %s (%.0f%%)", formatBytes(downloaded), formatBytes(total), pct)
 }
 
-// formatBytes 把字节数格式化为可读文本（KB/MB）。
 func formatBytes(b int64) string {
 	if b < 1024 {
 		return fmt.Sprintf("%d B", b)
@@ -476,7 +459,6 @@ func formatBytes(b int64) string {
 	return fmt.Sprintf("%.1f MB", float64(b)/(1024*1024))
 }
 
-// CleanupTemp 删除临时下载文件。
 func CleanupTemp(path string) {
 	if path != "" {
 		_ = os.Remove(path)

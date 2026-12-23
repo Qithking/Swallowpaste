@@ -126,7 +126,6 @@ func openURL(url string) {
 	}
 }
 
-// currentVersionLabel 展示用版本标签（无构建版本时显示「开发版」）。
 func currentVersionLabel() string {
 	if v := currentVersion(); v != "" {
 		return v
@@ -155,7 +154,6 @@ func (p *PopupState) updateResultRow(fontSize core.Points) core.Node {
 	})
 }
 
-// aboutControls 偏好设置「关于」分组的两个控件：版本信息与检查更新。
 func (p *PopupState) aboutControls() (core.Node, core.Node) {
 	version := core.Text{
 		Content: "版本 " + currentVersionLabel(),
@@ -239,7 +237,6 @@ func (p *PopupState) checkUpdate(silent bool) {
 	}()
 }
 
-// autoCheckUpdate 面板每次显示时的自动检查（设置开启才检查，静默模式）。
 func (p *PopupState) autoCheckUpdate() {
 	if p.s.CheckForUpdatesAuto {
 		p.checkUpdate(true)
@@ -273,12 +270,10 @@ func currentVersionFrom(app core.AppInfo) string {
 	return embeddedVersion
 }
 
-// newerSemver 判断 latest 是否比 cur 更新（委托给 updater 包）。
 func newerSemver(latest, cur string) bool {
 	return updater.NewerSemver(latest, cur)
 }
 
-// semverParts 版本号拆为 [major, minor, patch]；委托给 updater 包。
 func semverParts(v string) [3]int {
 	return updater.SemverParts(v)
 }

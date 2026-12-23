@@ -13,43 +13,33 @@ import (
 type Settings struct {
 	// HotkeyStr 全局快捷键，切换弹出面板（默认 ⇧⌘C）。
 	HotkeyStr string `yaml:"hotkey"`
-	// MaxItems 历史条目上限。
-	MaxItems int `yaml:"max_items"`
-	// CheckIntervalMS 剪贴板轮询间隔（毫秒，默认 250，下限 200）。r93 由 500 调低：轮询模式下来源应用取「检测到变化的 tick」时刻的前台，间隔越大数据复制后切窗导致来源错记的窗口越大。
+	MaxItems  int    `yaml:"max_items"`
+	// CheckIntervalMS 轮询间隔毫秒（默认 250，下限 200）；r93 调低：间隔越大来源错记窗口越大。
 	CheckIntervalMS int `yaml:"check_interval_ms"`
-	// PopupWidth/PopupHeight 面板尺寸；PopupHeight 为最大高度，底部把手可调，内容不足时自动适配。
+	// PopupWidth/PopupHeight 面板尺寸；PopupHeight 为最大高度（底部把手可调）。
 	PopupWidth  float64 `yaml:"popup_width"`
 	PopupHeight float64 `yaml:"popup_height"`
 	// SearchMode 搜索模式：exact/fuzzy/regex/mixed。
-	SearchMode string `yaml:"search_mode"`
-	// PasteAutomatically 激活条目时自动粘贴（无修饰键）。
-	PasteAutomatically bool `yaml:"paste_automatically"`
-	// PasteWithoutFormatting 粘贴时去除格式。
-	PasteWithoutFormatting bool `yaml:"paste_without_formatting"`
+	SearchMode             string `yaml:"search_mode"`
+	PasteAutomatically     bool   `yaml:"paste_automatically"`
+	PasteWithoutFormatting bool   `yaml:"paste_without_formatting"`
 	// CopyAsPlainText 复制条目时只写纯文本（混合条目剥离文件引用，r108 ⑦，默认关）。
 	CopyAsPlainText bool `yaml:"copy_as_plain_text"`
-	// PasteQueue 启用序列粘贴模式（r108 ⑧，默认关）：Shift+点击条目加入队列，触发键逐条粘贴。
+	// PasteQueue 启用序列粘贴模式（r108 ⑧，默认关）：⇧Enter / 右键加入队列，触发键逐条粘贴。
 	PasteQueue bool `yaml:"paste_queue"`
 	// PasteQueueHotkey 序列粘贴触发键（默认 ⇧⌘V）：队列非空时每次触发粘贴下一条，空时唤起面板收集。
-	PasteQueueHotkey string `yaml:"paste_queue_hotkey"`
-	// ShowTitle 搜索框前显示应用标题。
-	ShowTitle bool `yaml:"show_title"`
-	// ShowFooter 显示底部栏。
-	ShowFooter bool `yaml:"show_footer"`
-	// ShowAppIcons 列表行显示来源应用图标。
-	ShowAppIcons bool `yaml:"show_app_icons"`
-	// ImageHeight 图片缩略图最大高度。
-	ImageHeight float64 `yaml:"image_height"`
-	// SuppressClearAlert 抑制清除确认对话框（不再询问）。
-	SuppressClearAlert bool `yaml:"suppress_clear_alert"`
+	PasteQueueHotkey   string  `yaml:"paste_queue_hotkey"`
+	ShowTitle          bool    `yaml:"show_title"`
+	ShowFooter         bool    `yaml:"show_footer"`
+	ShowAppIcons       bool    `yaml:"show_app_icons"`
+	ImageHeight        float64 `yaml:"image_height"`
+	SuppressClearAlert bool    `yaml:"suppress_clear_alert"`
 	// OpenPreviewAutomatically 键盘高亮停留后自动展开预览（§7，默认开）。
 	OpenPreviewAutomatically bool `yaml:"open_preview_automatically"`
 	// PreviewDelayMS 自动展开预览的延迟（毫秒，默认 1500）。
 	PreviewDelayMS int `yaml:"preview_delay_ms"`
 
-	// LaunchAtLogin 登录时自启（默认关，§13.1 General）。
-	LaunchAtLogin bool `yaml:"launch_at_login"`
-	// CheckForUpdatesAuto 自动检查更新（默认开）。
+	LaunchAtLogin       bool `yaml:"launch_at_login"`
 	CheckForUpdatesAuto bool `yaml:"check_for_updates_auto"`
 	// UpdateTrack 更新版本轨道：stable 稳定版（跳过 prerelease）/ beta 测试版（取最新 release，含 prerelease）。默认 stable。
 	UpdateTrack string `yaml:"update_track"`
@@ -69,18 +59,14 @@ type Settings struct {
 	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.35）。
 	PanelOpacity float64 `yaml:"panel_opacity"`
 
-	// SaveFiles 保存文件条目（默认开，§13.3 Storage）。
-	SaveFiles bool `yaml:"save_files"`
-	// SaveImages 保存图片条目（默认开）。
+	SaveFiles  bool `yaml:"save_files"`
 	SaveImages bool `yaml:"save_images"`
-	// SaveText 保存文本条目（默认开）。
-	SaveText bool `yaml:"save_text"`
+	SaveText   bool `yaml:"save_text"`
 	// SortBy 排序依据：last_copy / first_copy / copy_count（默认 last_copy）。
 	SortBy string `yaml:"sort_by"`
 
 	// IgnoreEvents 暂停记录所有新复制（ignoreEvents，默认关，§13.5 Advanced）。
-	IgnoreEvents bool `yaml:"ignore_events"`
-	// IgnoreOnlyNextEvent 仅忽略下一次复制（默认关）。
+	IgnoreEvents        bool `yaml:"ignore_events"`
 	IgnoreOnlyNextEvent bool `yaml:"ignore_only_next_event"`
 	// IgnoredSourceApps 忽略来源应用名单（r132 ①）：名单内来源应用的复制不入库（§13.5 隐私）。
 	IgnoredSourceApps []string `yaml:"ignored_source_apps"`
@@ -89,7 +75,6 @@ type Settings struct {
 	// IgnoredPatterns 忽略内容正则清单（r139）：文本条目匹配文本、文件条目匹配全部路径，命中不入库。
 	IgnoredPatterns []string `yaml:"ignored_patterns"`
 
-	// SensitiveEnabled 敏感数据防护总开关（默认关，用户主动启用，能力扩展 15）。
 	SensitiveEnabled bool `yaml:"sensitive_enabled"`
 	// SensitiveDrop 命中敏感规则时不记录（默认开，与 SensitiveMask 同时开启时丢弃优先）。
 	SensitiveDrop bool `yaml:"sensitive_drop"`
@@ -109,7 +94,6 @@ type Settings struct {
 	ClearSystemClipboard bool `yaml:"clear_system_clipboard"`
 }
 
-// Default 返回默认设置。
 func Default() Settings {
 	return Settings{
 		HotkeyStr:                "shift+cmd+c",
@@ -118,7 +102,7 @@ func Default() Settings {
 		PopupWidth:               350,
 		PopupHeight:              500,
 		SearchMode:               "exact",
-		ShowTitle:                false, // 默认不显示应用名称标题
+		ShowTitle:                false,
 		ShowFooter:               true,
 		ShowAppIcons:             true,
 		ImageHeight:              50,
@@ -170,7 +154,6 @@ func Default() Settings {
 	}
 }
 
-// configPath 返回 YAML 配置文件路径。
 func configPath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -179,7 +162,7 @@ func configPath() string {
 	return filepath.Join(dir, "swallowpaste", "settings.yaml")
 }
 
-// Load 从磁盘读取设置，失败回退默认值。解析失败时备份坏文件，避免下次保存把默认值写回覆盖用户配置。
+// Load 读设置失败回退默认；解析失败备份坏文件且不覆盖，防默认值写回。
 func Load() Settings {
 	s := Default()
 	path := configPath()
@@ -197,7 +180,7 @@ func Load() Settings {
 	return s
 }
 
-// clamp 对 Load 入口的关键字段做取值范围校正，防御手工编辑或旧版本迁移引入的非法值。
+// clamp 校正 Load 入口关键字段范围，防手工编辑/旧版迁移引入非法值。
 func clamp(s *Settings) {
 	def := Default()
 	if s.MaxItems <= 0 {
@@ -218,7 +201,7 @@ func clamp(s *Settings) {
 	}
 }
 
-// Save 将设置原子写入磁盘（先写临时文件再 rename），覆盖前若盘上文件已损坏且尚无备份则先备份到 .corrupt。
+// Save 原子写入（临时文件 + rename）；覆盖前备份已损坏文件。
 func Save(s Settings) error {
 	path := configPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -251,11 +234,10 @@ func Save(s Settings) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// os.CreateTemp 固定 0600 权限（不经 umask）无需 Chmod；临时文件与目标同目录故 rename 不跨设备，失败由 defer os.Remove 清理（P2-3.6）。
+	// 临时文件与目标同目录故 rename 不跨设备，失败由 defer Remove 清理（P2-3.6）
 	return os.Rename(tmpName, path)
 }
 
-// Hotkey 返回全局快捷键字符串（desktop.RegisterHotKey 用）。
 func (s Settings) Hotkey() string {
 	return s.HotkeyStr
 }

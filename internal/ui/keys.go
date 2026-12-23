@@ -11,7 +11,6 @@ import (
 	"github.com/thking/swallowpaste/internal/history"
 )
 
-// firstItemID 返回列表第一条的 ID（无条目返回 nil）。
 func (p *PopupState) firstItemID() any {
 	items := p.items.Get()
 	if len(items) == 0 {
@@ -41,14 +40,12 @@ func (p *PopupState) watchCycle() {
 		p.cycleActive = false
 		return
 	}
-	// 检查修饰键是否仍按住
 	if !p.cycleMods.stillHeld(p.cx) {
 		// 修饰键已松开：确认选中
 		p.cycleActive = false
 		p.cx.AfterFunc(0, func() { p.activateWith(p.cx, p.cycleMods) })
 		return
 	}
-	// 继续轮询
 	p.cx.AfterFunc(50*time.Millisecond, p.watchCycle)
 }
 
@@ -137,12 +134,10 @@ func (p *PopupState) deleteSearchLastWord() {
 		return
 	}
 	runes := []rune(q)
-	// 先删尾部空格
 	i := len(runes)
 	for i > 0 && runes[i-1] == ' ' {
 		i--
 	}
-	// 再删到上一个空格（不含）
 	for i > 0 && runes[i-1] != ' ' {
 		i--
 	}
@@ -156,7 +151,6 @@ func (p *PopupState) cycleNext() {
 		return
 	}
 	cursorKey := p.selector.Cursor()
-	// 找到当前索引
 	idx := 0
 	for i := range items {
 		if items[i].ID == cursorKey {
@@ -164,7 +158,6 @@ func (p *PopupState) cycleNext() {
 			break
 		}
 	}
-	// 下移一条，到底循环回第一条
 	next := (idx + 1) % len(items)
 	p.selector.SetCursor(items[next].ID)
 	p.schedulePreviewAuto()
@@ -209,21 +202,17 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 	panelCx.OnKeyWith("down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
 	panelCx.OnKeyWith("ctrl+n", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
 	panelCx.OnKeyWith("ctrl+j", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(1) })
-	// ↑ / ⌃P：高亮上一条
 	panelCx.OnKeyWith("up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
 	panelCx.OnKeyWith("ctrl+p", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-1) })
 	// ⇧↓ / ⇧↑：扩展多选（无锚点时以当前光标为锚，见 extendSelection；交互文档 §12.3）
 	panelCx.OnKeyWith("shift+down", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.extendCursor(1) })
 	panelCx.OnKeyWith("shift+up", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.extendCursor(-1) })
-	// ⌘↓ / ⌥↓ / Page Down：高亮最后一条
 	panelCx.OnKeyWith("mod+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 	panelCx.OnKeyWith("alt+down", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 	panelCx.OnKeyWith("pagedown", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(10) })
-	// ⌘↑ / ⌥↑ / Page Up：高亮第一条
 	panelCx.OnKeyWith("mod+up", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
 	panelCx.OnKeyWith("alt+up", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
 	panelCx.OnKeyWith("pageup", core.KeyOptions{AllSurfaces: true, When: core.KeyAlways, Repeat: true}, func() { p.moveCursor(-10) })
-	// Home / End：第一条 / 最后一条
 	panelCx.OnKeyWith("home", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToStart() })
 	panelCx.OnKeyWith("end", core.KeyOptions{When: core.KeyAlways}, func() { p.moveCursorToEnd() })
 
@@ -234,9 +223,7 @@ func (p *PopupState) bindKeys(panelCx *core.Scope) {
 
 	// 搜索编辑（§12.5）：Input 聚焦时生效必须 KeyAlways。⌃U 清空搜索词
 	panelCx.OnKeyWith("ctrl+u", core.KeyOptions{When: core.KeyAlways}, func() { p.search.Set("") })
-	// ⌃H：删除搜索词最后一个字符
 	panelCx.OnKeyWith("ctrl+h", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSearchLastChar() })
-	// ⌃W：删除搜索词最后一个单词
 	panelCx.OnKeyWith("ctrl+w", core.KeyOptions{When: core.KeyAlways}, func() { p.deleteSearchLastWord() })
 
 	// Esc：关闭弹窗（§12.3）
@@ -281,12 +268,10 @@ func (p *PopupState) activatePinKey(cx *core.Scope, key string) {
 	}
 }
 
-// activateSelected 按当前修饰键与设置执行选中动作。
 func (p *PopupState) activateSelected(cx *core.Scope) {
 	p.activateWith(cx, p.heldModifiers())
 }
 
-// activateWith 按指定修饰键执行选中动作。
 func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 	act := p.actionFor(m)
 	if act == actionNone {
@@ -298,7 +283,6 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 		return
 	}
 
-	// 查找选中条目
 	cursorKey := p.selector.Cursor()
 	var target *history.Item
 	for i := range items {
@@ -312,7 +296,6 @@ func (p *PopupState) activateWith(cx *core.Scope, m modifiers) {
 		target = &items[0]
 	}
 
-	// 执行动作并收尾（清空搜索词、关闭弹窗）
 	p.performActionAndClose(cx, target, act)
 }
 
