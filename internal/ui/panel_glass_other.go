@@ -34,5 +34,6 @@ func panelTintOpaqueFallback(cx *core.Scope) bool {
 	return !desktop.Capabilities(cx).Transparent
 }
 
-// panelHasEdgeShadow：Linux 视图级 backdrop 模糊已具磨砂观感，不加四边阴影。
-func panelHasEdgeShadow() bool { return false }
+// panelHasEdgeShadow：Linux 无窗口级材质（只有视图级模糊），与 Windows 无 Acrylic 时一致自绘四边阴影；
+// 无合成器不可透明时由 panelEdgeShadow 短路，不留无意义的透明边距。
+func panelHasEdgeShadow() bool { return true }

@@ -3,6 +3,10 @@
 package ui
 
 import (
+	"sync"
+	"sync/atomic"
+
+	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -58,6 +62,7 @@ func applyPanelWindowShape(h panelWindowHandle) {
 	}
 	objc.Send[objc.ID](layer, sel("setCornerRadius:"), 12.0)
 	objc.Send[objc.ID](layer, sel("setMasksToBounds:"), true)
+	requestPanelShadow(h)
 }
 
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
@@ -68,5 +73,43 @@ func panelTintScale() float32 { return 1.0 }
 // panelTintOpaqueFallback：macOS 面板永远可透明（AppKit 原生支持），无需因能力缺失降级为不透明。
 func panelTintOpaqueFallback(cx *core.Scope) bool { return false }
 
-// panelHasEdgeShadow：macOS 有系统材质毛玻璃，窗口阴影由系统提供，无需自绘四边阴影。
+// panelHasEdgeShadow：macOS 不自绘四边阴影——窗口级材质铺满整窗，让出透明边距只会变成玻璃外圈；阴影走系统自带（requestPanelShadow）。
 func panelHasEdgeShadow() bool { return false }
+
+// 面板系统阴影：nsgo 给透明面板强制关阴影，desktop 的阴影指令也只认普通窗口，只能在面板显示后自行补设。
+var (
+	shadowOnce  sync.Once
+	shadowQueue uintptr
+	shadowWork  uintptr
+	shadowAsync func(queue, context, work uintptr)
+	shadowWnd   atomic.Uintptr
+)
+
+// requestPanelShadow 把窗口句柄交给主队列回调开阴影：setHasShadow: 受 AppKit 主线程检查，引擎线程裸调会 SIGTRAP。
+func requestPanelShadow(h panelWindowHandle) {
+	shadowOnce.Do(initShadow)
+	if shadowAsync == nil || shadowWork == 0 || h == 0 {
+		return
+	}
+	shadowWnd.Store(uintptr(h))
+	shadowAsync(shadowQueue, 0, shadowWork)
+}
+
+// initShadow 装载 libdispatch 主队列；回调指针只能注册一次（数量有上限且永不释放），故句柄走 shadowWnd。
+func initShadow() {
+	lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+	if err != nil {
+		return
+	}
+	purego.RegisterLibFunc(&shadowAsync, lib, "dispatch_async_f")
+	shadowQueue, _ = purego.Dlsym(lib, "_dispatch_main_q")
+	if shadowQueue == 0 {
+		shadowAsync = nil // 取不到主队列就放弃补设，避免向空队列派发
+		return
+	}
+	shadowWork = purego.NewCallback(func(uintptr) {
+		if h := panelWindowHandle(shadowWnd.Load()); h != 0 {
+			objc.Send[objc.ID](h, sel("setHasShadow:"), true)
+		}
+	})
+}
