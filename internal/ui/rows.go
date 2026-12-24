@@ -481,7 +481,7 @@ func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 	}
 }
 
-// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后凭代数写缓存并去抖 bump 触发重渲染，失败不 bump 避免循环。
+// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后去抖 bump 触发补画，失败不 bump 避免循环。bump 跟踪读取须落在调用方 Image 的 SourceFunc 内（节点级换源），构建期直调会引发整列重建闪动。
 func (p *PopupState) imageData(it history.Item) []byte {
 	p.image.bump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
 	if data, ok := p.image.cache.get(it.ID); ok {
@@ -516,27 +516,43 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	return nil
 }
 
-// sourceIcon 返回来源应用图标节点（16pt）：设置关闭返回 nil，找不到图标返回默认占位图标使行左缘对齐；缓存未命中触发 WarmPNG 异步加载，完成后经 iconBump 信号刷新，渲染路径绝不执行子进程。
+// sourceIcon 返回来源应用图标节点（16pt）：设置关闭返回 nil，找不到图标返回默认占位图标使行左缘对齐；信号经 Show 的 When 节点级跟踪，图标可用性结论翻转才重建分支——首启 warm 风暴期 bump 反复到账不再重挂未变化的图标；缓存未命中在 When 内触发 WarmPNG（in-flight/failed 去重），渲染路径绝不执行子进程。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
-	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
-	p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时触发行重渲染
 	if !p.s.ShowAppIcons {
 		return nil
 	}
-	if it.SourceApp != "" {
-		if data, err := appicon.PNG(it.SourceApp); err == nil && len(data) > 0 {
+	app := it.SourceApp
+	var iconData []byte
+	return core.Show{
+		When: func() bool {
+			p.iconReady.Get() // 跟踪读取：表就绪翻转可用性结论时补画
+			p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时补画
+			if app != "" {
+				data, err := appicon.PNG(app)
+				iconData = data
+				if err == nil && len(data) > 0 {
+					return true
+				}
+				appicon.WarmPNG(app)
+			}
+			return false
+		},
+		Then: func(cx *core.Scope) core.Node {
 			return core.Image{
-				Source: core.ImageSource{Data: data},
+				TestID: "sourceIcon",
+				Source: core.ImageSource{Data: iconData},
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
-		}
-		appicon.WarmPNG(it.SourceApp)
-	}
-	// 默认占位图标（16pt，与其他行对齐）
-	return core.Icon{
-		SVG:   lucide.AppWindow(),
-		Label: "未知应用",
-		Style: core.Style{FontSize: 16, Color: p.textSecondary()},
+		},
+		Else: func(cx *core.Scope) core.Node {
+			// 默认占位图标（16pt，与其他行对齐）
+			return core.Icon{
+				SVG:    lucide.AppWindow(),
+				Label:  "未知应用",
+				TestID: "sourceIcon",
+				Style:  core.Style{FontSize: 16, Color: p.textSecondary()},
+			}
+		},
 	}
 }
 
@@ -549,7 +565,10 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	dw, dh := imageDisplaySize(it.ImageW, it.ImageH, p.s.ImageHeight, imageMaxWidthPt)
 	children := []core.Node{
 		core.Image{
-			Source:     core.ImageSource{Data: p.imageData(it)},
+			// SourceFunc 内调 imageData：bump 跟踪落在缩略图节点自身，图片到账只换源不重建行（同预览大图防闪动根因）
+			SourceFunc: func() core.ImageSource {
+				return core.ImageSource{Data: p.imageData(it)}
+			},
 			ResizeMode: core.Contain,
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		},

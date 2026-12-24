@@ -102,6 +102,8 @@ type PopupState struct {
 	s        settings.Settings
 	panel    *core.Window
 	selector *base.Selection
+	// panelSig 面板窗口引用信号：内容首建在 OpenPanel 同步提交内、panel 字段尚未赋值，watchShown 须经跟踪读该信号在建链后唤醒，否则 nil 短路成死链、显隐复位丢失
+	panelSig *core.Signal[*core.Window]
 	// panelScope 面板自己的 scope（其 env 在窗口创建后才填 NativeWindow，用于取面板原生窗口句柄）
 	panelScope *core.Scope
 	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
@@ -344,6 +346,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.image.cache = newImageCache(imageCacheMax)
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
 	state.panelNowH = core.NewSignal[float64](cx, 0)
+	state.panelSig = core.NewSignal[*core.Window](cx, nil)
 
 	content := func(cx *core.Scope) core.Node {
 		// 快捷键注册在面板内容作用域：仅面板聚焦时生效（§12.2）
@@ -365,6 +368,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 
 	panel.Hide()
 	state.panel = panel
+	state.panelSig.Set(panel) // 唤醒 watchShown 补挂 Visible 跟踪（见 panelSig 字段注释）
 	return &PopupPanel{Window: panel, state: state}
 }
 

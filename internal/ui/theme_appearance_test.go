@@ -36,6 +36,7 @@ func TestThemeChangeUpdatesAppAppearance(t *testing.T) {
 			prefsSig:      core.NewSignal(cx, 1), // P7-8.1
 			appearanceSig: core.NewSignal(cx, 1), // P7-8.1
 			panelH:        core.NewSignal(cx, clampPanelH(s.PopupHeight)),
+			panelSig:      core.NewSignal[*core.Window](cx, nil), // watchShown 跟踪读：未接面板时保持 nil 死链
 			panelNowH:     core.NewSignal[float64](cx, 0),
 			items:         core.NewSignalFunc(cx, []history.Item{}, nil),
 			search:        core.NewSignal(cx, ""),

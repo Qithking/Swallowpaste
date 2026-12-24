@@ -246,18 +246,25 @@ func alignedAnchor(icon core.Bounds, panelW, extend float64, alignRight bool, di
 // watchShown 面板可见性哨兵：读 panel.Visible()（信号，跟踪），隐藏变显示的转变瞬间经 AfterFunc(0) 调度 onPanelShown（shownFired 去重）；托盘直显路径没有 Go 侧回调，这是统一三个打开路径的钩子。
 func (p *PopupState) watchShown() core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		visible := p.panel != nil && p.panel.Visible()
+		w := p.panelSig.Get() // 跟踪窗口引用建立：直接判 p.panel 字段会在首建 nil 时短路、不订阅 Visible 致复位链死掉
+		visible := w != nil && w.Visible()
 		if visible && !p.shownFired {
 			p.shownFired = true
 			p.cx.SetImageCacheLimit(platformImageCacheShownBytes)
-			cx.AfterFunc(0, func() { p.onPanelShown(cx) })
+			// Scope.Run 使 timer 归属长生命周期 p.cx：AfterFunc 默认挂当前运行中的计算（本 Dynamic），同帧重跑会取消刚排的钩子而 shownFired 已置位，复位链丢失
+			p.cx.Run(func() {
+				p.cx.AfterFunc(0, func() { p.onPanelShown(p.cx) })
+			})
 		} else if !visible {
 			if p.shownFired {
-				cx.AfterFunc(0, p.onPanelHidden)
+				p.cx.Run(func() {
+					p.cx.AfterFunc(0, p.onPanelHidden)
+				})
 			}
 			p.shownFired = false
 		}
 		return core.View{Style: core.Style{Width: core.Pt(0), Height: core.Pt(0)}}
+
 	})
 }
 

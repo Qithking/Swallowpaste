@@ -45,6 +45,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:       core.NewSignal(cx, false),
 		previewReveal: core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
 		alignRight:    core.NewSignal(cx, false),
+		panelSig:      core.NewSignal[*core.Window](cx, nil),                                             // watchShown 跟踪读：测试接线面板后须 Set 才会走真实显隐复位链
 		menuRow:       core.NewSignal(cx, int64(-1)),                                                     // 右键菜单保持行高亮信号（生产在 NewPopupPanel 创建）
 		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
 		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
@@ -2217,5 +2218,170 @@ func TestHideCleanupKeepsMenuRowWhenPanelVisible(t *testing.T) {
 	app.Settle()
 	if st.menuRow.Get() != -1 {
 		t.Fatalf("面板隐藏后 hideCleanup 应复位 menuRow，got %d", st.menuRow.Get())
+	}
+}
+
+// TestPreviewImageBumpKeepsNodes 验证：image.bump 与图标信号到账时预览大图节点不重建（NodeID 不变）——构建期读取这些信号会让预览整列子树重建、图片视图销毁重挂，鼠标滑过图片行时预览大图闪动。
+func TestPreviewImageBumpKeepsNodes(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
+			testItem(2, "第二条乙"),
+		})
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存，走 imageData 命中路径
+		st.s.ShowFooter = false
+		st.preview.Set(true)
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+	app.Settle()
+
+	before := app.Find("id:previewImage")
+	if before == nil {
+		t.Fatal("预览展开后应挂出大图节点（id:previewImage）")
+	}
+
+	// 图片懒加载/预载完成 bump：只允许 Image 节点就地换源，不允许重建子树
+	app.Post(func() { st.image.bump.Set(st.image.bump.Get() + 1) })
+	app.Settle()
+	after := app.Find("id:previewImage")
+	if after == nil || before.ID != after.ID {
+		t.Fatal("image.bump 到账重建了预览大图节点（闪动根因：构建期经 imageData 跟踪读 bump）")
+	}
+
+	// 图标表就绪/单应用图标加载完成：同理由图标节点自身吸收，不得波及预览大图
+	app.Post(func() {
+		st.iconReady.Set(true)
+		st.iconBump.Set(st.iconBump.Get() + 1)
+	})
+	app.Settle()
+	after = app.Find("id:previewImage")
+	if after == nil || before.ID != after.ID {
+		t.Fatal("图标信号到账重建了预览大图节点（闪动根因：sourceIcon 构建期无条件跟踪读图标信号）")
+	}
+}
+
+// TestIconBumpStormKeepsIconNode 验证：iconBump 每次到账但图标可用性结论未变时，占位图标节点不重挂（NodeID 不变）——图标节点若用 Dynamic 吸收信号，首启 warm 期每个 bump 会把全部可见图标节点反复销毁重挂，预览与列表闪动多次（用户主诉时机）。
+func TestIconBumpStormKeepsIconNode(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{{ID: 1, Kind: history.KindText, Preview: "甲", Text: "甲", SourceApp: "com.test.definitely-missing"}})
+		st.s.ShowAppIcons = true
+		return st.buildList(cx, core.NewMemoFunc(cx, func() []history.Item { return st.items.Get() }, nil))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	before := app.Find("id:sourceIcon")
+	if before == nil {
+		t.Fatal("测试环境图标表未就绪，应挂出占位图标（id:sourceIcon）")
+	}
+
+	for i := 0; i < 3; i++ {
+		app.Post(func() { st.iconBump.Set(st.iconBump.Get() + 1) })
+		app.Settle()
+	}
+	after := app.Find("id:sourceIcon")
+	if after == nil {
+		t.Fatal("bump 后占位图标应仍存在")
+	}
+	if before.ID != after.ID {
+		t.Fatal("iconBump 到账重挂了结论未变的图标节点（图标 warm 风暴致多次闪动，应 Show 分支仅在翻转时重建）")
+	}
+}
+
+// TestPanelReopenCollapsesPreview 验证：预览展开中关闭面板再重开，预览必须收起（watchShown→onPanelShown/onPanelHidden 复位链生效）。
+func TestPanelReopenCollapsesPreview(t *testing.T) {
+	isolateUserConfigDir(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		st.s.ShowFooter = false
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "h.db"), 20)
+		t.Cleanup(func() { st.store.Close() })
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		st.panelSig.Set(st.panel) // 与生产 NewPopupPanel 同序：建窗后回填引用唤醒 watchShown
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+	if !st.preview.Get() {
+		t.Fatal("前置：预览应展开")
+	}
+
+	app.Post(func() { st.panel.Hide() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.panel.Show() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("隐藏→重开后预览应收起（复位链失效即用户主诉「重开面板预览没收起」）")
+	}
+}
+
+// TestPanelChurnWithSignalsNoPanic 复现用户「使用期间自动退出」：预览展开态下来回快速显隐面板叠加图片 bump/图标 bump/settingsSig 重建风暴，watchShown 复位链（含 AfterFunc(0) onPanelShown/onPanelHidden 与 FreeOSMemory）不得 panic 退出。
+func TestPanelChurnWithSignalsNoPanic(t *testing.T) {
+	isolateUserConfigDir(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "图一", ImageW: 600, ImageH: 800, SourceApp: "com.test.definitely-missing"},
+			testItem(2, "乙"),
+		})
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t))
+		st.s.ShowFooter = false
+		st.s.ShowAppIcons = true
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "h.db"), 20)
+		t.Cleanup(func() { st.store.Close() })
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		st.panelSig.Set(st.panel)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+
+	for i := 0; i < 6; i++ {
+		app.Post(func() {
+			st.panel.Show()
+			st.image.bump.Set(st.image.bump.Get() + 1)
+			st.iconBump.Set(st.iconBump.Get() + 1)
+			st.settingsSig.Set(st.settingsSig.Get() + 1)
+		})
+		app.Advance(time.Millisecond)
+		app.Settle()
+		app.Post(func() {
+			st.panel.Hide()
+			st.image.bump.Set(st.image.bump.Get() + 1)
+			st.iconBump.Set(st.iconBump.Get() + 1)
+		})
+		app.Advance(time.Millisecond)
+		app.Settle()
+	}
+	// 末尾再开一次并静置：复位链在风暴后仍能正常跑完（d=0 timer 需两轮 Advance+Settle 泵送到账）
+	app.Post(func() { st.panel.Show() })
+	app.Advance(2 * time.Millisecond)
+	app.Settle()
+	app.Advance(2 * time.Millisecond)
+	app.Settle()
+	if st.preview.Get() {
+		t.Fatal("风暴后重开预览应收起")
 	}
 }

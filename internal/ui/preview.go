@@ -228,7 +228,11 @@ func (p *PopupState) previewBody(it *history.Item) core.Node {
 	case it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0:
 		// 大图：适配预览列宽（列宽减去左右内边距），高度自适应面板可用空间（previewImageMaxH），超出滚动
 		content = core.Image{
-			Source:     core.ImageSource{Data: p.imageData(*it)},
+			TestID: "previewImage",
+			// SourceFunc 内调 imageData：bump 跟踪落在图片节点自身（renderEffect 换源补画），不再触发预览 Dynamic 重建闪动
+			SourceFunc: func() core.ImageSource {
+				return core.ImageSource{Data: p.imageData(*it)}
+			},
 			ResizeMode: core.Contain,
 			// StyleFunc 跟踪读 panelNowH：面板高度变化只重算图片显示尺寸（restyle）不重建预览列
 			StyleFunc: func() core.Style {
