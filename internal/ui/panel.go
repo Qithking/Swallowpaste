@@ -81,7 +81,12 @@ func (p *PopupState) showAligned() {
 	anchor := fallbackAnchorBounds(p.cx.Env().Displays())
 	place := core.PlaceBottom
 	if p.tray != nil {
-		if b, ok := p.tray.ClickBounds(); ok {
+		b, ok := p.tray.ClickBounds()
+		if !ok {
+			// 热键打开从无点击、ClickBounds 空（nsgo 仅真实点击后上报）：直查状态栏按钮窗口，面板跟随图标落屏
+			b, ok = panelTrayFallbackBounds()
+		}
+		if ok {
 			p.setAlignRight(b)
 			panelW, extend := p.panelMetrics()
 			displays := p.cx.Env().Displays()
@@ -96,10 +101,7 @@ func (p *PopupState) showAligned() {
 	if p.expandTop != nil {
 		p.expandTop.Set(place == core.PlaceTop)
 	}
-	// 纵向贴边语义下留白会把卡片推开，锚点同量外移抵消；横向居中自动抵消不补（见 shadowAnchorAdjust）
-	if p.panelEdgeShadow() {
-		anchor = shadowAnchorAdjust(anchor, place)
-	}
+	// 贴附边零留白（见 shadowPadStyle）：卡片已紧贴锚点，不做纵向锚点补偿——旧 ±pad 外推会把锚点心点顶出屏幕缘，nsgo placePanel 按心点选屏失败，双屏下面板被钳回主屏。
 	// 预算在显示前生效：首帧缩略图解码即按收紧后的上限记账，测试环境无面板亦可断言
 	p.cx.SetImageCacheLimit(platformImageCacheShownBytes)
 	if p.panel == nil {
@@ -112,18 +114,21 @@ func (p *PopupState) showAligned() {
 	}
 	// 面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取句柄
 	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
-	// 窗口级材质的圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次
+	// 窗口圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失，故显示后连续补设若干次
 	p.ensurePanelWindowShape(0)
 }
 
-// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，早于该时刻设置的圆角落在旧 layer 上被丢弃，故按帧连续补设若干次（AfterFunc(0) 为下一帧）。
+// panelShapeApply 平台窗口形状补设的可注入接缝，返回补设是否已生效（读回验证，供 ensure 环决定续排或停止）。
+var panelShapeApply = applyPanelWindowShape
+
+// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，早于该时刻设置的圆角落在旧 layer 上被丢弃，故按帧连续补设（AfterFunc(0) 为下一帧）。
+// 平台实现读回验证生效才停：首开窗口构建/重建可能晚于旧版固定 13 帧窗口，句柄未回填时也不得终止链条，否则内容圆角裁剪缺失残留到下次打开。
 func (p *PopupState) ensurePanelWindowShape(attempt int) {
-	if p.nativeWindow == 0 {
+	if p.nativeWindow != 0 && panelShapeApply(p.nativeWindow) {
 		return
 	}
-	applyPanelWindowShape(p.nativeWindow)
-	if attempt < 12 {
-		p.cx.AfterFunc(0, func() { p.ensurePanelWindowShape(attempt + 1) })
+	if attempt < panelShapeMaxAttempts {
+		p.cx.AfterFunc(panelShapeRetryDelay, func() { p.ensurePanelWindowShape(attempt + 1) })
 	}
 }
 
@@ -182,15 +187,14 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 	return float64(p.s.PopupWidth), 0
 }
 
-// shadowAnchorAdjust 纵向锚点补偿：FitContent 保贴附边，留白把卡片推开 pad 需沿贴附边同量外移锚点；横向面板在锚点内居中，窗口加宽对称外扩自抵消不补。
-func shadowAnchorAdjust(a core.Bounds, place core.Placement) core.Bounds {
-	pad := core.Points(panelShadowPad)
-	if place == core.PlaceTop {
-		a.Origin.Y += pad
-	} else {
-		a.Origin.Y -= pad
+// shadowPadStyle 阴影留白样式：跟踪 expandTop，贴附边留白清零——贴附边阴影本被菜单栏/任务栏遮挡，留白却把卡片推开图标；其余三边留 panelShadowPad 供自绘阴影扩散（远层 offset8+blur18=26 不越 28）。
+func (p *PopupState) shadowPadStyle() core.Style {
+	top, bottom := core.Points(0), core.Points(panelShadowPad)
+	if p.expandTop != nil && p.expandTop.Get() {
+		top, bottom = bottom, top
 	}
-	return a
+	pad := core.Points(panelShadowPad)
+	return core.Style{Direction: core.Column, Padding: core.Edges{Top: top, Right: pad, Bottom: bottom, Left: pad}}
 }
 
 func (p *PopupState) togglePreview() {

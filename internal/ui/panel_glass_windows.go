@@ -30,6 +30,9 @@ func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 	return core.BackdropUltraThin, nil
 }
 
+// panelGlassEffect：Windows 无 Liquid Glass。
+func panelGlassEffect() core.GlassEffect { return core.GlassNone }
+
 // 面板窗口级材质：22H2+ 用 DWM Acrylic 真模糊桌面，更早版本 DWM 无此能力（nsgo 会让窗口保持不透明）故退回无材质；材质必须在面板创建时指定——带 backdrop 的窗口需 DirectComposition 与只在创建时定下的 WS_EX_NOREDIRECTIONBITMAP，之后再补也无法变透明。
 func panelWindowMaterial() core.WindowMaterial {
 	if panelHasAcrylic() {
@@ -52,13 +55,14 @@ func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle {
 	return 0
 }
 
-// applyPanelWindowShape 补 DWMWCP_ROUND 让 DWM 圆角裁剪窗口（含 Acrylic 背景）：nsgo 对无边框窗口不设圆角（默认在隐藏标题栏后不圆角），Acrylic 铺满矩形会露出直角。
-func applyPanelWindowShape(h panelWindowHandle) {
+// applyPanelWindowShape 补 DWMWCP_ROUND 让 DWM 圆角裁剪窗口（含 Acrylic 背景）：nsgo 对无边框窗口不设圆角（默认在隐藏标题栏后不圆角），Acrylic 铺满矩形会露出直角；返回 DWM 调用是否成功。
+func applyPanelWindowShape(h panelWindowHandle) bool {
 	if h == 0 {
-		return
+		return false
 	}
 	var pref uint32 = dwmCornerRound
-	procDwmSetWindowAttribute.Call(h, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
+	r, _, _ := procDwmSetWindowAttribute.Call(h, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
+	return r == 0
 }
 
 // 衬底 alpha 平台系数各版本统一 1.0，透明度完全跟随用户设置：曾有 1.4 放大系数，但设置值 ≥0.72 时乘后超过 1 被钳制成完全不透明，吞噬了设置空间。
@@ -68,6 +72,9 @@ func panelTintScale() float32 { return 1.0 }
 func panelHasAcrylic() bool {
 	return windowsBuild() >= dwmBackdropBuild
 }
+
+// panelTrayFallbackBounds：Shell_NotifyIcon 无图标矩形查询接口，热键打开沿用角落兜底锚点。
+func panelTrayFallbackBounds() (core.Bounds, bool) { return core.Bounds{}, false }
 
 // panelHasEdgeShadow：Win11 22H2+ 由 Acrylic 材质自带边界感；更早版本纯半透明衬底与背景难区分，四边加阴影。
 func panelHasEdgeShadow() bool { return !panelHasAcrylic() }

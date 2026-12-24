@@ -519,6 +519,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 				Background:       p.panelTint(),
 				BackdropMaterial: glassMaterial,
 				BackdropFilters:  glassFilters,
+				GlassEffect:      panelGlassEffect(),
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH/appearanceSig——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑，P7-8.1：外观变化只 restyle）
 			StyleFunc: p.rootStyleFunc,
@@ -529,14 +530,15 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 		if !p.panelEdgeShadow() {
 			return card
 		}
-		// 无磨砂材质：卡片外让出透明边距画双层外阴影（近层定形、远层扩散），区分面板与桌面边界
+		// 自绘双层外阴影：offset=blur 使顶部零扩散（贴附边不露阴影），浓度向下汇聚
 		card.Style.Shadows = []core.BoxShadow{
-			{Offset: core.Point{Y: 2}, Blur: 4, Color: core.RGBA(0x000000, 0.30)},
-			{Offset: core.Point{Y: 5}, Blur: 12, Color: core.RGBA(0x000000, 0.25)},
+			{Offset: core.Point{Y: 9}, Blur: 9, Color: core.RGBA(0x000000, 0.35)},
+			{Offset: core.Point{Y: 14}, Blur: 14, Color: core.RGBA(0x000000, 0.30)},
 		}
 		return core.View{
-			Style:    core.Style{Direction: core.Column, Padding: core.Symmetric(panelShadowPad, panelShadowPad)},
-			Children: []core.Node{card},
+			Style:     core.Style{Direction: core.Column, Padding: core.Symmetric(panelShadowPad, panelShadowPad)},
+			StyleFunc: p.shadowPadStyle,
+			Children:  []core.Node{card},
 		}
 	})
 }

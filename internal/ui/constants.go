@@ -12,8 +12,14 @@ const panelMinH = 240
 // panelMaxH 面板最大高度（pt）：宽松上限，超出时由内容区滚动；OpenPanel 高度上限在其基础上另加阴影留白。
 const panelMaxH = 1000
 
-// panelShadowPad 无材质面板卡片外的透明阴影留白（pt）：需覆盖远层阴影扩散尾部（offset 5 + blur 12）。
-const panelShadowPad = 20
+// panelShadowPad 无材质面板卡片外的透明阴影留白（pt）：需覆盖远层阴影扩散尾部（offset 8 + blur 18）。
+const panelShadowPad = 28
+
+// 圆角补设环窗口：16ms≈帧距、120 次≈2s，覆盖首开窗口构建与 backing layer 重建的慢速设备长尾。
+const (
+	panelShapeRetryDelay  = 16 * time.Millisecond
+	panelShapeMaxAttempts = 120
+)
 
 // skipNextPollWindow 「点击复制自写内容」的跳过窗口：1 秒覆盖写入到系统通知的传播延迟，窗口内首次变化视为自写跳过，超窗自动失效避免吞掉外部复制。
 const skipNextPollWindow = time.Second

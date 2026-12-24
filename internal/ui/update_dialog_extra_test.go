@@ -144,10 +144,10 @@ func TestStartDownloadGuards(t *testing.T) {
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Post(func() {
-		st.startDownload()                       // 无 dialog
-		st.updater = &updater.Updater{}          // 有 updater 无 Downloader
+		st.startDownload()              // 无 dialog
+		st.updater = &updater.Updater{} // 有 updater 无 Downloader
 		st.ensureUpdateDialog(releaseFixture())
-		st.startDownload()                       // Downloader 为 nil
+		st.startDownload() // Downloader 为 nil
 	})
 	app.Settle()
 	if st.update.dialog.phase.Get() != phaseIdle {

@@ -205,7 +205,7 @@ func TestShiftDownExtendsKeyboard(t *testing.T) {
 		})
 		st.s.ShowFooter = false
 		st.selector.SetCursor(st.firstItemID()) // 等价面板打开时的光标置顶
-		st.bindKeys(cx)                          // 等价 NewPopupPanel 的快捷键注册（真实路径 bindKeys 只在建面板时执行）
+		st.bindKeys(cx)                         // 等价 NewPopupPanel 的快捷键注册（真实路径 bindKeys 只在建面板时执行）
 		return st.buildContent(cx)
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Resize(800, 600)

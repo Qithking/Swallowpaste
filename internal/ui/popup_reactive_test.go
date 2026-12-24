@@ -116,7 +116,7 @@ func TestPreviewToggleReacts(t *testing.T) {
 		st := newTestPopupState(cx, []history.Item{testItem(1, "预览条目")})
 		st.s.ShowFooter = false
 		return st.buildContent(cx)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	if app.Exists("id:previewPanel") {
 		t.Fatal("初始不应显示预览面板")
@@ -973,7 +973,7 @@ func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
 		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		st.s.ShowFooter = false
 		return st.buildContent(c)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	app.Post(func() {
 		st.panelNowH.Set(500)
@@ -1302,14 +1302,15 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 func TestPanelHChangeKeepsContentWidth(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		st = newTestPopupState(cx, []history.Item{
-			testItem(1, "第一条甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲"),
-			testItem(2, "第二条乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙"),
-			testItem(3, "第三条丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙"),
-		})
+		// 条目量足够撑高（天然高 >600），卡片高度才会被 MaxHeight=panelH 夹住随动
+		items := make([]history.Item, 0, 30)
+		for i := range 30 {
+			items = append(items, testItem(int64(i+1), "内容条目填充项，编号"))
+		}
+		st = newTestPopupState(cx, items)
 		st.s.ShowFooter = false
 		return st.buildContent(cx)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	main := app.Find("id:mainColumn")
 	if main == nil {
@@ -2383,5 +2384,55 @@ func TestPanelChurnWithSignalsNoPanic(t *testing.T) {
 	app.Settle()
 	if st.preview.Get() {
 		t.Fatal("风暴后重开预览应收起")
+	}
+}
+
+// TestPanelShapeSurvivesLateHandle 复现「应用初始时主界面外有直角面板包裹，重开恢复正常」：首开瞬间 nativeWindow 未回填/材质 layer 未建立时，补设环不得终止，须在句柄与 layer 就绪后把圆角真正补上。
+func TestPanelShapeSurvivesLateHandle(t *testing.T) {
+	var st *PopupState
+	orig := panelShapeApply
+	applied := 0
+	panelShapeApply = func(h panelWindowHandle) bool {
+		if h == 0 {
+			return false
+		}
+		applied++
+		return true
+	}
+	t.Cleanup(func() { panelShapeApply = orig })
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	st.nativeWindow = 0
+	app.Post(func() { st.ensurePanelWindowShape(0) }) // 首开：句柄未就绪
+	app.Advance(time.Millisecond)
+	app.Settle()
+	app.Post(func() { st.nativeWindow = panelWindowHandle(1) }) // 句柄稍后才回填
+	app.Advance(6 * panelShapeRetryDelay)
+	app.Settle()
+
+	if applied == 0 {
+		t.Fatalf("句柄迟到后补设环已终止，圆角永远不会被补上（直角包裹残留根因）")
+	}
+}
+
+// TestPanelFitsShortContent 验证 FitContent 语义假设：内容（单行历史）远小于 panelH 时，面板根测量高应收敛到内容高而非撑满 panelH——若 harness 仍给出 panelH 全高，则「窗口比卡片大一圈、材质铺满直角」假设不成立，需转向实机层排查。
+func TestPanelFitsShortContent(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "仅一条")})
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	root := app.Find("id:mainColumn")
+	if root == nil {
+		t.Fatal("未找到面板主列")
+	}
+	t.Logf("mainColumn frame=%+v panelH=%v", root.Frame, st.panelH.Get())
+	if h := float64(root.Frame.Size.Height); h > float64(st.panelH.Get()) || h == 0 {
+		t.Fatalf("主列内容高应收敛于 (0, panelH]：实测 %v panelH %v", h, st.panelH.Get())
 	}
 }
