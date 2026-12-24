@@ -188,11 +188,15 @@ func TestWarmPNGFailureMarksNegativeCache(t *testing.T) {
 	}
 }
 
-// TestEnsureTableStartsBackgroundBuildWhenCacheEmpty 持久化表为空（{}）时启动后台构建：ensureTable 立即返回 nil，完成后触发就绪回调；fillTable 结果取决于当前平台 buildScanTable（macOS 返回 nil），这里只验证"启动-回调"语义。
+// TestEnsureTableStartsBackgroundBuildWhenCacheEmpty 持久化表为空（{}）时启动后台构建：ensureTable 立即返回 nil，完成后触发就绪回调；构建入口注入固定表，只验「启动-回调」语义（真实扫描逐应用起 plutil，耗时取决于本机应用清单）。
 func TestEnsureTableStartsBackgroundBuildWhenCacheEmpty(t *testing.T) {
 	isolateCacheDir(t)
 	resetTableForTest()
 	t.Cleanup(resetTableForTest)
+
+	prevBuild := scanBuild
+	scanBuild = func() map[string]string { return map[string]string{"com.test.app": "/tmp/test.app"} }
+	t.Cleanup(func() { scanBuild = prevBuild })
 
 	p := tableCachePath()
 	if p == "" {
@@ -215,6 +219,9 @@ func TestEnsureTableStartsBackgroundBuildWhenCacheEmpty(t *testing.T) {
 	case <-ready:
 	case <-time.After(60 * time.Second):
 		t.Fatal("等待后台构建就绪回调超时")
+	}
+	if got := ensureTable(); got["com.test.app"] != "/tmp/test.app" {
+		t.Fatalf("构建完成后再取应命中注入表，got %v", got)
 	}
 }
 

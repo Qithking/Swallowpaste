@@ -1,4 +1,4 @@
-// image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、PNG 优先于 TIFF、不支持格式跳过；全部用内存构造的图片字节，不依赖系统剪贴板。
+// image.go 图片归一化测试：PNG 提取（TIFF 转 PNG）、超尺寸降采样、透明像素打白底、预乘解码不偏色、PNG 优先于 TIFF、不支持格式跳过；全部用内存构造的图片字节，不依赖系统剪贴板。
 package clipboard
 
 import (
@@ -173,6 +173,41 @@ func TestExtractImagePrefersPNGOverTIFF(t *testing.T) {
 	if cfg.Width != 10 {
 		t.Errorf("expected PNG (10px wide) preferred over TIFF, got %dpx", cfg.Width)
 	}
+}
+
+// TestNormalizeImagePremultipliedSourceKeepsColor 平台解码器给出预乘 RGBA，半透明像素合白底后须按直值上色；把预乘值误当直值会让红通道明显变暗。
+func TestNormalizeImagePremultipliedSourceKeepsColor(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			src.Set(x, y, color.NRGBA{R: 255, A: 128})
+		}
+	}
+	stored, w, h, err := normalizeImage(encodePNG(t, src))
+	if err != nil {
+		t.Fatalf("normalizeImage: %v", err)
+	}
+	if w != 4 || h != 4 {
+		t.Errorf("最终尺寸 %dx%d, want 4x4", w, h)
+	}
+	r, g, b, a := decodeStoredPNG(t, stored).At(0, 0).RGBA()
+	if a != 0xffff {
+		t.Errorf("alpha = %x, want 不透明", a)
+	}
+	// draw.Over 16 位精度：255·(128/255) + 255·(127/255) = ffff；误用预乘值则为 8080
+	if r != 0xffff || g != 0x7f7f || b != 0x7f7f {
+		t.Fatalf("合白底颜色 = (%x,%x,%x), want (ffff,7f7f,7f7f)", r, g, b)
+	}
+}
+
+// decodeStoredPNG 解码入库 PNG 返回图像。
+func decodeStoredPNG(t *testing.T, stored []byte) image.Image {
+	t.Helper()
+	img, err := png.Decode(bytes.NewReader(stored))
+	if err != nil {
+		t.Fatalf("decode 入库 PNG: %v", err)
+	}
+	return img
 }
 
 // TestFlattenWhiteOpaqueShortCircuit r100 H3：全不透明输入零拷贝短路（返回原对象），含透明像素的输入仍合成白底且结果不透明。

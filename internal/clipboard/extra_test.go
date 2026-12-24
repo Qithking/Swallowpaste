@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"path/filepath"
 	"runtime"
@@ -236,13 +237,53 @@ func TestNormalizeImageGuards(t *testing.T) {
 	if _, _, _, err := normalizeImage([]byte("not-an-image")); err == nil {
 		t.Fatal("非法图片字节应解码失败")
 	}
-	// 超过 maxDecodeDim 的尺寸守卫：DecodeConfig 成功后直接拒绝，不解码全图
+	// 像素预算守卫：平台解码器在探尺寸阶段即拒绝，不产出全图
 	if _, _, _, err := normalizeImage(pngHeaderOnly(9000, 9000)); err == nil {
 		t.Fatal("超大图片应被拒绝入库")
 	}
-	// 正常小图可归一化
-	small := pngHeaderOnly(8, 8)
-	_ = small // 无 IDAT 时 Decode 会失败，仅用于守卫路径对比；正常路径由 image_test 覆盖
+}
+
+// TestDecodeImageGoGuards 覆盖平台解码器不覆盖该格式时的 Go 回退路径（darwin 主路径走原生解码，此处直接调用回退函数）。
+func TestDecodeImageGoGuards(t *testing.T) {
+	if _, err := decodeImageGo([]byte("not-an-image")); err == nil {
+		t.Fatal("非法图片字节应解码失败")
+	}
+	if _, err := decodeImageGo(pngHeaderOnly(9000, 9000)); err == nil {
+		t.Fatal("超过尺寸上限应被拒绝")
+	}
+	if _, err := decodeImageGo(encodePNG(t, makeImg(1024, 512))); err != nil {
+		t.Fatalf("正常图应可 Go 解码: %v", err)
+	}
+}
+
+// TestDecodeImageGoRejectsLongEdge 回退路径的逐边闸门：9000×100 乘积仅 9×10⁵ 像素（低于像素预算）却全尺寸解码，长边超 maxDecodeDim 必须拒。
+func TestDecodeImageGoRejectsLongEdge(t *testing.T) {
+	if _, err := decodeImageGo(encodePNG(t, makeImg(9000, 100))); err == nil {
+		t.Fatal("长边超过 maxDecodeDim 的图在回退路径应被拒绝")
+	}
+	if _, err := decodeImageGo(encodePNG(t, makeImg(8192, 100))); err != nil {
+		t.Fatalf("未超闸门的图应放行: %v", err)
+	}
+}
+
+// TestDecodeUnsupportedGate 回退路由判据：darwin 主路径不走回退，直接钉住「该回退的回退、不该回退的不回退」。
+func TestDecodeUnsupportedGate(t *testing.T) {
+	if !decodeUnsupported(fmt.Errorf("%w: %w", core.ImageDecode, core.ErrImageDecodeUnsupported)) {
+		t.Fatal("平台不支持该格式时应回退 Go 解码器")
+	}
+	if !decodeUnsupported(fmt.Errorf("raster: %w", errors.ErrUnsupported)) {
+		t.Fatal("裸 ErrUnsupported 亦应回退（与 nsgo 自身判据一致）")
+	}
+	for _, err := range []error{
+		nil,
+		errors.New("bogus image data"),
+		errors.New("apple: unsupported image data"),
+		fmt.Errorf("%w: %w", core.ImageDecode, core.ErrImageTooLarge),
+	} {
+		if decodeUnsupported(err) {
+			t.Errorf("%v 不应触发回退", err)
+		}
+	}
 }
 
 func TestResolveFileReferencePathCachedAliasStable(t *testing.T) {

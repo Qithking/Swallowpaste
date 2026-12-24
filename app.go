@@ -61,7 +61,7 @@ func main() {
 	}()
 	// GC 目标压半换更低常驻内存（托盘应用 CPU 富余）；HideDock 等价 LSUIElement，纯托盘不占 Dock
 	debug.SetGCPercent(50)
-	// 软上限只作无界累积的护栏（稳态回收由上面的 GCPercent 负责），取值需高于 8192² 图入库的瞬时解码峰值，否则会诱发 GC 抖动
+	// 软上限只作无界累积的护栏（稳态回收由上面的 GCPercent 负责）：主路径经平台解码器缩放无全尺寸峰值，但 Go 回退路径全尺寸解 8192² TIFF 需 256MiB 再叠 PNG 缓冲，取值须高于该峰值否则诱发 GC 抖动
 	debug.SetMemoryLimit(512 << 20)
 	nsgo.Run(func(cx *core.Scope) {
 		s := settings.Load()

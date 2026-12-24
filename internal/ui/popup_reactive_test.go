@@ -1768,9 +1768,10 @@ func TestMarkCopiedLightUpdate(t *testing.T) {
 		t.Fatalf("复制次数应加一: %d", got[0].CopyCount)
 	}
 
-	// copy_count：切换模式后复制甲（cc→2）→ 内存重排（甲乙同次数，UpdatedAt 兜底甲在前）
+	// copy_count：切换模式后连点甲两次（cc=3 > 乙的 2）→ 内存重排把甲提到段头；不用同值靠 UpdatedAt 兜底，Touch 取毫秒，同毫秒并列时顺序不确定
 	app.Post(func() {
 		st.s.SortBy = "copy_count"
+		st.markCopied(got[2].ID)
 		st.markCopied(got[2].ID)
 	})
 	app.Settle()
