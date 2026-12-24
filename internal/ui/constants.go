@@ -21,8 +21,14 @@ const skipNextPollWindow = time.Second
 // batchHintDuration 批量复制提示文字持续时间：1.2 秒平衡「用户能读完」与「不阻塞后续操作」。
 const batchHintDuration = 1200 * time.Millisecond
 
-// imageCacheMax 图片二进制 LRU 缓存条目数上限：64 条覆盖一屏典型用量，单条约 10-50KB，峰值内存约 3MB 可接受。
+// imageCacheMax 图片二进制 LRU 条目数上限：64 条覆盖一屏典型用量。
 const imageCacheMax = 64
+
+// imageCacheByteBudget Go 侧原始 PNG 字节的缓存预算（与 imageCacheMax 同由 lru.Cache 单点淘汰）：单条 512px PNG 实测约 100-300KB，大图时字节先到顶，小图（<96KB/条）时条数先到顶。
+const imageCacheByteBudget int64 = 6 << 20
+
+// platformImageCacheShownBytes nsgo 平台侧图片缓存预算（encoded 按源字节、Linux 解码与 shader texture 按 4 字节/像素计，仅计未显示条目）：默认 32MiB 对托盘常驻偏大，8MiB 足以覆盖一屏缩略图与预览列。
+const platformImageCacheShownBytes int64 = 8 << 20
 
 // previewChromeH 预览列固定占高估算（pt）：内边距+间距+工具栏+底部元数据合计约 150，图片可用高 = 面板内容高 − 该值，预览布局变化时需同步更新。
 const previewChromeH = 150

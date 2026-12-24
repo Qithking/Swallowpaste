@@ -190,3 +190,55 @@ func TestManyKeys(t *testing.T) {
 		t.Fatalf("最近写入的键必须可读，got (%d, %v)", v, ok)
 	}
 }
+
+// TestWeightedByteEviction 验证字节预算与条数上限同由 Cache 单点执行：任一超限都同步回落字节计数，不留记账漂移。
+func TestWeightedByteEviction(t *testing.T) {
+	c := NewWeighted[int64, []byte](5, 100, func(b []byte) int64 { return int64(len(b)) })
+	for i := int64(1); i <= 3; i++ {
+		c.Put(i, make([]byte, 40))
+	}
+	// 120 > 100：仅按字节淘汰最旧的键 1，条数上限 5 尚未触发
+	if c.Len() != 2 || c.Bytes() != 80 {
+		t.Fatalf("字节淘汰后 Len=%d Bytes=%d, want 2/80", c.Len(), c.Bytes())
+	}
+	if _, ok := c.Get(1); ok {
+		t.Error("超出字节预算的最旧条目应被淘汰")
+	}
+	if _, ok := c.Get(3); !ok {
+		t.Error("最近写入条目应保留")
+	}
+
+	// 同键覆盖写按新旧差值回退字节
+	c.Put(3, make([]byte, 10))
+	if c.Len() != 2 || c.Bytes() != 50 {
+		t.Fatalf("覆盖写后 Len=%d Bytes=%d, want 2/50", c.Len(), c.Bytes())
+	}
+
+	c.Reset()
+	if c.Bytes() != 0 || c.Len() != 0 {
+		t.Errorf("Reset 后 Bytes=%d Len=%d, want 0/0", c.Bytes(), c.Len())
+	}
+}
+
+// TestWeightedOversizeRetained 验证单条超预算时只保留该条、不自排空，避免调用方误判为命中而反复回源。
+func TestWeightedOversizeRetained(t *testing.T) {
+	c := NewWeighted[int64, []byte](5, 100, func(b []byte) int64 { return int64(len(b)) })
+	c.Put(9, make([]byte, 300))
+	if c.Len() != 1 || c.Bytes() != 300 {
+		t.Fatalf("超预算单条应独占缓存，got Len=%d Bytes=%d", c.Len(), c.Bytes())
+	}
+	if _, ok := c.Get(9); !ok {
+		t.Error("刚写入的条目不应被字节预算挤掉")
+	}
+}
+
+// TestNewKeepsCountOnly 验证未启用字节预算的既有构造行为不变（Bytes 恒 0，仅按条数淘汰）。
+func TestNewKeepsCountOnly(t *testing.T) {
+	c := New[int, int](2)
+	for i := 1; i <= 5; i++ {
+		c.Put(i, i)
+	}
+	if c.Len() != 2 || c.Bytes() != 0 {
+		t.Errorf("New 构造后 Len=%d Bytes=%d, want 2/0", c.Len(), c.Bytes())
+	}
+}

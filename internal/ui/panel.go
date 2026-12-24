@@ -100,6 +100,8 @@ func (p *PopupState) showAligned() {
 	if p.panelEdgeShadow() {
 		anchor = shadowAnchorAdjust(anchor, place)
 	}
+	// 预算在显示前生效：首帧缩略图解码即按收紧后的上限记账，测试环境无面板亦可断言
+	p.cx.SetImageCacheLimit(platformImageCacheShownBytes)
 	if p.panel == nil {
 		return // 测试环境无面板：只算对齐方向，不做显示/移动
 	}
@@ -108,7 +110,6 @@ func (p *PopupState) showAligned() {
 	} else {
 		_ = p.panel.ShowAt(anchor, place)
 	}
-	p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
 	// 面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取句柄
 	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
 	// 窗口级材质的圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失（材质露直角），故显示后连续补设若干次
@@ -248,7 +249,7 @@ func (p *PopupState) watchShown() core.Node {
 		visible := p.panel != nil && p.panel.Visible()
 		if visible && !p.shownFired {
 			p.shownFired = true
-			p.cx.SetImageCacheLimit(core.DefaultImageCacheLimit)
+			p.cx.SetImageCacheLimit(platformImageCacheShownBytes)
 			cx.AfterFunc(0, func() { p.onPanelShown(cx) })
 		} else if !visible {
 			if p.shownFired {

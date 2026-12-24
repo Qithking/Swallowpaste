@@ -1,5 +1,5 @@
 # PC 全端发布工作流：推送 v* tag 触发（macOS dmg / Windows / Linux），手动触发仅构建不发布。
-# 工具链：Go（go.mod 锁定版本）+ nsgo CLI（固定 v0.5.0，go install 三平台统一安装）。
+# 工具链：Go（go.mod 锁定版本）+ nsgo CLI（固定 v0.7.0，与 go.mod 的 nsgo 库版本同源，go install 三平台统一安装）。
 # 产物口径（nsgo build，版本号取 tag 去掉 v 前缀）：
 #   macOS    dist/releases/swallowpaste-{v}-macos-universal.dmg（universal 双架构）
 #   Windows  dist/swallowpaste-{v}-windows-{x64,arm64}-setup.exe（NSIS 标准向导安装器）+ sha256
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NSGO_VERSION: v0.5.0
+  NSGO_VERSION: v0.7.0
   # 去除二进制内嵌的构建路径信息，进一步减小体积
   GOFLAGS: -trimpath
 
