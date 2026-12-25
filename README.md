@@ -95,11 +95,11 @@ macOS 使用 ⌘/⌥，Windows/Linux 对应 Ctrl/Alt。
 
 ## 开发与构建
 
-环境要求：Go（版本以 [go.mod](go.mod) 为准）+ nsgo CLI v0.5.0（CI 固定版本）。
+环境要求：Go（版本以 [go.mod](go.mod) 为准）+ nsgo CLI v0.7.0（CI 固定版本，与 go.mod 的 nsgo 库版本同源）。
 
 ```bash
 # 安装 nsgo CLI
-go install github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0
+go install github.com/nsgo-dev/nsgo/cmd/nsgo@v0.7.0
 
 # 开发模式运行（热重载）
 nsgo dev
@@ -128,7 +128,7 @@ nsgo build -skip-installers linux -target linux_x64,linux_arm64          # Linux
 Swallowpaste/
 ├── app.go / app_test.go      # 程序入口 main：装配托盘、全局快捷键、面板窗口、开机自启、启动剪贴板采集
 ├── nsgo.yaml                 # NSGo 应用配置：bundle id、版本号、应用图标、构建目标
-├── go.mod                    # Go 模块与依赖（nsgo v0.6.0、modernc.org/sqlite 等）
+├── go.mod                    # Go 模块与依赖（nsgo v0.7.0、modernc.org/sqlite 等）
 ├── release.sh                # 发布脚本：交互菜单（提交推送 / 发版 / 构建 dmg / 本地 Windows 安装器等）
 ├── assets/                   # 应用图标（icns/png/ico）与托盘图标（明暗两套）素材
 ├── docs/                     # UI 交互规范（Maccy_UI交互文档.md）与工程文档（_工程现状 / _待办与改进路线）

@@ -9,7 +9,7 @@ import (
 	"github.com/thking/swallowpaste/internal/lru"
 )
 
-// imageCache 线程安全的图片二进制 LRU 缓存（内部复用 lru.Cache）：failed 防止失败条目重复查询，gen 代数使 Clear 之后才完成的后台加载不再入缓存（r100 H1 幽灵驻留），inflight 登记进行中加载以去重并发请求（r100 M2）。
+// imageCache 线程安全的图片二进制 LRU 缓存（字节预算由 lru.Cache 单点执行）：failed 防止失败条目重复查询，gen 代数使 Clear 之后才完成的后台加载不再入缓存（r100 H1 幽灵驻留），inflight 登记进行中加载以去重并发请求（r100 M2）。
 type imageCache struct {
 	mu       sync.Mutex
 	cache    *lru.Cache[int64, []byte]
@@ -20,7 +20,7 @@ type imageCache struct {
 
 func newImageCache(max int) *imageCache {
 	return &imageCache{
-		cache:    lru.New[int64, []byte](max),
+		cache:    lru.NewWeighted[int64, []byte](max, imageCacheByteBudget, func(b []byte) int64 { return int64(len(b)) }),
 		failed:   make(map[int64]struct{}),
 		inflight: make(map[int64]chan struct{}),
 	}

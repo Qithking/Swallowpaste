@@ -45,7 +45,9 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		preview:       core.NewSignal(cx, false),
 		previewReveal: core.NewSignal(cx, false), // 生产在 NewPopupPanel 创建；测试态显式建立（preview.go 懒初始化已删）
 		alignRight:    core.NewSignal(cx, false),
+		panelSig:      core.NewSignal[*core.Window](cx, nil),                                             // watchShown 跟踪读：测试接线面板后须 Set 才会走真实显隐复位链
 		menuRow:       core.NewSignal(cx, int64(-1)),                                                     // 右键菜单保持行高亮信号（生产在 NewPopupPanel 创建）
+		timelineHover: core.NewSignal(cx, int64(-1)),                                                     // 时间轴行悬停 ID（生产在 NewPopupPanel 创建）
 		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
 		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
 		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)}, // imageData 跟踪读取（懒加载）
@@ -115,7 +117,7 @@ func TestPreviewToggleReacts(t *testing.T) {
 		st := newTestPopupState(cx, []history.Item{testItem(1, "预览条目")})
 		st.s.ShowFooter = false
 		return st.buildContent(cx)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	if app.Exists("id:previewPanel") {
 		t.Fatal("初始不应显示预览面板")
@@ -972,7 +974,7 @@ func TestPanelNowHChangeKeepsPreviewNodes(t *testing.T) {
 		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存（测试环境无 store，避免 imageData 懒加载取图）
 		st.s.ShowFooter = false
 		return st.buildContent(c)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	app.Post(func() {
 		st.panelNowH.Set(500)
@@ -1301,14 +1303,15 @@ func TestResizeHandleFollowsExpandDirection(t *testing.T) {
 func TestPanelHChangeKeepsContentWidth(t *testing.T) {
 	var st *PopupState
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		st = newTestPopupState(cx, []history.Item{
-			testItem(1, "第一条甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲"),
-			testItem(2, "第二条乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙乙"),
-			testItem(3, "第三条丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙丙"),
-		})
+		// 条目量足够撑高（天然高 >600），卡片高度才会被 MaxHeight=panelH 夹住随动
+		items := make([]history.Item, 0, 30)
+		for i := range 30 {
+			items = append(items, testItem(int64(i+1), "内容条目填充项，编号"))
+		}
+		st = newTestPopupState(cx, items)
 		st.s.ShowFooter = false
 		return st.buildContent(cx)
-	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}), nsgotest.Size(1000, 900))
 
 	main := app.Find("id:mainColumn")
 	if main == nil {
@@ -1768,9 +1771,10 @@ func TestMarkCopiedLightUpdate(t *testing.T) {
 		t.Fatalf("复制次数应加一: %d", got[0].CopyCount)
 	}
 
-	// copy_count：切换模式后复制甲（cc→2）→ 内存重排（甲乙同次数，UpdatedAt 兜底甲在前）
+	// copy_count：切换模式后连点甲两次（cc=3 > 乙的 2）→ 内存重排把甲提到段头；不用同值靠 UpdatedAt 兜底，Touch 取毫秒，同毫秒并列时顺序不确定
 	app.Post(func() {
 		st.s.SortBy = "copy_count"
+		st.markCopied(got[2].ID)
 		st.markCopied(got[2].ID)
 	})
 	app.Settle()
@@ -2216,5 +2220,220 @@ func TestHideCleanupKeepsMenuRowWhenPanelVisible(t *testing.T) {
 	app.Settle()
 	if st.menuRow.Get() != -1 {
 		t.Fatalf("面板隐藏后 hideCleanup 应复位 menuRow，got %d", st.menuRow.Get())
+	}
+}
+
+// TestPreviewImageBumpKeepsNodes 验证：image.bump 与图标信号到账时预览大图节点不重建（NodeID 不变）——构建期读取这些信号会让预览整列子树重建、图片视图销毁重挂，鼠标滑过图片行时预览大图闪动。
+func TestPreviewImageBumpKeepsNodes(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "截图.png", ImageW: 600, ImageH: 800},
+			testItem(2, "第二条乙"),
+		})
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t)) // 预热缓存，走 imageData 命中路径
+		st.s.ShowFooter = false
+		st.preview.Set(true)
+		st.selector.SetCursor(st.firstItemID())
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Resize(800, 600)
+	app.Settle()
+
+	before := app.Find("id:previewImage")
+	if before == nil {
+		t.Fatal("预览展开后应挂出大图节点（id:previewImage）")
+	}
+
+	// 图片懒加载/预载完成 bump：只允许 Image 节点就地换源，不允许重建子树
+	app.Post(func() { st.image.bump.Set(st.image.bump.Get() + 1) })
+	app.Settle()
+	after := app.Find("id:previewImage")
+	if after == nil || before.ID != after.ID {
+		t.Fatal("image.bump 到账重建了预览大图节点（闪动根因：构建期经 imageData 跟踪读 bump）")
+	}
+
+	// 图标表就绪/单应用图标加载完成：同理由图标节点自身吸收，不得波及预览大图
+	app.Post(func() {
+		st.iconReady.Set(true)
+		st.iconBump.Set(st.iconBump.Get() + 1)
+	})
+	app.Settle()
+	after = app.Find("id:previewImage")
+	if after == nil || before.ID != after.ID {
+		t.Fatal("图标信号到账重建了预览大图节点（闪动根因：sourceIcon 构建期无条件跟踪读图标信号）")
+	}
+}
+
+// TestIconBumpStormKeepsIconNode 验证：iconBump 每次到账但图标可用性结论未变时，占位图标节点不重挂（NodeID 不变）——图标节点若用 Dynamic 吸收信号，首启 warm 期每个 bump 会把全部可见图标节点反复销毁重挂，预览与列表闪动多次（用户主诉时机）。
+func TestIconBumpStormKeepsIconNode(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{{ID: 1, Kind: history.KindText, Preview: "甲", Text: "甲", SourceApp: "com.test.definitely-missing"}})
+		st.s.ShowAppIcons = true
+		return st.buildList(cx, core.NewMemoFunc(cx, func() []history.Item { return st.items.Get() }, nil))
+	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	before := app.Find("id:sourceIcon")
+	if before == nil {
+		t.Fatal("测试环境图标表未就绪，应挂出占位图标（id:sourceIcon）")
+	}
+
+	for i := 0; i < 3; i++ {
+		app.Post(func() { st.iconBump.Set(st.iconBump.Get() + 1) })
+		app.Settle()
+	}
+	after := app.Find("id:sourceIcon")
+	if after == nil {
+		t.Fatal("bump 后占位图标应仍存在")
+	}
+	if before.ID != after.ID {
+		t.Fatal("iconBump 到账重挂了结论未变的图标节点（图标 warm 风暴致多次闪动，应 Show 分支仅在翻转时重建）")
+	}
+}
+
+// TestPanelReopenCollapsesPreview 验证：预览展开中关闭面板再重开，预览必须收起（watchShown→onPanelShown/onPanelHidden 复位链生效）。
+func TestPanelReopenCollapsesPreview(t *testing.T) {
+	isolateUserConfigDir(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		st.s.ShowFooter = false
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "h.db"), 20)
+		t.Cleanup(func() { st.store.Close() })
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		st.panelSig.Set(st.panel) // 与生产 NewPopupPanel 同序：建窗后回填引用唤醒 watchShown
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+	if !st.preview.Get() {
+		t.Fatal("前置：预览应展开")
+	}
+
+	app.Post(func() { st.panel.Hide() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.panel.Show() })
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	if st.preview.Get() {
+		t.Fatal("隐藏→重开后预览应收起（复位链失效即用户主诉「重开面板预览没收起」）")
+	}
+}
+
+// TestPanelChurnWithSignalsNoPanic 复现用户「使用期间自动退出」：预览展开态下来回快速显隐面板叠加图片 bump/图标 bump/settingsSig 重建风暴，watchShown 复位链（含 AfterFunc(0) onPanelShown/onPanelHidden 与 FreeOSMemory）不得 panic 退出。
+func TestPanelChurnWithSignalsNoPanic(t *testing.T) {
+	isolateUserConfigDir(t)
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{
+			{ID: 1, Kind: history.KindImage, Preview: "图一", ImageW: 600, ImageH: 800, SourceApp: "com.test.definitely-missing"},
+			testItem(2, "乙"),
+		})
+		st.image.cache.put(st.image.cache.generation(), 1, pngFixture(t))
+		st.s.ShowFooter = false
+		st.s.ShowAppIcons = true
+		st.store = history.OpenStoreAt(filepath.Join(t.TempDir(), "h.db"), 20)
+		t.Cleanup(func() { st.store.Close() })
+		st.panel = cx.OpenWindow(core.WindowOptions{Title: "popup"}, func(c *core.Scope) core.Node {
+			return st.buildContent(c)
+		})
+		st.panelSig.Set(st.panel)
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	app.Advance(time.Millisecond)
+	app.Settle()
+
+	app.Post(func() { st.togglePreview() })
+	app.Settle()
+
+	for i := 0; i < 6; i++ {
+		app.Post(func() {
+			st.panel.Show()
+			st.image.bump.Set(st.image.bump.Get() + 1)
+			st.iconBump.Set(st.iconBump.Get() + 1)
+			st.settingsSig.Set(st.settingsSig.Get() + 1)
+		})
+		app.Advance(time.Millisecond)
+		app.Settle()
+		app.Post(func() {
+			st.panel.Hide()
+			st.image.bump.Set(st.image.bump.Get() + 1)
+			st.iconBump.Set(st.iconBump.Get() + 1)
+		})
+		app.Advance(time.Millisecond)
+		app.Settle()
+	}
+	// 末尾再开一次并静置：复位链在风暴后仍能正常跑完（d=0 timer 需两轮 Advance+Settle 泵送到账）
+	app.Post(func() { st.panel.Show() })
+	app.Advance(2 * time.Millisecond)
+	app.Settle()
+	app.Advance(2 * time.Millisecond)
+	app.Settle()
+	if st.preview.Get() {
+		t.Fatal("风暴后重开预览应收起")
+	}
+}
+
+// TestPanelShapeSurvivesLateHandle 复现「应用初始时主界面外有直角面板包裹，重开恢复正常」：首开瞬间 nativeWindow 未回填/材质 layer 未建立时，补设环不得终止，须在句柄与 layer 就绪后把圆角真正补上。
+func TestPanelShapeSurvivesLateHandle(t *testing.T) {
+	var st *PopupState
+	orig := panelShapeApply
+	applied := 0
+	panelShapeApply = func(h panelWindowHandle) bool {
+		if h == 0 {
+			return false
+		}
+		applied++
+		return true
+	}
+	t.Cleanup(func() { panelShapeApply = orig })
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "甲")})
+		return core.View{}
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	st.nativeWindow = 0
+	app.Post(func() { st.ensurePanelWindowShape(0) }) // 首开：句柄未就绪
+	app.Advance(time.Millisecond)
+	app.Settle()
+	app.Post(func() { st.nativeWindow = panelWindowHandle(1) }) // 句柄稍后才回填
+	app.Advance(6 * panelShapeRetryDelay)
+	app.Settle()
+
+	if applied == 0 {
+		t.Fatalf("句柄迟到后补设环已终止，圆角永远不会被补上（直角包裹残留根因）")
+	}
+}
+
+// TestPanelFitsShortContent 验证 FitContent 语义假设：内容（单行历史）远小于 panelH 时，面板根测量高应收敛到内容高而非撑满 panelH——若 harness 仍给出 panelH 全高，则「窗口比卡片大一圈、材质铺满直角」假设不成立，需转向实机层排查。
+func TestPanelFitsShortContent(t *testing.T) {
+	var st *PopupState
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		st = newTestPopupState(cx, []history.Item{testItem(1, "仅一条")})
+		return st.buildContent(cx)
+	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	app.Settle()
+	root := app.Find("id:mainColumn")
+	if root == nil {
+		t.Fatal("未找到面板主列")
+	}
+	t.Logf("mainColumn frame=%+v panelH=%v", root.Frame, st.panelH.Get())
+	if h := float64(root.Frame.Size.Height); h > float64(st.panelH.Get()) || h == 0 {
+		t.Fatalf("主列内容高应收敛于 (0, panelH]：实测 %v panelH %v", h, st.panelH.Get())
 	}
 }

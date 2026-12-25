@@ -78,6 +78,7 @@ type prefsState struct {
 
 	// 外观
 	theme                    *core.Signal[string]
+	panelLayout              *core.Signal[string]
 	menuIcon                 *core.Signal[string]
 	imageHeight              *core.Signal[string]
 	panelOpacity             *core.Signal[string]
@@ -184,6 +185,7 @@ func newPrefsState(cx *core.Scope, s settings.Settings) *prefsState {
 
 		// 外观
 		theme:                    str(s.Theme),
+		panelLayout:              str(s.PanelLayout),
 		menuIcon:                 str(s.MenuIcon),
 		imageHeight:              str(strconv.FormatFloat(s.ImageHeight, 'f', -1, 64)),
 		panelOpacity:             str(strconv.FormatFloat(s.PanelOpacity, 'f', -1, 64)),
@@ -1203,7 +1205,7 @@ func (ps *prefsState) generalCategory(p *PopupState) ui.SettingsCategory {
 	}
 }
 
-// appearanceCategory 外观分类：主题/菜单图标/图片行高/透明度/自动预览/显示底部菜单（P4-5.2 拆分）。
+// appearanceCategory 外观分类：外观（深浅）/主题（列表或时间轴）/菜单图标/图片行高/透明度/自动预览/显示底部菜单。
 func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
 	return ui.SettingsCategory{
 		ID:    "appearance",
@@ -1214,11 +1216,19 @@ func (ps *prefsState) appearanceCategory() ui.SettingsCategory {
 				Items: []ui.SettingsItem{
 					{
 						ID:    "theme",
-						Title: "主题",
+						Title: "外观",
 						Control: ps.selectControl(ps.theme, []ui.Option[string]{
 							{Value: "dark", Label: "深色"},
 							{Value: "light", Label: "浅色"},
 							{Value: "system", Label: "跟随系统"},
+						}, "外观"),
+					},
+					{
+						ID:    "panel-layout",
+						Title: "主题",
+						Control: ps.selectControl(ps.panelLayout, []ui.Option[string]{
+							{Value: "list", Label: "列表"},
+							{Value: "timeline", Label: "时间轴"},
 						}, "主题"),
 					},
 					{
@@ -1537,6 +1547,7 @@ func (ps *prefsState) save(p *PopupState) {
 
 	// 外观
 	s.Theme = ps.theme.Get()
+	s.PanelLayout = ps.panelLayout.Get()
 	s.MenuIcon = ps.menuIcon.Get()
 	if v, err := strconv.ParseFloat(ps.imageHeight.Get(), 64); err == nil && v > 0 {
 		s.ImageHeight = v

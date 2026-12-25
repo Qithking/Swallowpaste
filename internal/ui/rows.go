@@ -52,6 +52,19 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 			p.selector.Toggle(items[i].ID)
 		}
 	}
+	// 时间轴块更高（时间行 20 + 列表行 ~26 + 行距），虚拟滚动估算随内容上调；图片块含缩略图按显示高估算防滚动跳动
+	estSize := 36
+	if p.s.PanelLayout == "timeline" {
+		estSize = 52
+		for _, it := range filtered.Get() {
+			if it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0 {
+				_, dh := imageDisplaySize(it.ImageW, it.ImageH, p.s.ImageHeight, imageMaxWidthPt)
+				if h := int(timelineTimeH+dh) + 14; h > estSize {
+					estSize = h
+				}
+			}
+		}
+	}
 	list := base.List{
 		// 复制列表区域最小高度 150pt：空列表时面板不塌缩；FlexGrow:1 保持拖高面板时列表伸展填满。
 		Style: core.Style{MinHeight: core.Pt(150), FlexGrow: 1},
@@ -75,8 +88,23 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 					return core.View{}
 				}
 				it := items[idx]
-				// 置顶区与普通区分隔线（§6.2）：当前条目置顶且为置顶区第一条时行顶画分隔线
-				needsDivider := it.Pinned && (idx == 0 || !items[idx-1].Pinned)
+				timeline := p.s.PanelLayout == "timeline"
+				var content core.Node
+				switch {
+				case timeline && !it.Pinned:
+					// 非置顶渲染时间轴块，轴线在首末块节点中心收口；单次构建避免整行节点建两遍
+					first := idx == 0 || items[idx-1].Pinned
+					last := idx == len(items)-1
+					content = p.buildTimelineRow(cx, it, idx, rowSelectPress, first, last)
+				case timeline:
+					// 置顶行保持普通行，高亮由行级包裹层承接
+					content = p.wrapRowHighlight(p.buildRow(cx, it, idx, rowSelectPress, false), it, idx)
+				default:
+					content = p.buildRow(cx, it, idx, rowSelectPress, false)
+				}
+				// 置顶区与普通区分隔线（§6.2）：时间轴模式下另在首个时间轴块顶部画线（置顶区与轴区分界）
+				needsDivider := it.Pinned && (idx == 0 || !items[idx-1].Pinned) ||
+					(timeline && !it.Pinned && idx > 0 && items[idx-1].Pinned)
 				if needsDivider {
 					return core.View{
 						Style: core.Style{
@@ -84,26 +112,30 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 							Borders:     core.Edges{Top: 1},
 							BorderColor: p.borderColor(),
 						},
-						Children: []core.Node{p.buildRow(cx, it, idx, rowSelectPress)},
+						Children: []core.Node{content},
 					}
 				}
-				return p.buildRow(cx, it, idx, rowSelectPress)
+				return content
 			})
 		},
 		Selection:     p.selector,
 		OnActivate:    func(i int) { p.activateSelected(cx) },
-		EstimatedSize: 36,
+		EstimatedSize: core.Points(estSize),
 		// 每行高 26pt；文字颜色由 List 原生 Selected/Hover 子样式切换，行内容不读取光标，跨行悬停不重建不闪动
 		ItemStyleFunc: func() core.Style {
-			return core.Style{
+			st := core.Style{
 				CornerRadius: accentRadius,
 				// 边距收紧：列表容器 4 + 行 cell 2 + 行内容 4 = 每侧 10pt
-				Padding:  core.Symmetric(0, 2),
-				Color:    p.textPrimary(),
-				Selected: &core.Style{Background: accentBg, Color: accentText},
-				// 蓝色选中样式同时应用于 hover：悬停行显示同款蓝背景（样式级状态切换不重建行）
-				Hover: &core.Style{Background: accentBg, Color: accentText},
+				Padding: core.Symmetric(0, 2),
+				Color:   p.textPrimary(),
 			}
+			// 时间轴模式高亮由行级包裹层承接（仅列表行蓝底），cell 不画整块背景避免时间行/轨道被染色
+			if p.s.PanelLayout != "timeline" {
+				hl := rowHighlightStyle()
+				st.Selected = &hl
+				st.Hover = &hl
+			}
+			return st
 		},
 		ListStyle: core.Style{
 			// 左右边距 4（配合行 cell 2、行内容 4 收紧）
@@ -151,15 +183,15 @@ func (p *PopupState) buildList(cx *core.Scope, filtered *core.Memo[[]history.Ite
 	}
 }
 
-// buildRow 创建单行条目（规范 §6.1）：[App图标] [缩略图] 标题文本（单行截断） ⌥N；selectPress 为带修饰键按下的选择动作（见 buildList）
-func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int, selectPress func(int, core.PressEvent)) core.Node {
+// buildRow 创建单行条目（规范 §6.1）：[App图标] [缩略图] 标题文本（单行截断） ⌥N；selectPress 为带修饰键按下的选择动作（见 buildList）；hideIcon 用于时间轴块（图标已作轴节点不在行首重复）
+func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int, selectPress func(int, core.PressEvent), hideIcon bool) core.Node {
 	// 图片条目：行内缩略图布局（ListMeta 不含图片二进制，ImageW/ImageH>0 即有图，数据经 imageData 按需加载）
 	if it.Kind == history.KindImage && it.ImageW > 0 && it.ImageH > 0 {
-		return p.withRowCopy(cx, it, p.buildImageRow(it, index), index, selectPress)
+		return p.withRowCopy(cx, it, p.buildImageRow(it, index, hideIcon), index, selectPress)
 	}
 
 	if it.Kind == history.KindFile {
-		return p.withRowCopy(cx, it, p.buildFileRow(it, index), index, selectPress)
+		return p.withRowCopy(cx, it, p.buildFileRow(it, index, hideIcon), index, selectPress)
 	}
 
 	title := it.Preview
@@ -182,8 +214,10 @@ func (p *PopupState) buildRow(cx *core.Scope, it history.Item, index int, select
 	}
 
 	// 行首来源应用图标（或默认占位图标，与其他行对齐）：16pt
-	if icon := p.sourceIcon(it); icon != nil {
-		children = append([]core.Node{icon}, children...)
+	if !hideIcon {
+		if icon := p.sourceIcon(it); icon != nil {
+			children = append([]core.Node{icon}, children...)
+		}
 	}
 
 	if badge, ok := p.rowBadge(it, index, p.textBadge(), p.heldModifiers()); ok {
@@ -310,10 +344,12 @@ func pinLabel(it history.Item) string {
 }
 
 // buildFileRow 创建文件条目行：[来源图标] file:/// 全路径（多文件用「，」连接，超长按前段+...+后段截断）；混合条目分两行（上行文本，下行路径）。
-func (p *PopupState) buildFileRow(it history.Item, index int) core.Node {
+func (p *PopupState) buildFileRow(it history.Item, index int, hideIcon bool) core.Node {
 	children := []core.Node{}
-	if icon := p.sourceIcon(it); icon != nil {
-		children = append(children, icon)
+	if !hideIcon {
+		if icon := p.sourceIcon(it); icon != nil {
+			children = append(children, icon)
+		}
 	}
 	if it.IsMixed() {
 		// 混合条目：文本在上只显示前段，路径在下与普通文件条目一致
@@ -481,7 +517,7 @@ func (p *PopupState) hoverFollow(it history.Item) func(core.MouseEvent) {
 	}
 }
 
-// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后凭代数写缓存并去抖 bump 触发重渲染，失败不 bump 避免循环。
+// imageData 按需返回条目图片二进制：缓存命中直接返回；未命中异步加载，成功后去抖 bump 触发补画，失败不 bump 避免循环。bump 跟踪读取须落在调用方 Image 的 SourceFunc 内（节点级换源），构建期直调会引发整列重建闪动。
 func (p *PopupState) imageData(it history.Item) []byte {
 	p.image.bump.Get() // 跟踪读取：图片异步就绪时触发本行重渲染补画
 	if data, ok := p.image.cache.get(it.ID); ok {
@@ -516,32 +552,46 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	return nil
 }
 
-// sourceIcon 返回来源应用图标节点（16pt）：设置关闭返回 nil，找不到图标返回默认占位图标使行左缘对齐；缓存未命中触发 WarmPNG 异步加载，完成后经 iconBump 信号刷新，渲染路径绝不执行子进程。
+// sourceIcon 返回来源应用图标节点（16pt）：When 只跟踪信号并判定可用性（未命中触发 WarmPNG 异步预热，渲染路径绝不执行子进程），Then 重取内存缓存挂载，分支间不共享中间变量。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
-	p.iconReady.Get() // 跟踪读取：表就绪时触发行重渲染，补画缺图的行
-	p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时触发行重渲染
 	if !p.s.ShowAppIcons {
 		return nil
 	}
-	if it.SourceApp != "" {
-		if data, err := appicon.PNG(it.SourceApp); err == nil && len(data) > 0 {
+	app := it.SourceApp
+	return core.Show{
+		When: func() bool {
+			p.iconReady.Get() // 跟踪读取：表就绪翻转可用性结论时补画
+			p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时补画
+			if app != "" {
+				if data, err := appicon.PNG(app); err == nil && len(data) > 0 {
+					return true
+				}
+				appicon.WarmPNG(app)
+			}
+			return false
+		},
+		Then: func(cx *core.Scope) core.Node {
+			data, _ := appicon.PNG(app) // When 已确认可用：此处恒内存命中
 			return core.Image{
+				TestID: "sourceIcon",
 				Source: core.ImageSource{Data: data},
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
-		}
-		appicon.WarmPNG(it.SourceApp)
-	}
-	// 默认占位图标（16pt，与其他行对齐）
-	return core.Icon{
-		SVG:   lucide.AppWindow(),
-		Label: "未知应用",
-		Style: core.Style{FontSize: 16, Color: p.textSecondary()},
+		},
+		Else: func(cx *core.Scope) core.Node {
+			// 默认占位图标（16pt，与其他行对齐）
+			return core.Icon{
+				SVG:    lucide.AppWindow(),
+				Label:  "未知应用",
+				TestID: "sourceIcon",
+				Style:  core.Style{FontSize: 16, Color: p.textSecondary()},
+			}
+		},
 	}
 }
 
 // buildImageRow 创建图片条目行：行内缩略图（Contain 适配），行尾快捷键徽章；布局与标准行对齐。
-func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
+func (p *PopupState) buildImageRow(it history.Item, index int, hideIcon bool) core.Node {
 	// 徽章恒用辅助色（行内容不读取光标，颜色原生切换）
 	badgeColor := p.textBadge()
 
@@ -549,14 +599,19 @@ func (p *PopupState) buildImageRow(it history.Item, index int) core.Node {
 	dw, dh := imageDisplaySize(it.ImageW, it.ImageH, p.s.ImageHeight, imageMaxWidthPt)
 	children := []core.Node{
 		core.Image{
-			Source:     core.ImageSource{Data: p.imageData(it)},
+			// SourceFunc 内调 imageData：bump 跟踪落在缩略图节点自身，图片到账只换源不重建行（同预览大图防闪动根因）
+			SourceFunc: func() core.ImageSource {
+				return core.ImageSource{Data: p.imageData(it)}
+			},
 			ResizeMode: core.Contain,
 			Style:      core.Style{Width: core.Pt(core.Points(dw)), Height: core.Pt(core.Points(dh))},
 		},
 		core.View{Style: core.Style{FlexGrow: 1}},
 	}
-	if icon := p.sourceIcon(it); icon != nil {
-		children = append([]core.Node{icon}, children...)
+	if !hideIcon {
+		if icon := p.sourceIcon(it); icon != nil {
+			children = append([]core.Node{icon}, children...)
+		}
 	}
 	if badge, ok := p.rowBadge(it, index, badgeColor, p.heldModifiers()); ok {
 		children = append(children, *badge)

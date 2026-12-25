@@ -20,6 +20,21 @@ func installFakeTool(t *testing.T, name, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// fakePlutilScript 生成假 plutil 脚本：zhName 决定本地化查询回中文名（否则回空表），mainApp 决定主 plist 按路径推导条目（否则回空表）。
+func fakePlutilScript(zhName, mainApp bool) string {
+	zh := `    printf '{}'; exit 0`
+	if zhName {
+		zh = `    [ -f "$last" ] || { printf '{}'; exit 0; }
+    printf '{"CFBundleDisplayName":"%s"}' "$FAKE_ZH_NAME"; exit 0`
+	}
+	main := `printf '{}'`
+	if mainApp {
+		main = `d=$(dirname "$last"); d=$(dirname "$d"); app=$(basename "$d"); app=${app%.app}
+printf '{"CFBundleIdentifier":"com.test.%s","CFBundleName":"%s"}' "$app" "$app"`
+	}
+	return "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  *InfoPlist.strings)\n" + zh + ";;\nesac\n" + main + "\n"
+}
+
 // TestPlistInfoFailureBranches plutil 输出非法 JSON / 进程失败：均返回空串，不 panic。
 func TestPlistInfoFailureBranches(t *testing.T) {
 	plist := filepath.Join(t.TempDir(), "Info.plist")
@@ -41,16 +56,7 @@ exit 1
 
 // TestLocalizedAppNameFallbacks zh_CN 本地化目录命中显示名；无本地化目录返回空串。
 func TestLocalizedAppNameFallbacks(t *testing.T) {
-	script := `#!/bin/sh
-for last; do :; done
-case "$last" in
-  *InfoPlist.strings)
-    [ -f "$last" ] || { printf '{}'; exit 0; }
-    printf '{"CFBundleDisplayName":"%s"}' "$FAKE_ZH_NAME"; exit 0;;
-esac
-printf '{}'
-`
-	installFakeTool(t, "plutil", script)
+	installFakeTool(t, "plutil", fakePlutilScript(true, false))
 	t.Setenv("FAKE_ZH_NAME", "中文应用")
 
 	app := filepath.Join(t.TempDir(), "Loc.app")
@@ -98,17 +104,7 @@ func TestAppsFromDirsWithFakePlutil(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	script := `#!/bin/sh
-for last; do :; done
-case "$last" in
-  *InfoPlist.strings)
-    [ -f "$last" ] || { printf '{}'; exit 0; }
-    printf '{"CFBundleDisplayName":"%s"}' "$FAKE_ZH_NAME"; exit 0;;
-esac
-d=$(dirname "$last"); d=$(dirname "$d"); app=$(basename "$d"); app=${app%.app}
-printf '{"CFBundleIdentifier":"com.test.%s","CFBundleName":"%s"}' "$app" "$app"
-`
-	installFakeTool(t, "plutil", script)
+	installFakeTool(t, "plutil", fakePlutilScript(true, true))
 	t.Setenv("FAKE_ZH_NAME", "本地应用")
 
 	got := appsFromDirs([]string{root})
@@ -239,8 +235,9 @@ printf 'FAKE-PNG-DATA' > "$dst"
 	WarmPNG(id)
 }
 
-// TestListInstalledApps 真实全盘扫描入口可调用并返回去重排序结果（后台 goroutine 专用，此处仅验证不 panic）。
+// TestListInstalledApps 全盘扫描入口可调用并返回去重排序结果（后台 goroutine 专用，此处仅验证不 panic）；注入假 plutil，真实解析逐应用子进程的耗时随本机应用清单增长。
 func TestListInstalledApps(t *testing.T) {
+	installFakeTool(t, "plutil", fakePlutilScript(false, true))
 	apps := ListInstalledApps()
 	seen := make(map[string]struct{}, len(apps))
 	for _, a := range apps {

@@ -102,10 +102,14 @@ type PopupState struct {
 	s        settings.Settings
 	panel    *core.Window
 	selector *base.Selection
+	// panelSig 面板窗口引用信号：内容首建在 OpenPanel 同步提交内、panel 字段尚未赋值，watchShown 须经跟踪读该信号在建链后唤醒，否则 nil 短路成死链、显隐复位丢失
+	panelSig *core.Signal[*core.Window]
 	// panelScope 面板自己的 scope（其 env 在窗口创建后才填 NativeWindow，用于取面板原生窗口句柄）
 	panelScope *core.Scope
 	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
 	nativeWindow panelWindowHandle
+	// shapeGen 圆角补设链代次：每次打开递增，使仍在排的老链自行退出
+	shapeGen uint
 
 	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 dark() 选择
 	trayIcons TrayIcons
@@ -174,6 +178,8 @@ type PopupState struct {
 
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
+	// timelineHover 时间轴模式当前悬停条目 ID（-1 无）：常驻信号，行 Dynamic 重建后悬停态保留
+	timelineHover *core.Signal[int64]
 
 	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，使预览开合不改变 FitContent 测量高；同值 Set 去重布局反馈环收敛。
 	panelNowH *core.Signal[float64]
@@ -274,7 +280,7 @@ func (p *PopupState) reloadSettings() {
 		old.PasteQueue != p.s.PasteQueue || old.ShowTitle != p.s.ShowTitle ||
 		old.ShowFooter != p.s.ShowFooter || old.ShowAppIcons != p.s.ShowAppIcons ||
 		old.ImageHeight != p.s.ImageHeight || old.PopupWidth != p.s.PopupWidth ||
-		old.PopupHeight != p.s.PopupHeight {
+		old.PopupHeight != p.s.PopupHeight || old.PanelLayout != p.s.PanelLayout {
 		p.settingsSig.Set(p.settingsSig.Get() + 1)
 	}
 	p.prefsSig.Set(p.prefsSig.Get() + 1)
@@ -313,6 +319,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.menuRow = core.NewSignal(cx, int64(-1))
+	// timelineHover 时间轴模式悬停条目 ID（-1 无）：挂在常驻 scope，行重建后悬停态不丢
+	state.timelineHover = core.NewSignal(cx, int64(-1))
 	state.settingsSig = core.NewSignal(cx, 1)
 	state.prefsSig = core.NewSignal(cx, 1)
 	state.appearanceSig = core.NewSignal(cx, 1)
@@ -344,6 +352,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.image.cache = newImageCache(imageCacheMax)
 	state.panelH = core.NewSignal(cx, clampPanelH(s.PopupHeight))
 	state.panelNowH = core.NewSignal[float64](cx, 0)
+	state.panelSig = core.NewSignal[*core.Window](cx, nil)
 
 	content := func(cx *core.Scope) core.Node {
 		// 快捷键注册在面板内容作用域：仅面板聚焦时生效（§12.2）
@@ -365,6 +374,7 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 
 	panel.Hide()
 	state.panel = panel
+	state.panelSig.Set(panel) // 唤醒 watchShown 补挂 Visible 跟踪（见 panelSig 字段注释）
 	return &PopupPanel{Window: panel, state: state}
 }
 
@@ -508,13 +518,14 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			Style: core.Style{
 				Direction:        core.Column,
 				FlexGrow:         1,
-				CornerRadius:     12,
+				CornerRadius:     panelCornerRadius,
 				Overflow:         core.Hidden,
 				MinWidth:         core.Pt(320),
 				MaxWidth:         core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
 				Background:       p.panelTint(),
 				BackdropMaterial: glassMaterial,
 				BackdropFilters:  glassFilters,
+				GlassEffect:      panelGlassEffect(),
 			},
 			// 根容器样式函数：在 renderEffect 中执行，跟踪读 preview/alignRight/panelH/appearanceSig——这些信号变化只触发本节点 restyle+markLayout，不重建子树（预览开关丝滑，P7-8.1：外观变化只 restyle）
 			StyleFunc: p.rootStyleFunc,
@@ -525,14 +536,15 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 		if !p.panelEdgeShadow() {
 			return card
 		}
-		// 无磨砂材质：卡片外让出透明边距画双层外阴影（近层定形、远层扩散），区分面板与桌面边界
+		// 自绘双层外阴影：offset=blur 使顶部零扩散（贴附边不露阴影），浓度向下汇聚
 		card.Style.Shadows = []core.BoxShadow{
-			{Offset: core.Point{Y: 2}, Blur: 4, Color: core.RGBA(0x000000, 0.30)},
-			{Offset: core.Point{Y: 5}, Blur: 12, Color: core.RGBA(0x000000, 0.25)},
+			{Offset: core.Point{Y: 9}, Blur: 9, Color: core.RGBA(0x000000, 0.35)},
+			{Offset: core.Point{Y: 14}, Blur: 14, Color: core.RGBA(0x000000, 0.30)},
 		}
 		return core.View{
-			Style:    core.Style{Direction: core.Column, Padding: core.Symmetric(panelShadowPad, panelShadowPad)},
-			Children: []core.Node{card},
+			Style:     core.Style{Direction: core.Column, Padding: core.Symmetric(panelShadowPad, panelShadowPad)},
+			StyleFunc: p.shadowPadStyle,
+			Children:  []core.Node{card},
 		}
 	})
 }

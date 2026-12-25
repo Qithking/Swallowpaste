@@ -12,6 +12,9 @@ func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 	return core.BackdropUltraThin, []core.Filter{core.Blur(20)}
 }
 
+// panelGlassEffect：Linux 无 Liquid Glass。
+func panelGlassEffect() core.GlassEffect { return core.GlassNone }
+
 // 面板窗口级材质：Linux 无窗口级材质支持。
 func panelWindowMaterial() core.WindowMaterial { return core.WindowMaterialNone }
 
@@ -22,7 +25,7 @@ type panelWindowHandle = uintptr
 func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle { return 0 }
 
 // 面板窗口外形修正：Linux 无需处理。
-func applyPanelWindowShape(h panelWindowHandle) {}
+func applyPanelWindowShape(h panelWindowHandle) bool { return true }
 
 // 衬底 alpha 平台系数：无真毛玻璃能力时，衬底需独自承担不透明感。
 func panelTintScale() float32 { return 2.2 }
@@ -31,6 +34,9 @@ func panelTintScale() float32 { return 2.2 }
 func panelTintOpaqueFallback(cx *core.Scope) bool {
 	return !desktop.Capabilities(cx).Transparent
 }
+
+// panelTrayFallbackBounds：StatusNotifierItem 无图标矩形查询接口，热键打开沿用角落兜底锚点。
+func panelTrayFallbackBounds() (core.Bounds, bool) { return core.Bounds{}, false }
 
 // panelHasEdgeShadow：Linux 无窗口级材质（只有视图级模糊），与 Windows 无 Acrylic 时一致自绘四边阴影，无合成器不可透明时由 panelEdgeShadow 短路不留透明边距。
 func panelHasEdgeShadow() bool { return true }

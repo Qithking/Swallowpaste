@@ -192,3 +192,53 @@ func TestImageCacheInflightDedup(t *testing.T) {
 		t.Error("失败加载不应入缓存")
 	}
 }
+
+// TestImageCacheByteBudget 验证字节预算兜底：条数上限很大时仍受字节预算约束，从最久未用淘汰，且记账与真实驻留一致（不出现条数淘汰导致的虚高）。
+func TestImageCacheByteBudget(t *testing.T) {
+	c := newImageCache(1000) // 只靠条数不会触发淘汰，验证字节预算独立生效
+	entry := int(imageCacheByteBudget / 16)
+	n := 20 // 20 × 1/16 预算 = 1.25 倍预算，须挤掉最旧的若干条
+	for i := 0; i < n; i++ {
+		c.put(c.generation(), int64(i), make([]byte, entry))
+	}
+	if got := c.cache.Bytes(); got > imageCacheByteBudget {
+		t.Errorf("Bytes = %d, want <= %d", got, imageCacheByteBudget)
+	}
+	if _, ok := c.get(int64(n - 1)); !ok {
+		t.Error("最近写入的条目应保留")
+	}
+	if _, ok := c.get(0); ok {
+		t.Error("超出字节预算的最旧条目应被淘汰")
+	}
+
+	// 记账一致性：混长度条目下 Bytes 必须精确等于真实驻留字节（条数淘汰若只减条数不减字节即虚高）
+	mixed := newImageCache(2)
+	sizes := []int{64, 128, 256}
+	for i, s := range sizes {
+		mixed.put(mixed.generation(), int64(i), make([]byte, s))
+	}
+	if want := int64(sizes[1] + sizes[2]); mixed.cache.Bytes() != want {
+		t.Errorf("Bytes = %d, want %d（键 0 已按条数淘汰，记账须同步回落）", mixed.cache.Bytes(), want)
+	}
+	if mixed.size() != 2 {
+		t.Errorf("条目数 = %d, want 2", mixed.size())
+	}
+
+	// 小图场景：条数上限先触发时字节记账须同步回落，缓存不被排空
+	small := newImageCache(3)
+	for i := 0; i < 8; i++ {
+		small.put(small.generation(), int64(i), make([]byte, 1024))
+	}
+	if small.size() != 3 {
+		t.Errorf("小图场景条目数 = %d, want 3（不应被字节预算排空）", small.size())
+	}
+	if got := small.cache.Bytes(); got != 3*1024 {
+		t.Errorf("小图场景 Bytes = %d, want %d", got, 3*1024)
+	}
+
+	// 淘汰后字节数随 Clear 归零
+	c.Clear()
+	if got := c.cache.Bytes(); got != 0 {
+		t.Errorf("Clear 后 Bytes = %d, want 0", got)
+	}
+}

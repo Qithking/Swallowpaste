@@ -1,4 +1,4 @@
-// Package lru 通用线程安全 LRU 缓存：Get/Put 均刷新访问序，超上限淘汰最久未访问条目；供 clipboard 与 ui 复用。
+// Package lru 提供泛型 LRU 缓存，供剪贴板文件引用表与 UI 图片缓存复用（可选字节预算约束）。
 package lru
 
 import (
@@ -6,57 +6,78 @@ import (
 	"sync"
 )
 
-// Cache 泛型 LRU 缓存，max 为条目数上限（Put 超限时淘汰链表头部最旧条目）。
-type Cache[K comparable, V any] struct {
-	mu      sync.Mutex
-	max     int
-	entries map[K]*list.Element
-	order   *list.List // 尾部最近访问，头部最旧待淘汰；元素值为 entry[K, V]
-}
-
 type entry[K comparable, V any] struct {
 	key K
 	val V
 }
 
-// New 创建上限为 max 的缓存；max<=0 时按零容量处理（Put 后立即淘汰，不留条目）。
+// Cache 线程安全 LRU：按最近使用淘汰，可选同时受条数与字节预算双上限约束。
+type Cache[K comparable, V any] struct {
+	mu sync.Mutex
+	// order 尾部为最近访问、头部为最久未用，淘汰一律取头部
+	order    *list.List
+	entries  map[K]*list.Element
+	max      int
+	maxBytes int64
+	size     func(V) int64
+	weighted bool
+	bytes    int64
+}
+
+// New 创建仅按条数限容的缓存（不启用字节预算）。
 func New[K comparable, V any](max int) *Cache[K, V] {
+	return NewWeighted[K, V](max, 0, nil)
+}
+
+// NewWeighted 创建双上限缓存；仅当 maxBytes>0 且 size!=nil 才启用字节记账与淘汰。max<=0 按零容量处理（Put 后立即清空）。
+func NewWeighted[K comparable, V any](max int, maxBytes int64, size func(V) int64) *Cache[K, V] {
 	return &Cache[K, V]{
-		max:     max,
-		entries: make(map[K]*list.Element),
-		order:   list.New(),
+		max:      max,
+		maxBytes: maxBytes,
+		size:     size,
+		weighted: maxBytes > 0 && size != nil,
+		entries:  make(map[K]*list.Element),
+		order:    list.New(),
 	}
 }
 
-// Get 查询缓存，命中时刷新访问序。
+// Get 返回值并刷新其为最新使用。
 func (c *Cache[K, V]) Get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var zero V
 	el, ok := c.entries[key]
 	if !ok {
-		var zero V
 		return zero, false
 	}
 	c.order.MoveToBack(el)
 	return el.Value.(entry[K, V]).val, true
 }
 
-// Put 写入缓存（已存在时更新值并刷新访问序），超上限时淘汰最久未访问条目。
+// Put 写入键值（已存在则更新值并刷新为最近访问）并淘汰超限旧项；字节淘汰不会挤掉刚写入的条目。
 func (c *Cache[K, V]) Put(key K, val V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.entries[key]; ok {
-		c.order.MoveToBack(el)
+		c.subBytes(el.Value.(entry[K, V]).val)
 		el.Value = entry[K, V]{key, val}
-		return
+		c.order.MoveToBack(el)
+	} else {
+		c.entries[key] = c.order.PushBack(entry[K, V]{key, val})
 	}
-	c.entries[key] = c.order.PushBack(entry[K, V]{key, val})
-	// 下限保护：即使 max<=0 也至多淘汰到空链表即停止，避免对空链表 Front()/Remove(nil)。
-	for c.order.Len() > 0 && c.order.Len() > c.max {
-		oldest := c.order.Front()
-		c.order.Remove(oldest)
-		delete(c.entries, oldest.Value.(entry[K, V]).key)
+	c.addBytes(val)
+	for c.overLimit() {
+		c.evictOldest()
 	}
+}
+
+// Reset 清空缓存。
+func (c *Cache[K, V]) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = make(map[K]*list.Element)
+	c.order.Init()
+	c.bytes = 0
 }
 
 // Len 返回当前条目数。
@@ -66,10 +87,42 @@ func (c *Cache[K, V]) Len() int {
 	return len(c.entries)
 }
 
-// Reset 清空全部条目。
-func (c *Cache[K, V]) Reset() {
+// Bytes 返回当前计入字节数；未启用字节预算时恒为 0。
+func (c *Cache[K, V]) Bytes() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries = make(map[K]*list.Element)
-	c.order.Init()
+	return c.bytes
+}
+
+// addBytes/subBytes 增减单条字节记账；未启用字节预算时不记账。调用方须持锁。
+func (c *Cache[K, V]) addBytes(val V) {
+	if c.weighted {
+		c.bytes += c.size(val)
+	}
+}
+
+func (c *Cache[K, V]) subBytes(val V) {
+	if c.weighted {
+		c.bytes -= c.size(val)
+	}
+}
+
+// overLimit 判定是否超条数或字节上限；刚写入的单条不会被字节预算挤掉。调用方须持锁。
+func (c *Cache[K, V]) overLimit() bool {
+	if c.order.Len() == 0 {
+		return false
+	}
+	if c.order.Len() > c.max {
+		return true
+	}
+	return c.weighted && c.bytes > c.maxBytes && c.order.Len() > 1
+}
+
+// evictOldest 摘除头部条目并回退其字节，调用方须持锁且缓存非空。
+func (c *Cache[K, V]) evictOldest() {
+	oldest := c.order.Front()
+	e := oldest.Value.(entry[K, V])
+	c.order.Remove(oldest)
+	delete(c.entries, e.key)
+	c.subBytes(e.val)
 }

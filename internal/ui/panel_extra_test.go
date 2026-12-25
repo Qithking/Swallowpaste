@@ -95,6 +95,16 @@ func TestShowAlignedWithoutTray(t *testing.T) {
 	}
 }
 
+// TestShowAlignedTunesImageCacheLimit 锁定 M1 增量：显示路径把平台图片缓存预算收紧到 8MiB（隐藏侧归零为 HEAD 既有，已由 popup_reactive 用例覆盖调用路径）。
+func TestShowAlignedTunesImageCacheLimit(t *testing.T) {
+	_, st, app := newPanelTestPopup(t)
+	app.Post(func() { st.showAligned() })
+	app.Settle()
+	if app.ImageCacheLimit != platformImageCacheShownBytes {
+		t.Fatalf("显示后预算 = %d, want %d", app.ImageCacheLimit, platformImageCacheShownBytes)
+	}
+}
+
 // TestScrollToTopWithoutPanel 无面板/无列表 Ref 时安全 no-op。
 func TestScrollToTopWithoutPanel(t *testing.T) {
 	_, st, app := newPanelTestPopup(t)

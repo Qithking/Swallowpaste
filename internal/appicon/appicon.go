@@ -64,6 +64,9 @@ func loadScanTableFrom(path string) map[string]string {
 	return m
 }
 
+// scanBuild 后台构建入口（平台实现）：变量形式供测试注入，避免单测依赖本机应用清单而拖慢。
+var scanBuild = buildScanTable
+
 // ensureTable 返回就绪表；未就绪时启动（持久化加载或后台构建）并返回 nil，渲染路径永不阻塞。
 func ensureTable() map[string]string {
 	table.mu.Lock()
@@ -82,7 +85,7 @@ func ensureTable() map[string]string {
 		return m
 	}
 	go func() {
-		fillTable(buildScanTable())
+		fillTable(scanBuild())
 	}()
 	return nil
 }

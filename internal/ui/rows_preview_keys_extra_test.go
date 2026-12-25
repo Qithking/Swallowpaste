@@ -204,9 +204,9 @@ func TestBuildRowKinds(t *testing.T) {
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 	app.Settle()
 	app.Post(func() {
-		st.buildRow(st.cx, history.Item{ID: 1, Kind: history.KindText, Preview: "文本"}, 0, nil)
-		st.buildRow(st.cx, history.Item{ID: 2, Kind: history.KindFile, FilePath: "/tmp/a.txt"}, 1, nil)
-		st.buildRow(st.cx, history.Item{ID: 3, Kind: history.KindImage, ImageW: 100, ImageH: 80}, 2, nil)
+		st.buildRow(st.cx, history.Item{ID: 1, Kind: history.KindText, Preview: "文本"}, 0, nil, false)
+		st.buildRow(st.cx, history.Item{ID: 2, Kind: history.KindFile, FilePath: "/tmp/a.txt"}, 1, nil, false)
+		st.buildRow(st.cx, history.Item{ID: 3, Kind: history.KindImage, ImageW: 100, ImageH: 80}, 2, nil, false)
 	})
 	app.Settle()
 }
@@ -228,7 +228,7 @@ func TestBuildFileRowMixed(t *testing.T) {
 	app.Settle()
 	app.Post(func() {
 		it := history.Item{ID: 1, Kind: history.KindFile, Text: "混合文本", FilePath: "/tmp/x"}
-		st.buildFileRow(it, 0)
+		st.buildFileRow(it, 0, false)
 	})
 	app.Settle()
 }
