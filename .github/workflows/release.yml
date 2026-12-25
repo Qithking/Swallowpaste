@@ -3,7 +3,7 @@
 # 产物口径（nsgo build，版本号取 tag 去掉 v 前缀）：
 #   macOS    dist/releases/swallowpaste-{v}-macos-universal.dmg（universal 双架构）
 #   Windows  dist/swallowpaste-{v}-windows-{x64,arm64}-setup.exe（NSIS 标准向导安装器）+ sha256
-#   Linux    dist/swallowpaste-{v}-linux_{x64,arm64}/ 裸二进制目录（含 .desktop/图标）→ zip
+#   Linux    dist/releases/swallowpaste-{v}-linux-{x64,arm64}.{deb,pkg.tar.gz,AppImage} + sha256/zsync，另打 dist/*.zip 裸二进制包
 name: Release
 run-name: release
 
@@ -215,7 +215,8 @@ jobs:
           # 用 if 而非 [ ] && 赋值：bash -eo pipefail 下手动触发版本为空时后者整体 exit 1 会中止步骤
           ARGS=""
           if [ -n "$VERSION" ]; then ARGS="-version $VERSION"; fi
-          nsgo build $ARGS -skip-installers linux -target linux_x64,linux_arm64
+          # 不传 -skip-installers：让 nsgo 同时生成 deb / Arch 包 / AppImage（纯 Go 实现，产物在 dist/releases/）
+          nsgo build $ARGS linux -target linux_x64,linux_arm64
 
       - name: Zip binaries
         run: |
@@ -227,7 +228,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: dist/*.zip
+          # 上传 deb / Arch 包 / AppImage 及其 sha256，另附裸二进制 zip
+          path: |
+            dist/*.zip
+            dist/releases/swallowpaste-*.deb
+            dist/releases/swallowpaste-*.deb.sha256
+            dist/releases/swallowpaste-*.pkg.tar.gz
+            dist/releases/swallowpaste-*.pkg.tar.gz.sha256
+            dist/releases/swallowpaste-*.AppImage
+            dist/releases/swallowpaste-*.AppImage.sha256
+            dist/releases/swallowpaste-*.AppImage.zsync
+            dist/releases/swallowpaste-*.AppImage.zsync.sha256
           if-no-files-found: error
 
   release:
