@@ -12,7 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// 毛玻璃走视图级 Liquid Glass（macOS 26+ NSGlassEffectView）：玻璃自绘圆角（nsgo 直接 setCornerRadius:），不经 maskImage 遮罩——实测遮罩会破坏 behindWindow 模糊采样（窗口级/视图级材质加遮罩后均平灰，迭代 8/9 取证）。macOS 26 以下 drawsGlass 自动回退 BackdropThin 材质。
+// 毛玻璃走视图级 Liquid Glass（macOS 26+ NSGlassEffectView）：不经 maskImage 遮罩——遮罩会破坏 behindWindow 模糊采样（迭代 8/9 取证）；旧系统 drawsGlass 自动回退 BackdropThin。
 func panelGlassStyle() (core.BackdropMaterial, []core.Filter) {
 	return core.BackdropThin, nil
 }
@@ -41,7 +41,7 @@ func capturePanelWindowHandle(cx *core.Scope) panelWindowHandle {
 	return 0
 }
 
-// applyPanelWindowShape 给窗口 contentView 及其 themeFrame 的 layer 设 12pt 圆角裁剪内容绘制越界（视图级材质圆角由 nsgo roundedMask 负责，与 layer 裁剪无关，此处仅兜底裁内容）。返回补设是否生效（读回验证，供 ensure 环决定续排或停止）。
+// applyPanelWindowShape 给 contentView 及其 themeFrame 的 layer 设圆角裁剪内容绘制越界（玻璃圆角由 nsgo 原生负责，此处仅兜底）。返回 contentView 层读回验证结果，供 ensure 环决定续排或停止。
 func applyPanelWindowShape(h panelWindowHandle) bool {
 	if h == 0 {
 		return false
@@ -50,36 +50,29 @@ func applyPanelWindowShape(h panelWindowHandle) bool {
 	if content == 0 {
 		return false
 	}
-	objc.Send[objc.ID](content, sel("setWantsLayer:"), true)
-	layer := objc.Send[objc.ID](content, sel("layer"))
+	if frame := objc.Send[objc.ID](content, sel("superview")); frame != 0 {
+		setLayerCorners(frame) // 兜底裁掉 contentView 之外的越界绘制
+	}
+	return setLayerCorners(content)
+}
+
+// setLayerCorners 给视图 backing layer 设 panelCornerRadius 圆角裁剪并读回验证。
+func setLayerCorners(v objc.ID) bool {
+	objc.Send[objc.ID](v, sel("setWantsLayer:"), true)
+	layer := objc.Send[objc.ID](v, sel("layer"))
 	if layer == 0 {
 		return false
 	}
-	objc.Send[objc.ID](layer, sel("setCornerRadius:"), 12.0)
+	r := float64(panelCornerRadius)
+	objc.Send[objc.ID](layer, sel("setCornerRadius:"), r)
 	objc.Send[objc.ID](layer, sel("setMasksToBounds:"), true)
-	applyPanelFrameCorners(content)
-	return objc.Send[float64](layer, sel("cornerRadius")) == 12
-}
-
-// applyPanelFrameCorners 给窗口 themeFrame（contentView 的 superview）的 layer 也设圆角：兜底裁掉 contentView 之外的越界绘制。
-func applyPanelFrameCorners(content objc.ID) {
-	frame := objc.Send[objc.ID](content, sel("superview"))
-	if frame == 0 {
-		return
-	}
-	objc.Send[objc.ID](frame, sel("setWantsLayer:"), true)
-	fl := objc.Send[objc.ID](frame, sel("layer"))
-	if fl == 0 {
-		return
-	}
-	objc.Send[objc.ID](fl, sel("setCornerRadius:"), 12.0)
-	objc.Send[objc.ID](fl, sel("setMasksToBounds:"), true)
+	return objc.Send[float64](layer, sel("cornerRadius")) == r
 }
 
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
 
 // panelTrayFallbackBounds 查本进程状态栏按钮窗口矩形（左上角逻辑全局坐标，与 Env.Displays 同域）：nsgo ClickBounds 仅真实点击后上报，热键打开无锚点会落到主屏边角，图标在扩展屏时面板跨屏远离。
-// NSStatusBar 读取须 AppKit 主线程：主线程直接查，引擎线程 dispatch_sync 主队列（200ms 超时兜底防主队列拥塞），无 AppKit 的 headless 测试进程快速失败。
+// NSStatusBar 读取须 AppKit 主线程：主线程直接查，否则 dispatch_async 主队列 + channel 等待（200ms 真超时，拥塞时放弃走角落兜底），无 AppKit 的 headless 测试进程快速失败。
 func panelTrayFallbackBounds() (core.Bounds, bool) {
 	if objc.GetClass("NSStatusBar") == 0 {
 		return core.Bounds{}, false // AppKit 未装载（nsgotest 等无主循环进程）
@@ -88,17 +81,19 @@ func panelTrayFallbackBounds() (core.Bounds, bool) {
 	if mainNP != nil && mainNP() == 1 {
 		return queryTrayIconBounds()
 	}
-	if traySync == nil || trayCb == 0 {
+	if trayAsync == nil || trayCb == 0 {
 		return core.Bounds{}, false
 	}
 	req := &trayRequest{ch: make(chan struct{})}
-	trayPending.Store(req)
-	traySync(trayMainQ, 0, trayCb)
+	if !trayPending.CompareAndSwap(nil, req) {
+		return core.Bounds{}, false // 上一次查询未结束：不排队，直接走角落兜底
+	}
+	trayAsync(trayMainQ, 0, trayCb)
 	select {
 	case <-req.ch:
 		return req.b, req.ok
 	case <-time.After(200 * time.Millisecond):
-		trayPending.Store(nil) // 主队列迟迟不消费：放弃本次查询，走角落兜底
+		trayPending.CompareAndSwap(req, nil) // 只清自己的请求；迟到的回调 Swap 到 nil 自动空转
 		return core.Bounds{}, false
 	}
 }
@@ -111,24 +106,24 @@ type trayRequest struct {
 
 var (
 	trayOnce    sync.Once
-	traySync    func(queue, context, work uintptr)
+	trayAsync   func(queue, context, work uintptr)
 	trayMainQ   uintptr
 	trayCb      uintptr
 	mainNP      func() int32
 	trayPending atomic.Pointer[trayRequest]
 )
 
-// initTrayQuery 装载 dispatch_sync_f/主队列/pthread_main_np；回调指针只能注册一次，请求走 trayPending 句柄。
+// initTrayQuery 装载 dispatch_async_f/主队列/pthread_main_np；回调指针只能注册一次，请求走 trayPending 句柄。
 func initTrayQuery() {
 	lib, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 	if err != nil {
 		return
 	}
-	purego.RegisterLibFunc(&traySync, lib, "dispatch_sync_f")
+	purego.RegisterLibFunc(&trayAsync, lib, "dispatch_async_f")
 	purego.RegisterLibFunc(&mainNP, lib, "pthread_main_np")
 	trayMainQ, _ = purego.Dlsym(lib, "_dispatch_main_q")
 	if trayMainQ == 0 {
-		traySync = nil
+		trayAsync = nil
 		return
 	}
 	trayCb = purego.NewCallback(func(uintptr) { completeTrayQuery() })
@@ -188,9 +183,9 @@ func boundsFromStatusItems(bar objc.ID) (core.Bounds, bool) {
 	return toTopLeftBounds(objc.Send[cgRect](win, sel("frame")))
 }
 
-// toTopLeftBounds Cocoa 左下原点 frame → 左上逻辑全局坐标（与 Env.Displays 同域）：y_top = 主屏 Cocoa 顶缘 - 窗口 Cocoa 顶缘。
+// toTopLeftBounds Cocoa 左下原点 frame → 左上逻辑全局坐标（与 Env.Displays 同域）：y_top = 主屏 Cocoa 顶缘 - 窗口 Cocoa 顶缘；状态项按钮窗口量级为图标尺寸，超宽矩形是整条菜单栏窗口，不可作锚点。
 func toTopLeftBounds(f cgRect) (core.Bounds, bool) {
-	if f.W <= 0 || f.H <= 0 || f.H > 100 {
+	if f.W <= 0 || f.W > 150 || f.H <= 0 || f.H > 100 {
 		return core.Bounds{}, false
 	}
 	sc := objc.ID(objc.GetClass("NSScreen")).Send(sel("screens"))

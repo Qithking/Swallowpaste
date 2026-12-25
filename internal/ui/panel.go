@@ -114,21 +114,32 @@ func (p *PopupState) showAligned() {
 	}
 	// 面板 scope 的 env 在窗口创建后才填 NativeWindow，故显示时取句柄
 	p.nativeWindow = capturePanelWindowHandle(p.panelScope)
-	// 窗口圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失，故显示后连续补设若干次
+	// 窗口圆角补设：nsgo 首次渲染重建 contentView 的 backing layer，早于渲染设置的圆角会丢失，故显示后连续补设；代次递增使上次打开的旧链退出
+	p.shapeGen++
 	p.ensurePanelWindowShape(0)
 }
 
 // panelShapeApply 平台窗口形状补设的可注入接缝，返回补设是否已生效（读回验证，供 ensure 环决定续排或停止）。
 var panelShapeApply = applyPanelWindowShape
 
-// ensurePanelWindowShape 连续补设窗口圆角：nsgo 首次渲染才最终建立 contentView 的 backing layer，早于该时刻设置的圆角落在旧 layer 上被丢弃，故按帧连续补设（AfterFunc(0) 为下一帧）。
-// 平台实现读回验证生效才停：首开窗口构建/重建可能晚于旧版固定 13 帧窗口，句柄未回填时也不得终止链条，否则内容圆角裁剪缺失残留到下次打开。
+// ensurePanelWindowShape 按帧连续补设窗口圆角（间隔 panelShapeRetryDelay）：nsgo 首次渲染才最终建立 backing layer，早设的圆角落在旧 layer 上被丢弃；句柄未回填时链内重取，不得终止链条，否则内容圆角裁剪缺失残留到下次打开。
 func (p *PopupState) ensurePanelWindowShape(attempt int) {
+	p.shapeLoop(attempt, p.shapeGen)
+}
+
+// shapeLoop 补设环主体：gen 与当前代次不符说明面板已重新打开，旧链立即退出避免多链并行空转。
+func (p *PopupState) shapeLoop(attempt int, gen uint) {
+	if gen != p.shapeGen {
+		return
+	}
+	if p.nativeWindow == 0 {
+		p.nativeWindow = capturePanelWindowHandle(p.panelScope) // 句柄可能晚于显示就绪：链内重取
+	}
 	if p.nativeWindow != 0 && panelShapeApply(p.nativeWindow) {
 		return
 	}
 	if attempt < panelShapeMaxAttempts {
-		p.cx.AfterFunc(panelShapeRetryDelay, func() { p.ensurePanelWindowShape(attempt + 1) })
+		p.cx.AfterFunc(panelShapeRetryDelay, func() { p.shapeLoop(attempt+1, gen) })
 	}
 }
 
@@ -187,7 +198,7 @@ func (p *PopupState) panelMetrics() (panelW float64, extend float64) {
 	return float64(p.s.PopupWidth), 0
 }
 
-// shadowPadStyle 阴影留白样式：跟踪 expandTop，贴附边留白清零——贴附边阴影本被菜单栏/任务栏遮挡，留白却把卡片推开图标；其余三边留 panelShadowPad 供自绘阴影扩散（远层 offset8+blur18=26 不越 28）。
+// shadowPadStyle 阴影留白样式：跟踪 expandTop，贴附边留白清零——贴附边阴影本被菜单栏/任务栏遮挡，留白却把卡片推开图标；其余三边留 panelShadowPad 供自绘阴影扩散（远层 offset14+blur14=28 恰不越界）。
 func (p *PopupState) shadowPadStyle() core.Style {
 	top, bottom := core.Points(0), core.Points(panelShadowPad)
 	if p.expandTop != nil && p.expandTop.Get() {
@@ -255,21 +266,21 @@ func (p *PopupState) watchShown() core.Node {
 		if visible && !p.shownFired {
 			p.shownFired = true
 			p.cx.SetImageCacheLimit(platformImageCacheShownBytes)
-			// Scope.Run 使 timer 归属长生命周期 p.cx：AfterFunc 默认挂当前运行中的计算（本 Dynamic），同帧重跑会取消刚排的钩子而 shownFired 已置位，复位链丢失
-			p.cx.Run(func() {
-				p.cx.AfterFunc(0, func() { p.onPanelShown(p.cx) })
-			})
+			p.deferToNextFrame(func() { p.onPanelShown(p.cx) })
 		} else if !visible {
 			if p.shownFired {
-				p.cx.Run(func() {
-					p.cx.AfterFunc(0, p.onPanelHidden)
-				})
+				p.deferToNextFrame(p.onPanelHidden)
 			}
 			p.shownFired = false
 		}
 		return core.View{Style: core.Style{Width: core.Pt(0), Height: core.Pt(0)}}
 
 	})
+}
+
+// deferToNextFrame 下一拍调度复位钩子：Run 使 timer 归属长生命周期 p.cx（AfterFunc 默认挂当前运行中的计算，本 Dynamic 同帧重跑会取消刚排的钩子而 shownFired 已置位，复位链丢失）。
+func (p *PopupState) deferToNextFrame(fn func()) {
+	p.cx.Run(func() { p.cx.AfterFunc(0, fn) })
 }
 
 // onPanelShown 面板每次显示时：重置展开状态、刷新数据、光标置顶、左对齐重摆；watchShown 是三条打开路径的统一钩子。面板已不可见时直接返回（钩子经 AfterFunc(0) 异步调度，期间用户可能已关闭面板）。

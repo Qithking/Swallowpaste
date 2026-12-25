@@ -59,13 +59,13 @@ func (c *Cache[K, V]) Put(key K, val V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.entries[key]; ok {
-		c.account(el.Value.(entry[K, V]).val, -1)
+		c.subBytes(el.Value.(entry[K, V]).val)
 		el.Value = entry[K, V]{key, val}
 		c.order.MoveToBack(el)
 	} else {
 		c.entries[key] = c.order.PushBack(entry[K, V]{key, val})
 	}
-	c.account(val, 1)
+	c.addBytes(val)
 	for c.overLimit() {
 		c.evictOldest()
 	}
@@ -94,10 +94,16 @@ func (c *Cache[K, V]) Bytes() int64 {
 	return c.bytes
 }
 
-// account 按符号增减条目字节，delta 取 ±1；未启用字节预算时不记账。调用方须持锁。
-func (c *Cache[K, V]) account(val V, delta int64) {
+// addBytes/subBytes 增减单条字节记账；未启用字节预算时不记账。调用方须持锁。
+func (c *Cache[K, V]) addBytes(val V) {
 	if c.weighted {
-		c.bytes += delta * c.size(val)
+		c.bytes += c.size(val)
+	}
+}
+
+func (c *Cache[K, V]) subBytes(val V) {
+	if c.weighted {
+		c.bytes -= c.size(val)
 	}
 }
 
@@ -118,5 +124,5 @@ func (c *Cache[K, V]) evictOldest() {
 	e := oldest.Value.(entry[K, V])
 	c.order.Remove(oldest)
 	delete(c.entries, e.key)
-	c.account(e.val, -1)
+	c.subBytes(e.val)
 }

@@ -516,21 +516,18 @@ func (p *PopupState) imageData(it history.Item) []byte {
 	return nil
 }
 
-// sourceIcon 返回来源应用图标节点（16pt）：设置关闭返回 nil，找不到图标返回默认占位图标使行左缘对齐；信号经 Show 的 When 节点级跟踪，图标可用性结论翻转才重建分支——首启 warm 风暴期 bump 反复到账不再重挂未变化的图标；缓存未命中在 When 内触发 WarmPNG（in-flight/failed 去重），渲染路径绝不执行子进程。
+// sourceIcon 返回来源应用图标节点（16pt）：When 只跟踪信号并判定可用性（未命中触发 WarmPNG 异步预热，渲染路径绝不执行子进程），Then 重取内存缓存挂载，分支间不共享中间变量。
 func (p *PopupState) sourceIcon(it history.Item) core.Node {
 	if !p.s.ShowAppIcons {
 		return nil
 	}
 	app := it.SourceApp
-	var iconData []byte
 	return core.Show{
 		When: func() bool {
 			p.iconReady.Get() // 跟踪读取：表就绪翻转可用性结论时补画
 			p.iconBump.Get()  // 跟踪读取：单应用图标异步加载完成时补画
 			if app != "" {
-				data, err := appicon.PNG(app)
-				iconData = data
-				if err == nil && len(data) > 0 {
+				if data, err := appicon.PNG(app); err == nil && len(data) > 0 {
 					return true
 				}
 				appicon.WarmPNG(app)
@@ -538,9 +535,10 @@ func (p *PopupState) sourceIcon(it history.Item) core.Node {
 			return false
 		},
 		Then: func(cx *core.Scope) core.Node {
+			data, _ := appicon.PNG(app) // When 已确认可用：此处恒内存命中
 			return core.Image{
 				TestID: "sourceIcon",
-				Source: core.ImageSource{Data: iconData},
+				Source: core.ImageSource{Data: data},
 				Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
 			}
 		},

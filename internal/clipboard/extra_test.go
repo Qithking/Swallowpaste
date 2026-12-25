@@ -256,10 +256,10 @@ func TestDecodeImageGoGuards(t *testing.T) {
 	}
 }
 
-// TestDecodeImageGoRejectsLongEdge 回退路径的逐边闸门：9000×100 乘积仅 9×10⁵ 像素（低于像素预算）却全尺寸解码，长边超 maxDecodeDim 必须拒。
+// TestDecodeImageGoRejectsLongEdge 回退路径的逐边闸门：9000×100 乘积仅 9×10⁵ 像素（低于像素预算）却全尺寸解码，长边超 maxDecodeEdge 必须拒。
 func TestDecodeImageGoRejectsLongEdge(t *testing.T) {
 	if _, err := decodeImageGo(encodePNG(t, makeImg(9000, 100))); err == nil {
-		t.Fatal("长边超过 maxDecodeDim 的图在回退路径应被拒绝")
+		t.Fatal("长边超过 maxDecodeEdge 的图在回退路径应被拒绝")
 	}
 	if _, err := decodeImageGo(encodePNG(t, makeImg(8192, 100))); err != nil {
 		t.Fatalf("未超闸门的图应放行: %v", err)

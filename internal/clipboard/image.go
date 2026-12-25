@@ -20,11 +20,11 @@ import (
 // maxStoredDim 入库图片最长边上限（px）：512 已覆盖 Retina 列表缩略图与预览列的充分分辨率，降采样以控制内存与库体积（512×512 PNG 约 100-300KB vs 原图数 MB）。
 const maxStoredDim = 512
 
-// maxDecodeDim Go 回退路径的逐边闸门：回退要全尺寸解码，只按像素乘积放行会让 20000×10 这类极端长条分配数百 MB。
-const maxDecodeDim = 8192
+// maxDecodeEdge Go 回退路径的逐边闸门：回退要全尺寸解码，只按像素乘积放行会让 20000×10 这类极端长条分配数百 MB。
+const maxDecodeEdge = 8192
 
-// maxDecodePixels 平台解码器像素预算（maxDecodeDim²）：超限拒绝以防缩放解码前的超大位图分配。
-const maxDecodePixels int64 = maxDecodeDim * maxDecodeDim
+// maxDecodePixels 平台解码器像素预算：超限拒绝以防缩放解码前的超大位图分配；取闸门边长的平方使两条路径预算一致。
+const maxDecodePixels int64 = maxDecodeEdge * maxDecodeEdge
 
 // normalizeImage 把原始图片字节归一为入库 PNG，返回字节与最终尺寸；流程见包注释。
 func normalizeImage(data []byte) ([]byte, int, int, error) {
@@ -55,8 +55,8 @@ func decodeImageGo(data []byte) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	if config.Width > maxDecodeDim || config.Height > maxDecodeDim {
-		return nil, fmt.Errorf("图片尺寸 %dx%d 超过上限 %d，拒绝入库", config.Width, config.Height, maxDecodeDim)
+	if config.Width > maxDecodeEdge || config.Height > maxDecodeEdge {
+		return nil, fmt.Errorf("图片尺寸 %dx%d 超过上限 %d，拒绝入库", config.Width, config.Height, maxDecodeEdge)
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {

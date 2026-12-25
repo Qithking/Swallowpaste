@@ -27,17 +27,17 @@ func TestNativePanelFitsContent(t *testing.T) {
 	if nsgotest.Target() == "" {
 		t.Skip("需要原生目标：nsgo test -target macos")
 	}
-	// 原生路径刻意读用户真实 settings（popup_height=697）以贴近首开现场；headless 侧已有隔离用例
 	var pp *PopupPanel
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		store := history.OpenStoreAt(filepath.Join(t.TempDir(), "h.db"), 20)
 		t.Cleanup(func() { store.Close() })
-		// 注入等量历史，贴近生产首开内容高度（用户 popup_height=697）
+		// 注入等量历史，贴近生产首开内容高度
 		for i := range 14 {
 			_, _ = store.Record(&history.Item{Kind: history.KindText, Text: fmt.Sprintf("取证条目 %d — 一段足够长的剪贴板文本用于撑高列表行", i)})
 		}
 		s := settings.Load()
 		s.MaxItems = 20
+		s.PopupHeight = 697 // 钉死高度不依赖用户真实配置，保证用例可复现
 		pp = NewPopupPanel(cx, store, s)
 	}, nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	app.Settle()
@@ -53,8 +53,10 @@ func TestNativePanelFitsContent(t *testing.T) {
 	}
 	ws := surfaces[0].WindowState()
 	optW := float64(pp.state.s.PopupWidth) + previewWidthPt + 2*panelShadowPad
+	// fitSlackPt：FitContent 收缩后允许窗口宽与上限的容差；短内容应远小于上限，贴边即未收缩
+	const fitSlackPt = 20
 	t.Logf("首开窗框 w=%v h=%v 选项上限宽=%v 高=%v", ws.Frame.Width, ws.Frame.Height, optW, float64(panelMaxH+2*panelShadowPad))
-	if float64(ws.Frame.Width) >= optW-20 {
+	if float64(ws.Frame.Width) >= optW-fitSlackPt {
 		t.Fatalf("首开窗口宽贴上限（%v≈%v）：FitContent 未按内容收缩", ws.Frame.Width, optW)
 	}
 	// 原生窗口上的补设必须真实生效（contentView/themeFrame 圆角裁剪），否则首开内容越界直角回归。

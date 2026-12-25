@@ -108,6 +108,8 @@ type PopupState struct {
 	panelScope *core.Scope
 	// nativeWindow 面板原生窗口句柄（macOS 为 NSWindow，Windows 为 HWND）
 	nativeWindow panelWindowHandle
+	// shapeGen 圆角补设链代次：每次打开递增，使仍在排的老链自行退出
+	shapeGen uint
 
 	// trayIcons 亮/暗托盘应用图标字节对：系统主题切换时按 dark() 选择
 	trayIcons TrayIcons
@@ -512,7 +514,7 @@ func (p *PopupState) buildContent(cx *core.Scope) core.Node {
 			Style: core.Style{
 				Direction:        core.Column,
 				FlexGrow:         1,
-				CornerRadius:     12,
+				CornerRadius:     panelCornerRadius,
 				Overflow:         core.Hidden,
 				MinWidth:         core.Pt(320),
 				MaxWidth:         core.Pt(core.Points(float64(p.s.PopupWidth) + previewWidthPt + 10)),
