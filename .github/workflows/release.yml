@@ -216,7 +216,8 @@ jobs:
           ARGS=""
           if [ -n "$VERSION" ]; then ARGS="-version $VERSION"; fi
           # 不传 -skip-installers：让 nsgo 同时生成 deb / Arch 包 / AppImage（纯 Go 实现，产物在 dist/releases/）
-          nsgo build $ARGS linux -target linux_x64,linux_arm64
+          # 注意 -skip-installers 值即系统名（linux），去掉后不能再留 "linux" 位置参数，否则会被当目录报 flags go before the directory
+          nsgo build $ARGS -target linux_x64,linux_arm64
 
       - name: Zip binaries
         run: |
