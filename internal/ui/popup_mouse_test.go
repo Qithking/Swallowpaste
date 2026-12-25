@@ -227,7 +227,7 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 		return core.View{}
 	}, nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
 
-	textRow := st.buildRow(st.cx, testItem(1, "条目甲"), 0, nil)
+	textRow := st.buildRow(st.cx, testItem(1, "条目甲"), 0, nil, false)
 	// r132 ①：buildRow 经 ContextMenu 包装，行 View 在 Trigger 内
 	if m, ok := textRow.(nsgoui.ContextMenu); ok {
 		textRow = m.Trigger
@@ -235,11 +235,11 @@ func TestRowViewsHaveMouseMoveHandler(t *testing.T) {
 	if v, ok := textRow.(core.View); !ok || v.OnMouseMove == nil {
 		t.Fatal("文本行应挂 OnMouseMove 回调")
 	}
-	fileRow := st.buildFileRow(testItem(2, "条目乙"), 1)
+	fileRow := st.buildFileRow(testItem(2, "条目乙"), 1, false)
 	if v, ok := fileRow.(core.View); !ok || v.OnMouseMove == nil {
 		t.Fatal("文件行应挂 OnMouseMove 回调")
 	}
-	imgRow := st.buildImageRow(history.Item{ID: 3, Kind: history.KindImage, ImageW: 2, ImageH: 2}, 2)
+	imgRow := st.buildImageRow(history.Item{ID: 3, Kind: history.KindImage, ImageW: 2, ImageH: 2}, 2, false)
 	if v, ok := imgRow.(core.View); !ok || v.OnMouseMove == nil {
 		t.Fatal("图片行应挂 OnMouseMove 回调")
 	}

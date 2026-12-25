@@ -47,6 +47,7 @@ func newTestPopupState(cx *core.Scope, items []history.Item) *PopupState {
 		alignRight:    core.NewSignal(cx, false),
 		panelSig:      core.NewSignal[*core.Window](cx, nil),                                             // watchShown 跟踪读：测试接线面板后须 Set 才会走真实显隐复位链
 		menuRow:       core.NewSignal(cx, int64(-1)),                                                     // 右键菜单保持行高亮信号（生产在 NewPopupPanel 创建）
+		timelineHover: core.NewSignal(cx, int64(-1)),                                                     // 时间轴行悬停 ID（生产在 NewPopupPanel 创建）
 		iconReady:     core.NewSignal(cx, false),                                                         // sourceIcon 跟踪读取，缺省即未就绪
 		iconBump:      core.NewSignal(cx, 0),                                                             // sourceIcon 跟踪读取（单应用图标异步加载）
 		image:         popupImageState{bump: core.NewSignal(cx, 0), cache: newImageCache(imageCacheMax)}, // imageData 跟踪读取（懒加载）

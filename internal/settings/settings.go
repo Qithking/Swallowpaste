@@ -51,9 +51,10 @@ type Settings struct {
 	DeleteHotkey string `yaml:"delete_hotkey"`
 	// PreviewHotkey 预览开关快捷键（默认 ⌃Space）。
 	PreviewHotkey string `yaml:"preview_hotkey"`
-
 	// Theme 主题：dark 深色 / light 浅色 / system 跟随系统（默认 system，§13.2 Appearance）。
 	Theme string `yaml:"theme"`
+	// PanelLayout 主面板展示形态：list 列表（默认）/ timeline 时间轴（列表基础上叠加竖直时间轴）。
+	PanelLayout string `yaml:"panel_layout"`
 	// MenuIcon 菜单栏图标：app 应用图标 / clipboard 系统剪切板图标 / scissors 剪刀图标（默认 app）。
 	MenuIcon string `yaml:"menu_icon"`
 	// PanelOpacity 主界面透明度（面板衬底 alpha，范围 0.30-1.00，默认 0.35）。
@@ -118,6 +119,7 @@ func Default() Settings {
 		PasteQueueHotkey:    "shift+cmd+v",
 
 		Theme:        "system",
+		PanelLayout:  "list",
 		MenuIcon:     "app",
 		PanelOpacity: 0.35,
 
@@ -198,6 +200,10 @@ func clamp(s *Settings) {
 	}
 	if s.ImageHeight <= 0 {
 		s.ImageHeight = def.ImageHeight
+	}
+	// PanelLayout 仅接受 list/timeline，其余（含空值）回退默认 list
+	if s.PanelLayout != "list" && s.PanelLayout != "timeline" {
+		s.PanelLayout = def.PanelLayout
 	}
 }
 

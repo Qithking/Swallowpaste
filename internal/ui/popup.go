@@ -178,6 +178,8 @@ type PopupState struct {
 
 	// panelH 面板最大高度信号：底部拖动把手实时 Set 驱动内容根 MaxHeight 重排（FitContent 面板高 = min(内容高, MaxHeight)）；启动取 clamp(s.PopupHeight)
 	panelH *core.Signal[float64]
+	// timelineHover 时间轴模式当前悬停条目 ID（-1 无）：常驻信号，行 Dynamic 重建后悬停态保留
+	timelineHover *core.Signal[int64]
 
 	// panelNowH 面板当前内容高（pt，根容器 OnLayout 实测回填）：预览列 MaxHeight 与预览图片高度按它自适应，使预览开合不改变 FitContent 测量高；同值 Set 去重布局反馈环收敛。
 	panelNowH *core.Signal[float64]
@@ -278,7 +280,7 @@ func (p *PopupState) reloadSettings() {
 		old.PasteQueue != p.s.PasteQueue || old.ShowTitle != p.s.ShowTitle ||
 		old.ShowFooter != p.s.ShowFooter || old.ShowAppIcons != p.s.ShowAppIcons ||
 		old.ImageHeight != p.s.ImageHeight || old.PopupWidth != p.s.PopupWidth ||
-		old.PopupHeight != p.s.PopupHeight {
+		old.PopupHeight != p.s.PopupHeight || old.PanelLayout != p.s.PanelLayout {
 		p.settingsSig.Set(p.settingsSig.Get() + 1)
 	}
 	p.prefsSig.Set(p.prefsSig.Get() + 1)
@@ -317,6 +319,8 @@ func NewPopupPanel(cx *core.Scope, store *history.Store, s settings.Settings) *P
 	state.alignRight = core.NewSignal(cx, false)
 	state.expandTop = core.NewSignal(cx, false)
 	state.menuRow = core.NewSignal(cx, int64(-1))
+	// timelineHover 时间轴模式悬停条目 ID（-1 无）：挂在常驻 scope，行重建后悬停态不丢
+	state.timelineHover = core.NewSignal(cx, int64(-1))
 	state.settingsSig = core.NewSignal(cx, 1)
 	state.prefsSig = core.NewSignal(cx, 1)
 	state.appearanceSig = core.NewSignal(cx, 1)
